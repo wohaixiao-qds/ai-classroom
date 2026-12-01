@@ -124,6 +124,9 @@ _SAVE_MATERIAL_TOOL = {
     "description": "增量保存已读资料的要点。每读完一批原文就调用,不要等最后拼大JSON。"
     "优先提交excerpt_id,程序从已读快照提取URL和逐字引文,并返回稳定id;原文命中不代表语义已审。"
     "每批最多12条对象,不要用字符串占位;新增要点不传id,修改才传程序返回的id。"
+    "修改已有要点仅收窄文字时只传id和text,程序沿用原heading/url/quote,不需要重选excerpt_id。"
+    "只有换证据时才显式传新的已读excerpt_id或url/quote;错误新证据不会自动退回旧证据。"
+    "文字变化仍须重新语义审查,不会因沿用引文而自动通过。"
     "删除时传remove_ids,只用points里的point-稳定id,不得用g1p1等位置编号。"
     "新增逐条保存,看accepted/rejected只修失败项;包含修改或删除时整批原子生效。",
     "input_schema": {
@@ -132,7 +135,8 @@ _SAVE_MATERIAL_TOOL = {
             "points": {"type": "array", "maxItems": 12, "items": {
                 "type": "object",
                 "properties": {
-                    "id": {"type": "string", "description": "修改已有要点时才传"},
+                    "id": {"type": "string", "pattern": "^point-[0-9a-f]{20}$",
+                           "description": "修改已有要点时传稳定id;只改文字时与text一起提交即可"},
                     "heading": {"type": "string", "description": "所属材料组"},
                     "text": {"type": "string", "description": "有原文支撑的要点"},
                     "url": {"type": "string", "description": "已成功抓取的完整URL"},
@@ -140,8 +144,10 @@ _SAVE_MATERIAL_TOOL = {
                     "excerpt_id": {"type": "string", "description": "已读片段编号,优先选用;"
                                    "使用时不传url/quote"},
                 },
-                "required": ["heading", "text"],
-                "anyOf": [{"required": ["excerpt_id"]}, {"required": ["url", "quote"]}],
+                "required": ["text"],
+                "anyOf": [{"required": ["id"]},
+                          {"required": ["heading", "excerpt_id"]},
+                          {"required": ["heading", "url", "quote"]}],
             }},
             "remove_ids": {"type": "array", "maxItems": 12, "items": {"type": "string"}},
         },
@@ -219,11 +225,13 @@ _MATERIAL_PROMPT = """你是课题调研员,为课件作者收集一个子题的
 收到具体缺口后,优先在同一轮检索并抓取直接命中的候选来源,随后保存带原文的要点。
 
 每读完一批原文,立即调用 save_material_points 保存要点,每批最多12条:
-points 每条含 heading(材料组)、text(有依据的独立要点)、excerpt_id(回读返回的片段编号)。
+新增points每条含heading(材料组)、text(有依据的独立要点)、excerpt_id(回读返回的片段编号)。
 优先选原文片段,程序取出url/quote,无需重新抄写;一片段可支持多个真正不同的要点,
 不得把一句话拆成几个残缺片语凑数。兼容已有url+quote保存。
 程序返回accepted/rejected,新增成功项已保存,仅重交失败项。修改/删除整批原子生效。
 修改已有要点时传进度points里的point-稳定id,删除用remove_ids,禁止使用g1p1等位置编号。
+仅收窄已有表述时只传id/text,原heading/url/quote由程序沿用,不要无故重选摘录或重抄引文。
+确需换证据时才显式传新excerpt_id或url/quote;新证据错误仍拒绝,文字修改仍须重新语义审查。
 最终材料JSON由程序组装和审查,不要等待最后一轮再输出完整大JSON。
 收到程序反馈后只修指定缺口,保留已保存的其他要点;原文命中不等于语义审查通过。
 
@@ -2329,7 +2337,8 @@ def research_material(
             + "\n\n课程上下文:\n"
             + json.dumps(context, ensure_ascii=False, indent=2)
             + "\n\n通过 save_material_points 保存新增/修正要点,不要重写已有材料。"
-            "每条含heading/text/url/quote;修改用已有id,删除用remove_ids。"
+            "新增含heading/text及excerpt_id或url/quote;修改原文句只传已有id/text,"
+            "沿用原证据;换证据才显式提交,删除用remove_ids。"
         )
         try:
             d = _loop(

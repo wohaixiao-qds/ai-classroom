@@ -293,7 +293,7 @@ def _validated_state(
         raise ValueError("Research checkpoint policy changed")
     clean = {key: copy.deepcopy(state[key]) for key in _STATE_KEYS}
     for key in ("source_candidates", "review_failure", "material_review_receipt",
-                "coverage_format_repair"):
+                "coverage_format_repair", "save_failures", "save_errors"):
         if key in state:
             clean[key] = copy.deepcopy(state[key])
     MaterialProgress(None, binding["topic"], binding["subtopic"], context, restored_state=clean)

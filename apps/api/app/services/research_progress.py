@@ -528,13 +528,27 @@ class MaterialProgress:
             "already_read": repeated, "excerpts": excerpts, "instruction": instruction,
         }, ensure_ascii=False)
 
-    def _prepare_point(self, item: Any) -> dict[str, Any]:
+    def _prepare_point(self, item: Any, *, reuse_existing: bool = False) -> dict[str, Any]:
         if not isinstance(item, dict):
             raise ValueError("要点必须是对象")
         if "id" in item and (not isinstance(item["id"], str) or not item["id"]):
             raise ValueError("id必须是进度points中的稳定字符串id;新增不传id")
         point = dict(item)
-        if "excerpt_id" in item and not isinstance(item["excerpt_id"], str):
+        if reuse_existing and item.get("id"):
+            previous = next((entry for entry in self.state["points"]
+                             if entry["id"] == item["id"]), None)
+            if previous is None:
+                raise ValueError("修改必须使用进度points里已保存的id;新增不传id")
+            if "text" not in item:
+                raise ValueError("修改请提交id/text;只改文字时不用重填heading/url/quote")
+            # Revalidate the saved evidence before using it as defaults. Explicit
+            # replacements below must still pass the normal quote/snapshot checks.
+            point = {**self._prepare_point(previous), **item}
+            if ("url" in item and item["url"] != previous["url"]
+                    and "quote" not in item and "excerpt_id" not in item):
+                raise ValueError("更换来源必须同时提交新quote,或使用新的已读excerpt_id")
+        if "excerpt_id" in item and (not isinstance(item["excerpt_id"], str)
+                                     or not item["excerpt_id"]):
             raise ValueError("excerpt_id必须是已读取片段的字符串编号")
         if item.get("excerpt_id"):
             reference = self.state["excerpts"].get(item["excerpt_id"])
@@ -615,7 +629,7 @@ class MaterialProgress:
                                            for item in incoming)
         for position, item in enumerate(incoming, 1):
             try:
-                point = self._prepare_point(item)
+                point = self._prepare_point(item, reuse_existing=True)
                 fingerprint = "point-" + digest({key: point[key] for key in (
                     "text", "url", "quote",
                 )})[:20]
@@ -640,21 +654,32 @@ class MaterialProgress:
                     else:
                         current[existing] = point
                 saved.append(identifier)
-                accepted.append({"index": position, "id": identifier})
+                accepted.append({"index": position, "id": identifier,
+                                 "evidence_reused": bool(item.get("id") and not any(
+                                     key in item for key in ("excerpt_id", "url", "quote")))})
             except (ValueError, TypeError, KeyError) as exc:
+                submitted = item if isinstance(item, dict) else {}
+                previous: dict[str, Any] = next((entry for entry in self.state["points"]
+                                                if entry["id"] == submitted.get("id")), {})
+                url = submitted.get("url")
+                if not isinstance(url, str):
+                    url = previous.get("url")
                 rejected.append({"index": position,
-                                 "id": item.get("id") if isinstance(item, dict) else None,
-                                 "url": item.get("url") if isinstance(item, dict) else None,
+                                 "id": submitted.get("id"), "url": url,
+                                 "submitted_excerpt_id": submitted.get("excerpt_id"),
+                                 "available_excerpt_ids": [identifier for identifier, ref in
+                                     self.state["excerpts"].items() if ref["url"] == url][-3:],
                                  "reason": str(exc),
                                  "next_action": "仅修正本条;新增不传id,修改用points稳定id;"
-                                 "引文错误回读后选择excerpt_id"})
+                                 "仅改文字用id/text沿用原证据,换证据回读后选有效excerpt_id"})
         if transactional and rejected:
             current = copy.deepcopy(self.state["points"])
             saved, accepted, removed = [], [], []
             instruction = ("本批修改/删除已全部回滚,0条保存;未列入rejected的条目也未保存。"
                            "修正rejected中的错误后,必须重新提交本批全部points和remove_ids;"
                            "不要只重交错误项,不要将本批其他修改视为已生效。"
-                           "引文错误定向回读原来源后选excerpt_id。")
+                           "仅改文字的条目用id/text沿用原证据;"
+                           "确需换证据才定向回读原来源后选有效excerpt_id。")
             for failure in rejected:
                 failure["next_action"] = instruction
         else:
@@ -719,6 +744,7 @@ class MaterialProgress:
             return str(self.state["save_failures"][0]["next_action"])
         if any("材料证据不支持:" in error for error in self.state.get("validation_errors", [])):
             return ("按validation_errors中的稳定point ID和原因局部收窄/补证,"
+                    "仅收窄文字用id/text沿用原证据,需要补证才回读并换摘录;"
                     "保留有效项及必需目标,重审后才能完成")
         sources = {source["url"] for source in self.material()["sources"]}
         reading = self.budget.get("last_snapshot_read", {})
@@ -748,7 +774,9 @@ class MaterialProgress:
             "limits": {"web_search": SEARCH_LIMIT, "new_fetch_attempts": FETCH_LIMIT,
                        "read_snapshot": SNAPSHOT_READ_LIMIT,
                        "quote_repair_reads": QUOTE_REPAIR_READ_LIMIT},
-            "delivery_rule": "优先用recent_excerpts里的excerpt_id保存;不要重抄quote。"
+            "delivery_rule": "新增用recent_excerpts里的excerpt_id保存;不要重抄quote。"
+            "已有要点仅改文字时只提交id/text,程序沿用原heading/url/quote并重新语义审查;"
+            "显式换证据仍严格校验,错误摘录不会自动回退。"
             "连续两轮未保存时暂停外搜,先保存已读片段,来源不足可定向回读未保存来源。"
             "最后三轮仅保存与定向引文纠错;撤掉的工具不要重试。"
             "纠错回读只允许repair_urls内的来源,预算跨补挖和恢复共享。"
