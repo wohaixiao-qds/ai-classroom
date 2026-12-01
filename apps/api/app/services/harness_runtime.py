@@ -48,6 +48,7 @@ from app.services.harness_research_checkpoint import (
     enrich_research_snapshot,
     initialize_research_checkpoint,
 )
+from app.services.harness_section_review import section_receipt_path
 
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
 _SAFE_ID = re.compile(r"^[a-fA-F0-9-]{1,80}$")
@@ -840,6 +841,20 @@ def run_section_work_item(
     inputs = _prep_inputs(execution)
     identity = execution.identity
     sid = inputs["planned"]["id"]
+    if execution.work_plan["decision"] == "review_only":
+        from app.services.harness_plan_feedback import return_plan_to_author
+
+        work, raw = harness_store.read_review_candidate(
+            attempt_id=identity.attempt_id, owner_token=owner_token, expected_kind="section")
+        cached = review_section_candidate(course=inputs["course"], section=json.loads(raw),
+            material=inputs["material"], plan=inputs["plan"], learning_goal=inputs["learning_goal"],
+            candidate_hash=work["candidate_hash"], context_hash=digest(inputs["context"]),
+            receipt_path=section_receipt_path(
+                inputs["work"], work["candidate_hash"], inputs["plan"]),
+            allow_model=False, before_commit=lambda: _require_review_owner(execution, owner_token))
+        if return_plan_to_author(execution, inputs, cached) is not None:
+            return WorkItemResult(cached, outcome="blocked", terminal={
+                "reason_code": "accepted_plan_revision_required", "stage_code": "planning"})
     state = harness_store.read_latest_checkpoint(identity.work_item_id)
     saved = effective_prep_state(state,
         work={**inputs["work"], "task_id": identity.task_id},
@@ -895,8 +910,7 @@ def run_section_work_item(
         if current["candidate_hash"] != candidate_hash or current_raw != raw:
             raise RecoveryPlanError("Section candidate changed during review")
 
-    receipt_path = (harness_store._ARTIFACT_ROOT / identity.task_id / identity.revision_id
-                    / identity.work_item_id / "reviews" / f"{candidate_hash}.json")
+    receipt_path = section_receipt_path(inputs["work"], candidate_hash, inputs["plan"])
     checked = review_section_candidate(
         course=inputs["course"], section=candidate, material=inputs["material"],
         plan=inputs["plan"], learning_goal=inputs["learning_goal"], candidate_hash=candidate_hash,
@@ -915,6 +929,9 @@ def run_section_work_item(
                        and issue.get("target_field") in {
                            "goal_check.question", "goal_check.pass_rule"}]
         if plan_issues:
+            from app.services.harness_plan_feedback import return_plan_to_author
+
+            return_plan_to_author(execution, inputs, checked)
             reason = "accepted_plan_revision_required"
         elif (all(gate["result"] == "passed" for gate in report["gates"])
                 and checked.get("failure_type") == "content"):
@@ -969,9 +986,7 @@ def _accepted_course(
                 != sorted(item["dependencies"])):
             raise RecoveryPlanError("Accepted section is not bound to the frozen Plan")
         context = {**inputs["context"], "section_id": planned["id"]}
-        receipt = (harness_store._ARTIFACT_ROOT / execution.identity.task_id
-                   / execution.identity.revision_id / item["work_item_id"] / "reviews"
-                   / f"{item['accepted_hash']}.json")
+        receipt = section_receipt_path(item, item["accepted_hash"], inputs["plan"])
         checked = verify_section_candidate_receipt(
             course=inputs["course"], section=section, material=material,
             plan=inputs["plan"], learning_goal=inputs["learning_goal"],
@@ -1025,8 +1040,8 @@ def _course_report_path(inputs: dict[str, Any], course: dict[str, Any]) -> Path:
     from app.services.publication import content_hash
 
     final = inputs["by_key"]["review:final"]
-    return (harness_store._ARTIFACT_ROOT / final["task_id"] / final["revision_id"]
-            / final["work_item_id"] / "reviews" / f"course-{content_hash(course)}.json")
+    return (harness_store._ARTIFACT_ROOT / str(final["task_id"]) / str(final["revision_id"])
+            / str(final["work_item_id"]) / "reviews" / f"course-{content_hash(course)}.json")
 
 
 def _final_claims(inputs: dict[str, Any], course: dict[str, Any]) -> list[dict[str, Any]]:
@@ -1044,12 +1059,59 @@ def _final_review_previous(
 ) -> dict[str, Any] | None:
     """Authenticate the unchanged original receipt before per-claim cache reuse."""
     from app.services import publication
-    from app.services.evidence_review import _review_prompt
+    from app.services.evidence_review import _cached_review_items, _review_prompt
+    from app.services.harness_reports import verify_gate_report
 
     if path.exists():
         value: dict[str, Any] = json.loads(path.read_bytes())
         return value
     work = inputs["by_key"]["review:final"]
+    claims = _final_claims(inputs, course)
+    base = {"reviewer": f"model:{settings.evidence_review_model or settings.llm_model}",
+            "prompt_hash": digest(_review_prompt(course_mode=True, review_scope="block")),
+            "retry_policy": PREP_REVIEW_RETRY_POLICY,
+            "review_work_item_id": work["work_item_id"], "input_hash": digest(claims)}
+    results: dict[str, dict[str, Any]] = {}
+    provenance = []
+    # A changed course gets a new receipt, while identical claims may retain
+    # their independently recorded decisions under the same review policy.
+    for source in sorted(path.parent.glob("course-*.checkpoint.json"),
+                         key=lambda item: item.stat().st_mtime_ns, reverse=True):
+        report_path = source.with_name(source.name.removesuffix(".checkpoint.json") + ".json")
+        if not report_path.exists():
+            continue
+        raw = source.read_bytes()
+        prior = json.loads(raw)
+        report = json.loads(report_path.read_bytes())
+        semantic = report["semantic_review_record"]
+        normalized, _diagnostics = publication._normalize_model_review(prior, [
+            {"id": item_id} for item_id in prior.get("claim_hashes", {})])
+        if (report.get("material_hash") != inputs["context"]["material_hash"]
+                or semantic.get("record_hash") != digest({key: value for key, value in
+                    semantic.items() if key != "record_hash"})
+                or semantic.get("candidate_hash") != report.get("content_hash")
+                or semantic.get("input_hashes", {}).get("blocks") != prior.get("input_hash")
+                or semantic.get("prompt_hashes", {}).get("blocks") != prior.get("prompt_hash")
+                or semantic.get("decisions_hash") != digest({
+                    "blocks": normalized["items"],
+                    "goals": report.get("goal_review", {}).get("items", [])})
+                or normalized != report.get("model_review")
+                or not verify_gate_report(report.get("gate_report"),
+                    candidate_hash=report["content_hash"], contract_hash=report["contract_hash"],
+                    require_all_passed=True)):
+            raise RecoveryPlanError("Previous final review provenance changed")
+        compatible = _cached_review_items(claims, prior, base,
+                                         course_mode=True, review_scope="block")
+        for key, item in compatible.items():
+            results.setdefault(key, item)
+        if compatible:
+            provenance.append({"artifact_ref": str(source.relative_to(
+                                   harness_store._ARTIFACT_ROOT)),
+                               "artifact_hash": hashlib.sha256(raw).hexdigest(),
+                               "claim_ids": list(compatible)})
+    if results:
+        return {**base, "claim_hashes": {claim["id"]: digest(claim) for claim in claims},
+                "items": list(results.values()), "reused_claim_inputs": provenance}
     resource = section_resource_continuation(work, inputs["snapshot"]["revision"], None)
     continuation = (resource or {}).get("final_continuation")
     if continuation is None:
@@ -1079,12 +1141,34 @@ def _final_review_previous(
 def _return_final_section(
     execution: HarnessExecution, inputs: dict[str, Any], course: dict[str, Any],
     previous: dict[str, Any] | None,
-) -> bool:
+) -> str | None:
     from app.core.artifacts import atomic_json
     from app.services.harness_section_review import section_review_policy_binding
 
     if previous is None or previous.get("input_hash") != digest(_final_claims(inputs, course)):
-        return False
+        return None
+    # A frozen question belongs to Plan. A section author must not silently
+    # change it to satisfy a later final-review counterexample.
+    for section in course["sections"]:
+        planned = next(part for part in inputs["plan"] if part["id"] == section["id"])
+        check = planned.get("goal_check")
+        if not check:
+            continue
+        quiz_ids = {f"{section['id']}:{index}" for index, block in enumerate(section["blocks"], 1)
+                    if block.get("type") == "quiz" and all(block.get(key) == check.get(key)
+                        for key in ("question", "pass_rule"))}
+        issues = [{**item, "contract_hash": digest(check),
+                   "issue_type": "evidence_unsupported", "target_field": "goal_check.question"}
+                  for item in previous.get("items", []) if item["id"] in quiz_ids
+                  and item.get("verdict") in {"partial", "unsupported", "uncertain"}]
+        if issues:
+            from app.services.harness_plan_feedback import return_plan_to_author
+
+            key = f"prep:section:{digest({'section_id': section['id']})[:24]}"
+            return_plan_to_author(execution,
+                {**inputs, "work": inputs["by_key"][key], "planned": planned},
+                {"issues": issues, "report": previous})
+            return "accepted_plan_revision_required"
     for section in course["sections"]:
         issues = [item for item in previous.get("items", [])
                   if item["id"].rsplit(":", 1)[0] == section["id"]
@@ -1104,15 +1188,17 @@ def _return_final_section(
             if json.loads(path.read_bytes()) != receipt:
                 raise RecoveryPlanError("Final section diagnosis changed")
         else:
-            atomic_json(path, receipt, expected_hash="missing", before_commit=lambda:
+            def handback_owner() -> None:
                 harness_store.require_attempt_owner(attempt_id=execution.identity.attempt_id,
-                                                     owner_token=execution.owner_token))
+                                                     owner_token=execution.owner_token)
+
+            atomic_json(path, receipt, expected_hash="missing", before_commit=handback_owner)
         harness_store.return_final_section_revision(
             attempt_id=execution.identity.attempt_id, owner_token=execution.owner_token,
             section_work_item_id=work["work_item_id"], candidate_hash=work["accepted_hash"],
             gate_report_hash=work["gate_report_hash"], review_report_hash=receipt_hash)
-        return True
-    return False
+        return "final_section_revision_required"
+    return None
 
 
 def _require_review_owner(execution: HarnessExecution, owner_token: str) -> None:
@@ -1169,10 +1255,10 @@ def run_final_review_work_item(execution: HarnessExecution, owner_token: str) ->
     if execution.work_plan["decision"] == "revise":
         previous = _final_review_previous(
             inputs, course, report_path.with_suffix(".checkpoint.json"))
-        if _return_final_section(execution, inputs, course, previous):
-            return WorkItemResult({"reason": "final_section_revision_required"}, outcome="blocked",
-                terminal={"reason_code": "final_section_revision_required",
-                          "stage_code": "reviewing"})
+        handback = _return_final_section(execution, inputs, course, previous)
+        if handback:
+            return WorkItemResult({"reason": handback}, outcome="blocked",
+                terminal={"reason_code": handback, "stage_code": "reviewing"})
         if previous is not None and not report_path.with_suffix(".checkpoint.json").exists():
             atomic_json(report_path.with_suffix(".checkpoint.json"), previous,
                         before_commit=owner_guard, expected_hash="missing")
@@ -1181,6 +1267,12 @@ def run_final_review_work_item(execution: HarnessExecution, owner_token: str) ->
             frozen_contract={"sections": inputs["plan"], "learning_goal": inputs["learning_goal"]},
             isolated_report_path=report_path, before_commit=owner_guard)
         if report["publication_status"] != "allowed":
+            previous = _final_review_previous(
+                inputs, course, report_path.with_suffix(".checkpoint.json"))
+            handback = _return_final_section(execution, inputs, course, previous)
+            if handback:
+                return WorkItemResult(report, outcome="blocked", terminal={
+                    "reason_code": handback, "stage_code": "reviewing"})
             return WorkItemResult(report, outcome="blocked", terminal={
                 "reason_code": "final_review_blocked", "stage_code": "reviewing"})
         ref = _attempt_artifact_ref(identity)
@@ -1405,6 +1497,9 @@ def accept_reviewed_plan_candidate(
         artifact_ref=artifact_ref,
         artifact_hash=candidate_hash,
     )
+    from app.services.harness_plan_feedback import prepare_plan_rebases
+
+    rebases = prepare_plan_rebases(execution, sections, candidate_hash)
     accepted = harness_store.accept_candidate(
         attempt_id=identity.attempt_id,
         owner_token=owner_token,
@@ -1415,6 +1510,7 @@ def accept_reviewed_plan_candidate(
         review_report_hash=str(report["semantic_review"]["record_hash"]),
         reviewed_candidate_hash=candidate_hash,
         downstream_work_items=downstream,
+        downstream_rebases=rebases,
     )
     return {
         "work_item": accepted,
@@ -1458,12 +1554,16 @@ def review_saved_plan_candidate(
         learning_goal=candidate["learning_goal"], review_audit_path=review_audit_path,
     )
     candidate_hash = str(work["candidate_hash"])
+    from app.services.harness_plan_feedback import prepare_plan_rebases
+
+    rebases = prepare_plan_rebases(execution, candidate["sections"], candidate_hash)
     accepted = harness_store.accept_candidate(
         attempt_id=identity.attempt_id, owner_token=owner_token,
         gate_passed=True, gate_report_hash=str(report["report_hash"]),
         gate_candidate_hash=candidate_hash, semantic_verdict="supported",
         review_report_hash=str(report["semantic_review"]["record_hash"]),
         reviewed_candidate_hash=candidate_hash, downstream_work_items=downstream,
+        downstream_rebases=rebases,
     )
     return {
         "work_item": accepted, "candidate_hash": candidate_hash,
@@ -1553,9 +1653,8 @@ def _local_prep_requirements(
                        ("id", "title", "version", "scenario", "meta")}),
                    "plan_hash": digest(inputs["plan"]),
                    "learning_goal_hash": digest(inputs["learning_goal"])}
-        path = (harness_store._ARTIFACT_ROOT / snapshot["task"]["task_id"]
-                / snapshot["revision"]["revision_id"] / work["work_item_id"] / "reviews"
-                / f"{work['candidate_hash']}.json")
+        path = section_receipt_path({**work, "task_id": snapshot["task"]["task_id"]},
+                                    work["candidate_hash"], inputs["plan"])
         previous, _fingerprint, error = _load_receipt(
             path, binding, claims, section_review_policy_binding())
         if error == "section.review_receipt.integrity_failed":
@@ -2264,6 +2363,11 @@ class HarnessExecution:
                     for item in harness_store.get_runtime_snapshot(
                         self.identity.task_id)["work_items"])
         )
+        plan_handback = (outcome == "blocked" and terminal is not None
+            and terminal.get("reason_code") == "accepted_plan_revision_required"
+            and any(item["kind"] == "plan" and item["status"] == "needs_revision"
+                    for item in harness_store.get_runtime_snapshot(
+                        self.identity.task_id)["work_items"]))
         return harness_store.finish_attempt(
             attempt_id=attempt_id,
             owner_token=self._owner_token,
@@ -2272,7 +2376,8 @@ class HarnessExecution:
             usage=usage,
             usage_complete=usage_complete,
             terminal=terminal,
-            next_task_status="running" if local_revision or final_handback else None,
+            next_task_status=("running" if local_revision or final_handback or plan_handback
+                              else None),
         )
 
 

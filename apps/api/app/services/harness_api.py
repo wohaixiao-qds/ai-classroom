@@ -179,6 +179,7 @@ def detail_task(task_id: str) -> dict[str, Any]:
     elif "new_budget" in capabilities:
         next_step = "原额度耗尽；可明确授权活动时间增量，旧累计与局部计数保留。"
     elif preview:
+        stop_code = None
         next_step = "候选已通过门槛；预览并明确确认后才切换活动版本，也可拒绝。"
     elif "continue" in capabilities:
         next_step = "可使用当前 BudgetRun 剩余额度继续；已接受成果复核后继承。"

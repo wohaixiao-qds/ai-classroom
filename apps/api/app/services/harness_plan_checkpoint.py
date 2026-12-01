@@ -269,6 +269,8 @@ def _section_author_continuation(
     sid = envelope["context"]["section_id"]
     grant = receipt["section_write_grants"][sid]
     authorization = receipt["authorization"]
+    previous_grants = runtime.get("section_write_grants", {})
+    previous_grant = previous_grants.get(sid, {})
     source_root = Path(__file__).resolve().parents[1]
     if (receipt.get("schema_version") != 1
             or receipt.get("kind") != "section_author_continuation"
@@ -284,13 +286,18 @@ def _section_author_continuation(
             or receipt["review_policy"] != section_review_policy_binding()
             or receipt["prep_seconds"] != runtime["prep_seconds"]
             or receipt["allocation_seconds"] != runtime["allocation_seconds"]
-            or runtime.get("section_write_grants")
+            or receipt.get("previous_write_grants", {}) != previous_grants
             or set(receipt["section_write_grants"]) != {sid}
-            or grant != {"writes": authorization["additional_writes"],
-                         "turns": authorization["additional_author_turns"],
+            or grant != {"writes": previous_grant.get("writes", 0)
+                         + authorization["additional_writes"],
+                         "turns": previous_grant.get("turns", 0)
+                         + authorization["additional_author_turns"],
                          "authorization_hash": digest(authorization)}
-            or type(grant["writes"]) is not int or not 0 < grant["writes"] <= 2
-            or type(grant["turns"]) is not int or not grant["writes"] <= grant["turns"] <= 3
+            or type(authorization["additional_writes"]) is not int
+            or not 0 < authorization["additional_writes"] <= 2
+            or type(authorization["additional_author_turns"]) is not int
+            or not (authorization["additional_writes"]
+                    <= authorization["additional_author_turns"] <= 3)
             or authorization["previous_author_used"] != runtime["stage_calls"][f"section:{sid}"]
             or authorization["previous_author_limit"] != runtime["section_budgets"][sid]["turns"]
             or not authorization.get("user_quote") or not authorization.get("reason")
@@ -319,10 +326,29 @@ def section_resource_continuation(
     work: dict[str, Any], revision: dict[str, Any], latest: dict[str, Any] | None,
 ) -> dict[str, Any] | None:
     """Verify the explicit writing-time grant without rewriting accepted evidence."""
-    author_path = (harness_store._ARTIFACT_ROOT / work["task_id"] / work["revision_id"]
-                   / work["work_item_id"] / "section-author-continuation.json")
-    if author_path.exists():
+    author_root = (harness_store._ARTIFACT_ROOT / work["task_id"] / work["revision_id"]
+                   / work["work_item_id"])
+    author_paths = list(author_root.glob("section-author-continuation*.json"))
+    applicable = [path for path in author_paths if json.loads(path.read_bytes()).get(
+        "input_fingerprint") == work["input_fingerprint"]]
+    if applicable:
+        author_path = max(applicable, key=lambda item: json.loads(item.read_bytes())[
+            "from_checkpoint"]["checkpoint_id"])
         return _section_author_continuation(author_path, work, revision, latest)
+    if latest is not None:
+        envelope = latest["envelope"]
+        rebases = [item["dependency_rebase"] for item in
+                   envelope["state"]["runtime"].get("plan_history", [])
+                   if item.get("dependency_rebase")]
+        if rebases and envelope["binding"]["policy_hash"] == plan_policy_hash():
+            current = rebases[-1]
+            if (current["policy_hash"] != plan_policy_hash()
+                    or current["plan_candidate_hash"]
+                    != envelope["context"]["plan_candidate_hash"]):
+                raise ValueError("Registered Plan dependency rebase changed")
+            # Explicit grants are already realized in this registered state.
+            # Their old accepted-Plan prerequisite must not be re-applied.
+            return None
     path = (harness_store._ARTIFACT_ROOT / work["task_id"] / work["revision_id"]
             / "section-resource-continuation.json")
     successor = path.with_name("section-gate-continuation.json")

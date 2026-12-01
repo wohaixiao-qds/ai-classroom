@@ -128,15 +128,16 @@ def _content_calls(state: dict[str, Any], stage: str) -> int:
 
 def _section_argument_error(arguments: dict[str, Any]) -> dict[str, Any] | None:
     """Reject parameter shape errors without decoding or repairing model strings."""
-    section = arguments.get("section")
-    checks: list[tuple[str, Any, type[Any], str]] = [("$.section", section, dict, "object")]
-    if isinstance(section, dict):
-        checks.extend((f"$.section.{key}", section.get(key), kind, label)
-                      for key, kind, label in (("id", str, "string"),
-                                               ("heading", str, "string"),
-                                               ("blocks", list, "array")))
+    checks: list[tuple[str, Any, type[Any], str]] = [
+        (f"$.{key}", arguments.get(key), kind, label)
+        for key, kind, label in (("id", str, "string"),
+                                 ("heading", str, "string"), ("blocks", list, "array"))]
     errors = [{"path": path, "expected": label, "actual": type(value).__name__}
               for path, value, kind, label in checks if not isinstance(value, kind)]
+    errors.extend({"path": f"$.{key}", "expected": "no extra field",
+                   "actual": type(value).__name__}
+                  for key, value in arguments.items()
+                  if key not in {"id", "heading", "blocks", "goal_check_ref"})
     if "goal_check_ref" in arguments:
         reference = arguments["goal_check_ref"]
         if not isinstance(reference, dict):
@@ -163,9 +164,10 @@ def _section_argument_error(arguments: dict[str, Any]) -> dict[str, Any] | None:
     if not errors:
         return None
     return {"ok": False, "failure_type": "tool_argument_protocol", "errors": errors,
-            "saved": False, "example": {"section": {
-                "id": "原规划节id", "heading": "本节标题", "blocks": []}},
-            "instruction": "section必须为对象而非JSON字符串;按原规划完整提交,不修补坏JSON"}
+            "saved": False, "example": {
+                "id": "原规划节id", "heading": "本节标题", "blocks": []},
+            "instruction": "直接提交id/heading/blocks及本节要求的考核引用;"
+                           "不要包在section字段或序列化为字符串,不修补坏JSON"}
 
 
 def _section_validation_protocol_error(error: ValidationError) -> list[dict[str, str]]:
@@ -176,7 +178,7 @@ def _section_validation_protocol_error(error: ValidationError) -> list[dict[str,
     }
     result: list[dict[str, str]] = []
     for item in error.errors():
-        path = "$.section"
+        path = "$"
         for part in item.get("loc", ()):
             path += f"[{part}]" if isinstance(part, int) else f".{part}"
         issue_type = str(item.get("type", "invalid"))
@@ -233,28 +235,30 @@ def _author_section_schema(*, allow_quiz_placeholder: bool = False) -> dict[str,
     return schema
 
 
-def _write_section_tool_schema() -> dict[str, Any]:
+def _write_section_tool_schema(
+    reference: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     # The runtime may receive a quiz placeholder when goal_check_ref is used;
     # final Section validation below requires question/pass_rule after injection.
-    section_schema = _author_section_schema(allow_quiz_placeholder=True)
+    section_schema = _author_section_schema(allow_quiz_placeholder=reference is not None)
+    if reference is None:
+        return section_schema
     goal_check_ref = {
         "type": "object",
         "description": "与section同级;显式复用已审考核时使用",
         "additionalProperties": False,
         "properties": {
-            "revision": {"type": "integer", "minimum": 1},
+            "revision": {"type": "integer", "const": reference["revision"]},
             "check_hash": {
                 "type": "string", "pattern": "^[0-9a-f]{64}$",
-                "minLength": 64, "maxLength": 64,
+                "minLength": 64, "maxLength": 64, "const": reference["check_hash"],
             },
         },
         "required": ["revision", "check_hash"],
     }
-    return {
-        "type": "object", "additionalProperties": False,
-        "properties": {"section": section_schema, "goal_check_ref": goal_check_ref},
-        "required": ["section"],
-    }
+    section_schema["properties"]["goal_check_ref"] = goal_check_ref
+    section_schema["required"].append("goal_check_ref")
+    return section_schema
 
 
 def _plan_patch_fields(draft: dict[str, Any]) -> dict[str, list[str]]:
@@ -682,7 +686,10 @@ def _restore_runtime(state: dict[str, Any], saved: dict[str, Any]) -> None:
                           for failure in state["call_failures"].get(stage, []))
            for stage, count in state["transport_retries"].items()):
         raise ValueError("恢复规划的传输重试预算损坏")
-    plan = saved.get("sections") or []
+    # Upstream feedback returns an accepted Plan to patch mode. Its allocation
+    # and all consumed counters still belong to the retained planning draft.
+    plan = saved.get("sections") or (draft.get("sections", [])
+                                     if state["section_budgets"] else [])
     expected = _allocate_sections(
         plan, state["allocation_seconds"], state["section_write_grants"])
     if "section_budgets" in runtime:
@@ -1946,11 +1953,10 @@ def _make_tools(
         },
         {
             "name": "write_section",
-            "description": "追加一节。section必须是嵌套对象(不是json.dumps后的字符串)，"
-            "且与goal_check_ref同级；只提交id/heading/blocks，块型为p/callout/code/diagram/table/quiz/flashcards。"
-            "示例:{\"section\":{\"id\":\"s1\",\"heading\":\"标题\",\"blocks\":[{\"type\":\"p\",\"text\":\"说明\"}]}}。"
-            "goal_check_ref是可选的顶层同级字段；仅提交当前冻结引用时可省略quiz的question/pass_rule，"
-            "程序按已审结果补回。重交同id替换该节。",
+            "description": "提交指定节。参数直接为id/heading/blocks，"
+            "不要另包section字段或转成字符串。块型为p/callout/code/diagram/table/quiz/flashcards。"
+            "本节有冻结考核时须同时提交schema指定的goal_check_ref，程序补回已审题干和判分；"
+            "没有考核引用时quiz必须含完整question/pass_rule。重交同id替换该节。",
             "input_schema": _write_section_tool_schema(),
         },
         {
@@ -1983,7 +1989,9 @@ def _make_tools(
         "init_course": lambda a: init_course(**a),
         "write_section": lambda a: (json.dumps(error, ensure_ascii=False)
                                    if (error := _section_argument_error(a)) is not None
-                                   else write_section(a["section"], a.get("goal_check_ref"))),
+                                   else write_section({key: a[key] for key in
+                                                       ("id", "heading", "blocks")},
+                                                      a.get("goal_check_ref"))),
         "validate_csl": lambda _a: validate_csl(),
         "read_notes": lambda a: read_notes(a["keyword"]),
     }
@@ -2183,17 +2191,17 @@ def _section_author_prompt(
 ) -> str:
     sid = item["id"]
     goal_check_ref = _goal_check_ref(state, item)
-    example: dict[str, Any] = {"section": {
+    example: dict[str, Any] = {
         "id": sid, "heading": item["heading"],
         "blocks": [{"type": "p", "text": "示例正文"}],
-    }}
+    }
     if goal_check_ref is not None:
         example["goal_check_ref"] = goal_check_ref
     prompt = ("你是单节教材作者/修订工。仅用write_section提交指定节,不写其它节。\n"
-              "工具参数section必须是JSON对象,不可把整节序列化为带转义引号的字符串。\n"
-              "合法嵌套对象示例(仅示意结构;引用为本节真实冻结值):"
+              "直接提交id/heading/blocks,不要包成section字段,也不要将参数序列化成字符串。\n"
+              "合法工具参数示例(仅示意结构;引用为本节真实冻结值):"
               + json.dumps(example, ensure_ascii=False)
-              + "。section与goal_check_ref是顶层同级字段;不要把section或整组参数转成字符串。\n"
+              + "。id/heading/blocks与goal_check_ref均为顶层字段。\n"
               + position + "\n本节约定:" + json.dumps(item, ensure_ascii=False)
               + "\n本节资源:" + json.dumps(budget, ensure_ascii=False)
               + "\n本节唯一材料(保留原始证据ID):\n"
@@ -2201,10 +2209,12 @@ def _section_author_prompt(
               + "\n当前本节:" + json.dumps(existing, ensure_ascii=False)
               + "\n冻结考核引用:" + json.dumps(goal_check_ref,
                                               ensure_ascii=False)
-              + "\n引用非空时,write_section同时传goal_check_ref,正文省略该题;"
-              "程序按显式引用追加已审题干与判分,不要重新改写它。"
-              "需要指定evidence_ids/exemplary/hint时可放同id的quiz占位块,"
-              "但不填question/pass_rule。"
+              + ("\n本节必须传上述goal_check_ref,正文省略该题;"
+                 "程序按显式引用追加已审题干与判分,不要重新改写它。"
+                 "需要指定evidence_ids/exemplary/hint时可放同id的quiz占位块,"
+                 "但不填question/pass_rule。" if goal_check_ref is not None else
+                 "\n本节没有冻结考核引用,不要提交goal_check_ref。"
+                 "如写quiz块,必须完整填写question/pass_rule,不得使用空题占位。")
               + "\n完整拒绝反馈:" + json.dumps(state["feedback"].get(sid, {}),
                                               ensure_ascii=False)
               + "\n发布修订意见:" + revision_feedback
@@ -2255,6 +2265,13 @@ def _prep_author_request(
                          "冻结材料。查证单独限次,所有调用仍消耗父预算。\n"
                          + json.dumps(_plan_repair_context(state, material),
                                       ensure_ascii=False)}]
+    elif stage.startswith("section:"):
+        sid = stage.removeprefix("section:")
+        planned = next(item for item in state["plan"] if item["id"] == sid)
+        selected = copy.deepcopy(selected)
+        for tool in selected:
+            if tool["name"] == "write_section":
+                tool["input_schema"] = _write_section_tool_schema(_goal_check_ref(state, planned))
     failures = state["call_failures"].get(stage, [])
     retry_hint = ([{"role": "user", "content": "上次响应没有完整交付,未执行任何工具。"
                    "减少重复推演和额外说明,直接提交完整且精简的工具JSON;"

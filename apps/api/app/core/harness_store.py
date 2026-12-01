@@ -1498,9 +1498,39 @@ def _verified_checkpoint(
         "input_fingerprint": work["input_fingerprint"],
         "contract_hash": revision["contract_hash"], "context_hash": digest(context),
     }
+    handoff = binding.get("handoff", {})
+    cross_stage = False
+    if origin is not None and isinstance(handoff, dict) and handoff:
+        predecessor = connection.execute(
+            "SELECT * FROM harness_checkpoints WHERE checkpoint_id=? AND work_item_id=?",
+            (handoff.get("checkpoint_id"), work["work_item_id"]),).fetchone()
+        actor = connection.execute("SELECT * FROM harness_work_items WHERE work_item_id=?",
+                                   (origin["work_item_id"],)).fetchone()
+        if predecessor is not None and actor is not None:
+            prior = json.loads(_verify_artifact(
+                predecessor["artifact_ref"], predecessor["artifact_hash"]))
+            final_parent = False
+            if work["kind"] == "plan" and actor["kind"] == "final_review":
+                for section_id in json.loads(actor["dependencies_json"]):
+                    section = connection.execute(
+                        "SELECT dependencies_json FROM harness_work_items WHERE work_item_id=?",
+                        (section_id,),).fetchone()
+                    if section is not None and work["work_item_id"] in json.loads(section[0]):
+                        final_parent = True
+            cross_stage = (
+                handoff.get("artifact_hash") == predecessor["artifact_hash"]
+                and ((work["kind"] == "plan" and actor["kind"] == "section"
+                      and work["work_item_id"] in json.loads(actor["dependencies_json"]))
+                     or (work["kind"] == "section" and actor["kind"] == "plan"
+                         and actor["work_item_id"] in json.loads(work["dependencies_json"]))
+                     or final_parent)
+                and all(state.get("runtime", {}).get(key) == prior["state"]["runtime"].get(key)
+                        for key in ("stage_calls", "write_attempts", "transport_retries",
+                                    "protocol_retries", "elapsed_s", "charged_unknown_time_s"))
+            )
     if (origin is None or origin["task_id"] != revision["task_id"]
             or origin["revision_id"] != work["revision_id"]
-            or origin["work_item_id"] != work["work_item_id"]
+            or (origin["work_item_id"] != work["work_item_id"] and not cross_stage)
             or type(binding.get("owner_epoch")) is not int
             or binding["owner_epoch"] != origin["owner_epoch"]
             or binding.get("budget_run_id") != origin["budget_run_id"]
@@ -1546,6 +1576,41 @@ def _verified_checkpoint(
     if not valid_state:
         raise HarnessValidationError("Checkpoint state does not match its stage inputs")
     return envelope
+
+
+def _save_handoff_checkpoint(
+    connection: sqlite3.Connection, *, actor: sqlite3.Row, work: sqlite3.Row,
+    envelope: dict[str, Any], expected_checkpoint_id: int,
+) -> None:
+    """Index an explicit cross-stage dependency rebase, attributed to its real actor."""
+    from app.core.artifacts import atomic_json
+
+    latest = connection.execute(
+        "SELECT * FROM harness_checkpoints WHERE work_item_id=? "
+        "ORDER BY checkpoint_id DESC LIMIT 1",
+        (work["work_item_id"],),).fetchone()
+    if latest is None or latest["checkpoint_id"] != expected_checkpoint_id:
+        raise HarnessConflict("Upstream handoff checkpoint changed")
+    binding = envelope["binding"]
+    binding.update(attempt_id=actor["attempt_id"], owner_epoch=actor["owner_epoch"],
+                   budget_run_id=actor["budget_run_id"],
+                   input_fingerprint=work["input_fingerprint"],
+                   context_hash=digest(envelope["context"]),
+                   handoff={"checkpoint_id": latest["checkpoint_id"],
+                            "artifact_hash": latest["artifact_hash"]})
+    raw = json.dumps(envelope, ensure_ascii=False, indent=2, allow_nan=False).encode()
+    artifact_hash = hashlib.sha256(raw).hexdigest()
+    artifact_ref = (f"{actor['task_id']}/{work['revision_id']}/{work['work_item_id']}/"
+                    f"checkpoints/{actor['attempt_id']}/{artifact_hash}.json")
+    atomic_json(_ARTIFACT_ROOT / artifact_ref, envelope, expected_hash="missing")
+    saved = {"attempt_id": actor["attempt_id"], "input_fingerprint": work["input_fingerprint"],
+             "artifact_ref": artifact_ref, "artifact_hash": artifact_hash}
+    _verified_checkpoint(connection, saved, work)
+    connection.execute(
+        "INSERT INTO harness_checkpoints(work_item_id,attempt_id,input_fingerprint,"
+        "artifact_ref,artifact_hash,created_at) VALUES(?,?,?,?,?,?)",
+        (work["work_item_id"], actor["attempt_id"], work["input_fingerprint"],
+         artifact_ref, artifact_hash, _now()))
 
 
 def read_latest_checkpoint(work_item_id: str) -> dict[str, Any] | None:
@@ -1763,6 +1828,53 @@ def return_final_section_revision(
         return _work_item_record(row)
 
 
+def return_section_plan_revision(
+    *, attempt_id: str, owner_token: str, plan_work_item_id: str, section_work_item_id: str,
+    accepted_plan_hash: str, candidate_hash: str, feedback_ref: str,
+    feedback_hash: str, checkpoint: dict[str, Any], expected_checkpoint_id: int,
+) -> dict[str, Any]:
+    """Hand an exact downstream counterexample to the existing planning author."""
+    with _Transaction() as connection:
+        actor, task = _current_attempt(connection, attempt_id, owner_token)
+        section = connection.execute("SELECT * FROM harness_work_items WHERE work_item_id=?",
+                                     (section_work_item_id,)).fetchone()
+        owner_work = connection.execute("SELECT * FROM harness_work_items WHERE work_item_id=?",
+                                        (actor["work_item_id"],)).fetchone()
+        plan = connection.execute("SELECT * FROM harness_work_items WHERE work_item_id=?",
+                                  (plan_work_item_id,)).fetchone()
+        feedback = json.loads(_verify_artifact(feedback_ref, feedback_hash))
+        authorized = (owner_work is not None and (
+            (owner_work["kind"] == "section" and actor["work_item_id"] == section_work_item_id)
+            or (owner_work["kind"] == "final_review" and section is not None
+                and section["status"] == "accepted"
+                and section_work_item_id in json.loads(owner_work["dependencies_json"]))))
+        if (not authorized or section is None or section["kind"] != "section"
+                or section["candidate_hash"] != candidate_hash or plan is None
+                or plan["kind"] != "plan" or plan["status"] != "accepted"
+                or plan["accepted_hash"] != accepted_plan_hash
+                or plan["revision_id"] != task["current_revision_id"]
+                or plan_work_item_id not in json.loads(section["dependencies_json"])
+                or feedback.get("section_candidate_hash") != candidate_hash
+                or feedback.get("plan", {}).get("accepted_hash") != accepted_plan_hash
+                or feedback.get("section_work_item_id") != section["work_item_id"]):
+            raise HarnessConflict("Upstream revision does not bind the current section and Plan")
+        _verify_work_item_dependencies(connection, section)
+        _verify_work_item_artifact(section)
+        _verify_work_item_artifact(plan)
+        connection.execute(
+            "UPDATE harness_work_items SET status='needs_revision',accepted_ref=NULL,"
+            "accepted_hash=NULL,semantic_verdict='partial',review_report_hash=?,"
+            "block_reason='accepted_plan_revision_required',updated_at=? "
+            "WHERE work_item_id=? AND status='accepted' AND accepted_hash=?",
+            (feedback_hash, _now(), plan_work_item_id, accepted_plan_hash))
+        updated = connection.execute("SELECT * FROM harness_work_items WHERE work_item_id=?",
+                                     (plan_work_item_id,)).fetchone()
+        assert updated is not None
+        _save_handoff_checkpoint(connection, actor=actor, work=updated,
+            envelope=checkpoint, expected_checkpoint_id=expected_checkpoint_id)
+        return _work_item_record(updated)
+
+
 def accept_candidate(
     *,
     attempt_id: str,
@@ -1777,6 +1889,7 @@ def accept_candidate(
     reviewed_candidate_hash: str | None = None,
     block_reason: str | None = None,
     downstream_work_items: list[dict[str, Any]] | None = None,
+    downstream_rebases: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Accept only the exact candidate that passes the hard Gate and review policy."""
     _require_sha256(gate_report_hash, "gate_report_hash")
@@ -1876,6 +1989,9 @@ def accept_candidate(
         ).fetchone()
         assert row is not None
         if downstream_work_items is not None:
+            if downstream_rebases is not None:
+                _rebind_plan_work_items(connection, actor=attempt, plan=work,
+                    specs=downstream_work_items, rebases=downstream_rebases)
             _insert_work_item_graph(
                 connection,
                 str(work["revision_id"]),
@@ -1883,6 +1999,42 @@ def accept_candidate(
                 now=now,
             )
         return _work_item_record(row) | {"created": True}
+
+
+def _rebind_plan_work_items(
+    connection: sqlite3.Connection, *, actor: sqlite3.Row, plan: sqlite3.Row,
+    specs: list[dict[str, Any]], rebases: list[dict[str, Any]],
+) -> None:
+    """Invalidate the changed dependency, preserve bytes/counters, then re-admit."""
+    by_key = {item["work_key"]: item for item in specs}
+    rows = connection.execute("SELECT * FROM harness_work_items WHERE revision_id=? "
+                              "AND kind IN ('section','final_review','publication_preview')",
+                              (plan["revision_id"],)).fetchall()
+    if set(by_key) != {row["work_key"] for row in rows} or len(rebases) != len(rows):
+        raise HarnessConflict("Plan repair cannot add, remove or reorder graph identities")
+    for rebase in rebases:
+        old = next(row for row in rows if row["work_item_id"] == rebase["work_item_id"])
+        spec = by_key[old["work_key"]]
+        if (old["status"] == "running" or any(old[key] != rebase["previous"][key]
+                for key in ("input_fingerprint", "candidate_hash", "accepted_hash", "status"))):
+            raise HarnessConflict("Downstream input changed before Plan acceptance")
+        status = ("candidate_saved" if old["kind"] == "section"
+                  and old["candidate_hash"] else "pending")
+        connection.execute("UPDATE harness_work_items SET input_fingerprint=?,status=?,"
+            "accepted_ref=NULL,accepted_hash=NULL,gate_report_hash=NULL,gate_passed=NULL,"
+            "review_report_hash=NULL,semantic_verdict=NULL,block_reason=NULL,updated_at=? "
+            "WHERE work_item_id=?",
+            (spec["input_fingerprint"], status, _now(), old["work_item_id"]))
+        if old["kind"] != "section":
+            connection.execute("UPDATE harness_work_items SET "
+                               "candidate_ref=NULL,candidate_hash=NULL "
+                               "WHERE work_item_id=?", (old["work_item_id"],))
+        if rebase.get("checkpoint") is not None:
+            current = connection.execute("SELECT * FROM harness_work_items WHERE work_item_id=?",
+                                         (old["work_item_id"],)).fetchone()
+            assert current is not None
+            _save_handoff_checkpoint(connection, actor=actor, work=current,
+                envelope=rebase["checkpoint"], expected_checkpoint_id=rebase["checkpoint_id"])
 
 
 def _preview_work_item(

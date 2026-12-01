@@ -33,6 +33,20 @@ _EVIDENCE_KEYS = (
 )
 
 
+def section_receipt_path(work: dict[str, Any], candidate_hash: str,
+                         plan: list[dict[str, Any]]) -> Path:
+    """Keep the original receipt when a new accepted Plan changes its binding."""
+    from app.core import harness_store
+
+    root: Path = (harness_store._ARTIFACT_ROOT / work["task_id"] / work["revision_id"]
+            / work["work_item_id"] / "reviews")
+    legacy = root / f"{candidate_hash}.json"
+    if legacy.exists() and json.loads(legacy.read_bytes()).get("binding", {}).get(
+            "plan_hash") == digest(plan):
+        return legacy
+    return root / f"{digest(plan)}-{candidate_hash}.json"
+
+
 def section_review_policy_binding() -> dict[str, str]:
     """Reuse the current course block prompt, model and explicit section admission rules."""
     prompt_hash = digest(evidence_review._review_prompt(course_mode=True, review_scope="block"))
@@ -174,8 +188,7 @@ def section_revision_checkpoint(
         feedback = {"failure_type": "content", "issues": receipt["issues"],
                     "next_action": "只修正这些终审缺口，保持其他已获支持的内容及证据不变"}
     else:
-        path = (harness_store._ARTIFACT_ROOT / work["task_id"] / work["revision_id"]
-                / work["work_item_id"] / "reviews" / f"{work['candidate_hash']}.json")
+        path = section_receipt_path(work, work["candidate_hash"], inputs["plan"])
         receipt = json.loads(path.read_bytes())
         feedback = {"failure_type": "content",
                     "issues": receipt.get("review", {}).get("items", [])}
@@ -299,7 +312,9 @@ def section_review_previous(
             old_binding = {**binding, "candidate_hash": candidate_hash,
                            "section_hash": digest(old_section)}
             old, _hash, error = _load_receipt(
-                _receipt_path(receipt_path.with_name(f"{candidate_hash}.json")),
+                _receipt_path(receipt_path.with_name(
+                    receipt_path.name.removesuffix(f"{binding['candidate_hash']}.json")
+                    + f"{candidate_hash}.json")),
                 old_binding, old_claims, policy)
             if error or not old or old.get("input_hash") != digest(old_claims):
                 continue

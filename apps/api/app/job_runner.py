@@ -458,6 +458,12 @@ def _main() -> int:
             return 0 if settled["status"] == "succeeded" else 1
         except Exception as error:  # noqa: BLE001 worker diagnostics must omit pipe capabilities
             print("HARNESS_STEP_FAILED: " + type(error).__name__)
+            import traceback
+
+            # Source locations diagnose the failure without logging capabilities,
+            # request payloads, exception arguments or local variable values.
+            for frame in traceback.extract_tb(error.__traceback__)[-6:]:
+                print(f"HARNESS_ERROR_SITE: {frame.filename}:{frame.lineno} {frame.name}")
             return 1
     signal.signal(signal.SIGTERM, _on_cancel)
     action_id = _action_id()

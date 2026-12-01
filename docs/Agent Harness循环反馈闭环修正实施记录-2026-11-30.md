@@ -1,5 +1,33 @@
 # HARNESS-LOOP-FIX 实施与验证记录
 
+## 2026-12-01 15:35 正常 main：上游返修与完整课程已通过待预览
+
+本节取代下方15:05等历史“仍在运行”快照。执行仍是原项目main、正常8100/5273、真实WorkBuddy Hy4；没有实验服务、输入回放或隔离测试。
+
+- **终态**：Task `31c40595f9024c8fbccf68f8f3d9ba02` / Revision `89789f74a2d941b1ba8bae357931a33e` 于北京时间2026-12-01 15:35:42进入Store `ready_to_preview`。Research、Plan、7节、final_review、publication_preview共11项accepted。候选SHA-256 `deda00575306bade5f3d94aac2b596d45cf2dec3597eb6a4c368e5a02f2d4431`；7节/50块/7道学习检查，50块及course:goals均supported，结构/证据链接/原文快照/规划交付/deadline五项Gate均passed。正常页面实际打开完整候选，未点击确认或拒绝。
+- **真实回修链**：先前s4反例由section→Plan修正。此后整课终审发现s3冻结题目把原文“约第12次”写成精确次数；以真实final owner、原报告与旧Plan/section哈希回交规划，原作者只修具名题目/目标及必要证据，重新通过原Plan Gate；下游依赖重绑定后未变正文复核保留，s3按新题返修。另一处s1来源称谓partial由final→section精确回交，作者收窄后通过。最后终审实际重审9块，同claim/审查政策下复用41项已记录结论，并另做整课学习目标审查。没有把partial重新审到翻转，旧失败报告均保留。
+- **有限资源**：全程保留同一BudgetRun `38dd0f31e81d40e483ab87166b0d2c21`，9000秒授权未增，实际5595.799763秒（93.26分钟），算术余3404.200237秒，预占0。Plan上游反例使用既有最多2个追加槽中的1个；为已用写入额度的s3和已知终审返修的s1分别显式记录+1写/+1作者轮，按现有continuation记录旧状态、依赖与源码，未清旧消耗。补齐continuation识别同一小节后续显式增量、保留前次grant；未修改全局默认额度。准备凭据在Ruff长行修正前后各留一份，前份移到resource-drafts，不冒充已派发记录。
+- **模型与用量**：220模型logical/attempt全部finished、usage完整，metadata均为`workbuddy/hy4flash-free`；已知input1,206,070/output786,037/cache-read119,872/cache-create0。HTTP工具2次失败的未知用量仍在账，因此UI仍提示余额待核验；模型unknown为0，不据工具unknown捏造模型失败，也不将全部237个底层请求误叫模型请求。积分/现金无可信完整累计，不填0。
+- **实现位置**：新增`services/harness_plan_feedback.py`，复用现有owner/WorkItem/checkpoint、Prep patch作者与审查；Store增加精确上游返修与下游依赖重绑定。Runtime自动回交具名终审问题、复用经原报告指纹核验的相同claim结论；section receipt按Plan身份另存，原收据不覆盖。`job_runner`记录异常类型与有限源码位置；`harness_api`在真实候选待预览时不再显示已解决的历史停止码。没有新Agent、核心实体或依赖。
+- **验证**：直接沿原Task正常HTTP continue真实执行，未跑隔离/Mock/副本回归。相关Python语法、Ruff、git diff检查通过；strict mypy所选模块仍因未修改的`evidence_review.py:378 prior`缺类型注解报1项，其他本次Runtime返回/回调类型问题已修。真实worker PID37427已退出，最后final Attempt `734d5fd6a41a4ec89c4dee5b521eb608`、preview Attempt `0248f21e961b4c6f8f54834e6f034f65`均succeeded；owner为空，active_revision为空。核心证据为`.debug/main-full-run-20261201-01/upstream-plan-repair-01/final-result.json`及原Harness ledger/报告，不再新封包。
+- **启动/恢复**：正常后端本轮通过进程环境显式指定Hy4及`hy4-calibration-v1`，没有改secrets.env。重启若要保持同政策，在`apps/api`运行`LLM_MODEL=workbuddy/hy4flash-free EVIDENCE_REVIEW_MODEL=workbuddy/hy4flash-free HARNESS_RESOURCE_POLICY=hy4-calibration-v1 ZHIPU_API_KEY_BACKUP='' uv run uvicorn app.main:app --host 127.0.0.1 --port 8100 --reload --no-access-log`；前端沿既有5273。GET `/api/v1/harness/tasks/31c40595f9024c8fbccf68f8f3d9ba02`应为ready_to_preview，preview GET应返回相同SHA。运行失败先看详情与对应Attempt日志，不新建任务或清账。代码回退须在无worker时回退本次提交并保留数据与历史；旧政策不保证读取新handoff，不可强改旧指纹硬续。
+- **限制**：这是带开发修复和显式有限资源调整的首次main完整真实运行，不证明从零无人干预稳定率；调研材料不足仍需明确停稿，未新增自动回调研。H8、真人学习效果与课程深度的人工验收未据此判通过。页面仅有阶段级状态及成果清单，没有完整逐调用时间线。本轮未确认/发布/切活动版本或推送远程。
+
+## 2026-12-01 正常 main：章节反例回交已接受规划（MAIN-UPSTREAM-PLAN-REPAIR）
+
+本节是用户“那加一下”批准后的最新追加，执行范围为原项目 main、正常 8100/5273、真实 Hy4。下文历史隔离树、混合模型及已结束任务的边界保留供追溯，不覆盖本节。
+
+- 原Task `31c40595f9024c8fbccf68f8f3d9ba02`、Revision `89789f74a2d941b1ba8bae357931a33e`、BudgetRun `38dd0f31e81d40e483ab87166b0d2c21` 保持；完整契约/质量Gate/owner与unknown规则不变。
+- 真实反例：s4-no-progress-loop的冻结题目与判分排除模型因素，超出所分配材料。旧Runtime已能发现却只有accepted_plan_revision_required停止码，不能退回规划。
+- 当前实现：section审查owner绑定确切候选、独立报告与旧accepted Plan，事务内回交Plan；使用现有Prep规划patch工具、完整契约与原有限调用余额修具名目标/考核并追加必要原文。保持节ID/顺序/标题/难度，covers只由既有证据映射函数派生。原Plan及下游原状态/收据另存内容寻址反馈，不改旧字节。
+- 新Plan重新经过原规划Gate/覆盖/事实支持审查后，实际Plan owner事务性更新现有图的输入，失效下游接受指针；保留正文与已用计数，以明确跨阶段handoff checkpoint记录系统依赖重绑定，不冒充section作者执行。旧checkpoint留存。现有逐项审查仅按相同claim/input/模型规则复用，依赖变化产生新路径收据，旧收据不覆盖。未变正文离线复核，变化内容重审。
+- 真跑已证：原审查意见进入真实Hy4规划请求，1次作者修订与3次独立审查后新Plan通过；3节先前accepted正文hash均与修前一致、未调用作者重写。s4随后两次真实正文修订/重审后accepted；15:05采样正文5/7 accepted，整体仍在执行，终审与ready_to_preview尚未证明。
+- 本轮失败保留：首次使用作者守卫检查review_only候选，0模型HarnessOwnerLost；修为现有review-owner守卫。新Plan通过后covers因追加证据由程序自动映射，曾被新增字段白名单误挡；明确同源派生规则并从已保存审查结果离线接受，没有重发规划。为后续真实诊断，job_runner仅记录异常类型和源码位置，不输出owner能力、请求正文、异常参数或局部变量。
+- 静态验证：修改模块语法、相关Ruff通过；新feedback/section_review/checkpoint三模块strict mypy通过。Store保留基线一处E501，Runtime保留原有mypy诊断，不声称全库通过。没有新增/运行隔离测试，也未以此作为真跑前置。
+- 正常查看：启动入口/环境不新增配置，仍沿当前全Hy4/资源政策进程配置；访问`http://localhost:5273/studio`，点击上方“契约生成任务”的本课目标展开详情，5秒刷新阶段/资源/停止原因。下方“生成任务”是旧列表，本Task不写入其中。GET与刷新不发模型。未确认发布，不切活动版本。
+- 回滚边界：返修是新代码能力；旧字节与失败留存，已改变依赖的任务不可直接退旧代码硬续，应保留停止并检查相容性。未执行远程推送、课程确认或学习数据清理。证据同原运行目录`upstream-plan-repair-01/`；最终状态将在真实终态后补记。
+
+
 **第一执行纪律（真人批准，持续有效）**：改完直接真实跑，不做无谓的隔离测试；不以Mock、副本矩阵、重复回归或封包作为前置。首次完整真实流程现已成功，本次仅更新既有记录，不再发起worker、模型请求或测试。正式数据隔离、owner／unknown／Gate与显式资源记账边界保持。
 
 **当前最终结果（2026-12-01 02:45:33 +0800）**：同Task `22663c2a03e4452f84e2d0753160a764`／Revision `ca5f03d599b0485a810d56f287ccccc3` 已实际到达Store `ready_to_preview`，Research→Plan→6节→终审→预览共10项全部accepted。课程6节43块；43块及课程目标／考核对齐审查全supported，5项程序Gate passed。最终只重审修订后的s4:4及此前未完成的s6:1，其余41项完全兼容结论复用。最终Attempt `579c881a49d3442a975b3044c7b747b2`／PID65402已exit0，运行期源码不变。累计218个真实模型logical／218attempt、5828.945347活动秒（约97.15分钟），其中2次Deadline失败usage未知，费用无可信累计。owner为空、active_revision为空、预览确认0条，未发布。候选、最终凭据与资源明细见13.10；下方“正在／未preview／待决”均是保留的历史状态，不再表示当前阻塞。
