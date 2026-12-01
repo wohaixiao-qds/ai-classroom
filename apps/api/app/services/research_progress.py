@@ -16,7 +16,13 @@ from uuid import uuid4
 
 from app.core.call_budget import RESEARCH_FORMAT_POLICY as RESEARCH_FORMAT_POLICY
 from app.core.trace import digest
-from app.services.evidence import fetch_error, locate_material, normalized_body, text_hash
+from app.services.evidence import (
+    fetch_error,
+    locate_material,
+    normalized_body,
+    snapshot_window,
+    text_hash,
+)
 
 SEARCH_LIMIT = 8
 FETCH_LIMIT = 15
@@ -335,13 +341,14 @@ class MaterialProgress:
                     raise
                 raise CheckpointCommitError("Harness调研检查点保存或登记失败") from error
 
-    def add_page(self, url: str, body: str) -> None:
+    def add_page(self, url: str, body: str, *, capture: dict[str, Any] | None = None) -> None:
         if fetch_error(body):
             raise ValueError("抓取未返回可用正文")
         if url not in self.state["pages"]:
             self.state["pages"][url] = {
                 "body": body, "sha256": text_hash(body),
                 "fetched_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                "capture": dict(capture or {"status": "unknown", "reason": "not_reported"}),
             }
             self.persist()
 
@@ -370,6 +377,10 @@ class MaterialProgress:
         unfetched = set(self.state.get("source_candidates", {})) - set(self.pages)
         needs_new_source = len(saved_urls) < 6 and (
             not (set(self.pages) - saved_urls) or bool(unfetched))
+        # A source/evidence gap cannot be repaired by repeatedly rereading a
+        # missing tail. Keep the existing search/fetch quotas available to switch source.
+        needs_new_source = needs_new_source or bool(
+            self.gaps and self.budget.get("last_snapshot_read", {}).get("needs_other_source"))
         return (bool(self.pages) and self.budget["no_progress_turns"] >= 2
                 and not needs_new_source)
 
@@ -435,9 +446,10 @@ class MaterialProgress:
         elif name == "read_snapshot":
             url = str(args.get("url", ""))
             try:
-                offset = max(0, int(args.get("offset") or 0))
-                length = max(1, min(int(args.get("length") or 4000), 8000))
-                end = min(offset + length, len(normalized_body(self.pages.get(url, ""))))
+                offset, end, _ = snapshot_window(
+                    normalized_body(self.pages.get(url, "")),
+                    int(args.get("offset") or 0), int(args.get("length") or 4000),
+                    args.get("query"))
                 key = digest([url, offset, end])
             except (TypeError, ValueError, OverflowError):
                 key = digest(args)
@@ -450,20 +462,44 @@ class MaterialProgress:
                   and self.budget["repair_reads"] < QUOTE_REPAIR_READ_LIMIT):
                 self.budget["repair_reads"] += 1
             else:
-                return "回读受限,请用已读摘录保存要点;纠错回读仅限程序标出的来源"
+                return ("该范围已回读或回读额度用完;核对引文可用已返回excerpt_id,"
+                        "补缺口请定位其他关键词/范围或换来源;纠错回读仅限程序标出的来源")
         else:
             return None
         self.persist()
         return None
 
-    def read_excerpts(self, url: str, offset: int = 0, length: int = 4000) -> str:
+    def read_excerpts(
+        self, url: str, offset: int = 0, length: int = 4000, query: str | None = None,
+    ) -> str:
         if url not in self.pages:
             raise ValueError("快照中没有该URL,只能读取已抓取来源")
         body = normalized_body(self.pages[url])
-        offset = max(0, int(offset))
-        end = min(offset + max(1, min(int(length), 8000)), len(body))
-        if offset >= end:
-            raise ValueError(f"offset超出正文范围(共{len(body)}字符),请减小offset")
+        offset, end, matches = snapshot_window(body, offset, length, query)
+        found = query is None or bool(matches)
+        eof = offset >= len(body) or (found and end >= len(body))
+        capture = self.state["pages"][url].get("capture", {
+            "status": "unknown", "reason": "legacy_snapshot_completeness_unknown"})
+        key = digest([url, offset, end])
+        previous = self.budget.get("last_snapshot_read", {})
+        repeated = (self.budget["snapshot_reads"].get(key, 0) > 1
+                    or previous.get("range_hash") == key)
+        needs_other_source = not found or (eof and (repeated or capture["status"] != "complete"))
+        instruction = ("选择支撑要点的excerpt_id保存;程序取原文,无需抄quote。"
+                       "片段只证明原文存在,语义仍待审。")
+        if not found:
+            instruction += "该关键词在剩余快照中不存在;请换关键词或来源,重复读取不会补出缺失原文。"
+        elif eof:
+            instruction += "已到已保存快照末尾,不等于整篇原文已完整采集;缺证时换关键词或来源。"
+        else:
+            instruction += f"还有正文,可从offset={end}继续或用query定位关键词。"
+        if repeated:
+            instruction += "本范围已返回过,没有新增原文;核对可复用已有摘录,补缺口请换范围或来源。"
+        self.budget["last_snapshot_read"] = {
+            "url": url, "offset": offset, "end": end, "total": len(body),
+            "query": query, "range_hash": key, "repeated": repeated,
+            "needs_other_source": needs_other_source, "instruction": instruction,
+        }
         excerpts = []
         cursor = offset
         while cursor < end:
@@ -485,10 +521,11 @@ class MaterialProgress:
                 cursor += 1
         self.persist()
         return f"[快照 {url}]\n" + json.dumps({
-            "url": url, "offset": offset, "next_offset": end, "total": len(body),
-            "excerpts": excerpts,
-            "instruction": "选择支撑要点的excerpt_id保存;程序取原文,无需抄quote。"
-            "片段只证明原文存在,语义仍待审;读完请立即保存,勿只反复回读。",
+            "url": url, "offset": offset, "end": end, "total": len(body),
+            "next_offset": end if found and not eof else None, "snapshot_eof": eof,
+            "capture": capture, "query": query, "match_offsets": matches,
+            "query_found": bool(matches) if query is not None else None,
+            "already_read": repeated, "excerpts": excerpts, "instruction": instruction,
         }, ensure_ascii=False)
 
     def _prepare_point(self, item: Any) -> dict[str, Any]:
@@ -684,6 +721,10 @@ class MaterialProgress:
             return ("按validation_errors中的稳定point ID和原因局部收窄/补证,"
                     "保留有效项及必需目标,重审后才能完成")
         sources = {source["url"] for source in self.material()["sources"]}
+        reading = self.budget.get("last_snapshot_read", {})
+        if self.gaps and reading.get("needs_other_source"):
+            return (str(reading["instruction"])
+                    + "在现有搜索/抓取额度内补证;额度不足则保留具体缺口停止。")
         if len(sources) < 6:
             return ("来源不足:优先回读尚无要点的已抓来源并保存;仍不足时从source_candidates选择"
                     "适用未抓来源或搜索。重复回读/保存同一URL不会增加来源;不要猜测URL。"
@@ -720,6 +761,9 @@ class MaterialProgress:
             "constraints": self.context, "points": self.state["points"],
             "recent_excerpts": recent,
             "sources": [{"url": url, "characters": len(normalized_body(body)),
+                         "capture": self.state["pages"][url].get("capture", {
+                             "status": "unknown",
+                             "reason": "legacy_snapshot_completeness_unknown"}),
                          "has_saved_points": url in sources}
                         for url, body in self.pages.items()],
             "source_candidates": [{"url": url, "summary": summary,

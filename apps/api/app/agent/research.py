@@ -85,8 +85,8 @@ RESEARCH_TOOLS = [
     },
     {
         "name": "fetch_page",
-        "description": "抓取网页正文(带[标题|URL]头,正文截断)。"
-        "搜索结果值得深读时用;引用内容必记该 URL。",
+        "description": "抓取网页正文(带[标题|URL]头,单次展示受限)。"
+        "原料调研保存实际取得的正文,后续可用read_snapshot翻页或关键词定位;引用必记URL。",
         "input_schema": {
             "type": "object",
             "properties": {"url": {"type": "string", "description": "完整 URL"}},
@@ -96,22 +96,25 @@ RESEARCH_TOOLS = [
 ]
 
 # T2.6 本地快照回读:已抓网页正文持久化在抓取检查点文件里,对话历史压缩后(T2.5)
-# 正文退出历史——需要重看原文段落时用它本地回读,绝不重新联网(AnySearch 提取本就
-# 截断 8000 字符,回读上限=已保存正文)。仅装配给原料调研(铁律8:工具按 agent
-# 精选装配);框架阶段没有抓取检查点,不给此工具。
+# 正文退出历史——本地回读已保存的提取正文,输出上限与采集完整性分开。
+# 仅装配给原料调研(铁律8);框架阶段没有抓取检查点,不给此工具。
 _READ_SNAPSHOT_TOOL = {
     "name": "read_snapshot",
     "description": "本地回读已抓网页的正文段落(不联网)。"
     "正文已退出对话历史(历史只留摘要),需要重看某来源的原文细节时用此工具:"
     "传此前 fetch_page 成功过的 url,用 offset 翻页(归一正文字符位置)。返回固定原文片段和"
     "excerpt_id;保存时选片段编号,程序提取quote,无需抄写。读完立即保存要点。"
-    "同一 URL 不要重复 fetch_page——内存与本地快照里已有,直接回读。",
+    "长文优先传query定位原文关键词,从match_offsets/next_offset继续。"
+    "snapshot_eof只代表快照读完,capture说明采集状态;未找到或读尽仍缺证时换关键词或来源。"
+    "同一URL不重复fetch_page,核对引文可复用已读excerpt_id。",
     "input_schema": {
         "type": "object",
         "properties": {
             "url": {"type": "string", "description": "本轮已成功抓取过的完整 URL"},
             "offset": {"type": "integer", "description": "起始字符位置(默认 0)"},
             "length": {"type": "integer", "description": "读取长度(默认 4000,上限 8000)"},
+            "query": {"type": "string", "minLength": 1, "maxLength": 200,
+                      "description": "可选原文关键词(不翻译),从offset起定位首个匹配附近原文"},
         },
         "required": ["url"],
     },
@@ -941,6 +944,7 @@ def _execute(name: str, args: dict[str, Any]) -> str:
             str(args.get("url", "")),
             offset=int(args.get("offset") or 0),
             length=int(args.get("length") or 4000),
+            query=args.get("query"),
         )
     return f"(未知工具 {name})"
 
@@ -1509,7 +1513,8 @@ def _material_loop(
                             if saved["rejected"]:
                                 error = json.dumps(saved["rejected"], ensure_ascii=False)
                                 partially_saved = bool(saved["accepted"])
-                            message = (f"本批保存/删除 {len(saved['saved_ids']) + len(saved['removed_ids'])} 条"
+                            count = len(saved["saved_ids"]) + len(saved["removed_ids"])
+                            message = (f"本批保存/删除 {count} 条"
                                        if saved["batch_saved"] else "本批0条保存")
                             print(f"📌 {message};当前调研要点 {saved['points']} 条 / "
                                   f"{saved['sources']} 个来源", flush=True)
@@ -1522,17 +1527,26 @@ def _material_loop(
                             emit_call(block.name, args)
                             out = progress.read_excerpts(
                                 str(args.get("url", "")), int(args.get("offset") or 0),
-                                int(args.get("length") or 4000))
+                                int(args.get("length") or 4000), args.get("query"))
+                            reading = progress.budget["last_snapshot_read"]
+                            print(f"  ↳ 快照 {reading['offset']}–{reading['end']} / "
+                                  f"{reading['total']} 字符;{reading['instruction']}", flush=True)
                         else:
                             emit_call(block.name, args)
-                            out = _execute(block.name, args)
+                            capture: dict[str, Any] = {}
+                            out = (fetch_page(str(args["url"]), full=True, capture=capture)
+                                   if block.name == "fetch_page" else _execute(block.name, args))
                             if block.name == "web_search":
                                 progress.remember_search(out)
                             if block.name == "fetch_page":
                                 error = fetch_error(out)
                                 if not error:
-                                    progress.add_page(str(args["url"]), out)
+                                    progress.add_page(str(args["url"]), out, capture=capture)
                                     out = progress.read_excerpts(str(args["url"]), length=8000)
+                                    chars = len(normalized_body(progress.pages[str(args["url"])]))
+                                    print(f"  ↳ 已保存{chars}字符,单次最多返回8000字符;"
+                                          f"采集状态={capture['status']};可分页/query定位",
+                                          flush=True)
                                     emit_progress("material", "running",
                                                   f"已读取来源正文：{args['url']}",
                                                   current=len(progress.pages))

@@ -1974,6 +1974,51 @@ export interface components {
             /** Plan Hash */
             plan_hash: string;
         };
+        /** HarnessResearchRead */
+        HarnessResearchRead: {
+            /** Url */
+            url: string;
+            /** Offset */
+            offset: number;
+            /** End */
+            end: number;
+            /** Total */
+            total: number;
+            /** Query */
+            query: string | null;
+            /** Repeated */
+            repeated: boolean;
+            /** Instruction */
+            instruction: string;
+        };
+        /** HarnessResearchSource */
+        HarnessResearchSource: {
+            /** Url */
+            url: string;
+            /** Characters */
+            characters: number;
+            /**
+             * Capture Status
+             * @enum {string}
+             */
+            capture_status: "complete" | "truncated" | "unknown";
+            /** Capture Reason */
+            capture_reason: string;
+            /** Has Saved Points */
+            has_saved_points: boolean;
+        };
+        /** HarnessResearchView */
+        HarnessResearchView: {
+            /** Phase */
+            phase: string;
+            /** Points */
+            points: number;
+            /** Gaps */
+            gaps: string[];
+            /** Sources */
+            sources: components["schemas"]["HarnessResearchSource"][];
+            last_read: components["schemas"]["HarnessResearchRead"] | null;
+        };
         /** HarnessResources */
         HarnessResources: {
             /** Current Budget Run Id */
@@ -2058,6 +2103,7 @@ export interface components {
             next_step: string;
             preview: components["schemas"]["HarnessPreviewView"] | null;
             reconcile_attempt: components["schemas"]["HarnessReconcileRequest"] | null;
+            research?: components["schemas"]["HarnessResearchView"] | null;
         };
         /** HarnessTaskSummary */
         HarnessTaskSummary: {

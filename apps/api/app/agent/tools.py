@@ -18,6 +18,7 @@ from typing import Any
 from app.core.call_budget import observed_tool, run_tool_action, run_tool_attempt
 from app.core.config import settings
 from app.core.deadline import DeadlineExceeded
+from app.services.evidence import normalized_body, snapshot_window
 
 
 def _net_retry(fn: Any, *args: Any, attempts: int = 3, **kwargs: Any) -> Any:
@@ -117,8 +118,8 @@ def _anysearch_search(query: str, recency: str | None = None) -> str:
     return "\n\n".join(lines) or "(无搜索结果)"
 
 
-def anysearch_extract(url: str) -> str:
-    """AnySearch 全文提取(干净 Markdown,截 5 万字)→ 统一 [标题|URL] 头。"""
+def anysearch_extract(url: str, *, capture: dict[str, Any] | None = None) -> str:
+    """Keep all returned Markdown; an extractor response is not proof of completeness."""
     headers = {
         "Content-Type": "application/json",
         "X-Anysearch-Client": "classroom/1.0",
@@ -137,7 +138,12 @@ def anysearch_extract(url: str) -> str:
         raise OSError(msg)
     d = envelope.get("data") or {}
     title = str(d.get("title") or url)[:120]
-    return f"[{title} | {url}]\n{str(d.get('content') or '')[:8000]}"
+    if capture is not None:
+        truncated = d.get("truncated") is True
+        capture.update(provider="anysearch", status="truncated" if truncated else "unknown",
+                       reason="provider_reported_truncation" if truncated else
+                       "provider_completeness_not_verified")
+    return f"[{title} | {url}]\n{str(d.get('content') or '')}"
 
 
 
@@ -283,7 +289,7 @@ def read_notes(keyword: str) -> str:
 # 本地快照回读(T2.6,找资料 agent 专用)
 # 调研历史压缩后(T2.5),已抓网页正文退出对话历史,但全文持久化在抓取检查点
 # 文件里(research._save_fetch_checkpoint)。read_snapshot 从检查点按 offset 读
-# 指定段落——绝不重新联网(AnySearch 提取本就截断 8000 字符,回读上限=已保存正文)。
+# 指定段落——不重新联网;单次输出受限,新快照保存实际取得的完整提取正文。
 # 工具函数本身无状态;检查点路径是模块级「当前调研上下文」,由 research._loop
 # 开工时注入。后台 job 是独立子进程,同一进程内循环串行执行,单值不互踩;
 # 答疑/备课循环不注入,read_snapshot 对它们不可用。
@@ -296,7 +302,9 @@ def set_snapshot_checkpoint(path: Path | str | None) -> None:
     _snapshot_checkpoint = Path(path) if path else None
 
 
-def _read_snapshot(url: str, offset: int = 0, length: int = 4000) -> str:
+def _read_snapshot(
+    url: str, offset: int = 0, length: int = 4000, query: str | None = None,
+) -> str:
     """从当前调研的抓取检查点回读已保存正文[offset, offset+length)段落。
 
     纯本地文件读,任何路径都不触网;返回带 offset 标头(含总长与指纹前缀),
@@ -314,43 +322,51 @@ def _read_snapshot(url: str, offset: int = 0, length: int = 4000) -> str:
     if not isinstance(page, dict) or not str(page.get("body", "")):
         saved = " ".join(sorted(pages)) if isinstance(pages, dict) else ""
         return f"(快照中没有该 URL:{url[:120]}。已保存的来源:{saved[:400]})"
-    body = str(page["body"])
+    body = normalized_body(str(page["body"]))
     try:
-        offset = max(0, int(offset))
-        length = max(1, min(int(length), 8000))
-    except (TypeError, ValueError):
-        return "(参数无效:offset/length 必须是整数)"
-    chunk = body[offset:offset + length]
-    if not chunk:
-        return f"(offset {offset} 超出快照正文范围(总长 {len(body)} 字符),请用更小的 offset)"
+        offset, end, matches = snapshot_window(body, offset, length, query)
+    except (TypeError, ValueError) as error:
+        return f"(参数无效:{error})"
+    if query is not None and not matches:
+        return f"(已搜索快照剩余正文,未找到{query!r};请换关键词或来源,重复读取不会补出原文)"
+    if offset >= end:
+        return f"(已到快照末尾,总长{len(body)}字符;不是整篇原文完整的证明,请定位或换来源)"
+    chunk = body[offset:end]
     sha = str(page.get("sha256", ""))
-    header = (f"[快照 {url} | 字符 {offset}–{offset + len(chunk)} / 共 {len(body)} "
+    header = (f"[快照 {url} | 字符 {offset}–{end} / 共 {len(body)} "
               f"| sha256:{sha[:16]}]")
-    tail = "\n(快照未完,可传更大的 offset 继续回读)" \
-        if offset + len(chunk) < len(body) else "\n(快照到此为止)"
+    status = page.get("capture", {}).get("status", "unknown")
+    tail = (f"\n(采集状态:{status};下一页offset={end})" if end < len(body) else
+            f"\n(采集状态:{status};已到快照末尾,缺证时请定位关键词或换来源)")
     return f"{header}\n{chunk}{tail}"
 
 
-def read_snapshot(url: str, offset: int = 0, length: int = 4000) -> str:
+def read_snapshot(
+    url: str, offset: int = 0, length: int = 4000, query: str | None = None,
+) -> str:
     return run_tool_action(
         "read_snapshot",
-        lambda: _read_snapshot(url, offset, length),
+        lambda: _read_snapshot(url, offset, length, query),
         stage="research",
     )
 
 
-def _fetch_page(url: str) -> str:
-    """抓网页正文:优先 AnySearch 提取(干净 Markdown),失败回落本地剥标签(截断防超上下文)。
+def _fetch_page(
+    url: str, *, full: bool = False, capture: dict[str, Any] | None = None,
+) -> str:
+    """取文与输出分开:原料调研保存完整提取正文,其它调用方仍受输出上限约束。
 
     返回体强制带 [标题|URL] 头——调用方(找资料 agent)引用内容时一定拿得到出处。
     网络类失败自动重试 3 次(_net_retry),不烧 agent 轮次。
     """
     try:
-        return run_tool_attempt(
-            lambda: anysearch_extract(url),
+        extracted = run_tool_attempt(
+            lambda: (anysearch_extract(url, capture=capture) if capture is not None
+                     else anysearch_extract(url)),
             request={"provider": "anysearch_extract", "timeout_seconds": 30},
             reserved_active_seconds=30,
         )
+        return extracted if full else extracted[:8000]
     except DeadlineExceeded:
         raise
     except Exception:  # noqa: BLE001 提取服务不可用/不支持该页 → 本地剥标签兜底
@@ -359,8 +375,13 @@ def _fetch_page(url: str) -> str:
         url, headers={"User-Agent": "Mozilla/5.0 (compatible; ClassroomResearch/1.0)"}
     )
     with _net_retry(urllib.request.urlopen, req, timeout=20) as resp:
-        raw = resp.read(2_000_000)
+        raw = resp.read(2_000_001)
         ctype = resp.headers.get("content-type", "")
+    truncated = len(raw) > 2_000_000
+    raw = raw[:2_000_000]
+    if capture is not None:
+        capture.update(provider="direct", status="truncated" if truncated else "complete",
+                       reason="download_byte_limit" if truncated else "response_body_received")
 
     charset = re.search(r"charset=([\w-]+)", ctype)
     text_html = raw.decode(charset.group(1) if charset else "utf-8", errors="replace")
@@ -371,18 +392,22 @@ def _fetch_page(url: str) -> str:
         title = html_mod.unescape(re.sub(r"\s+", " ", title_match.group(1))).strip()[:120]
 
     # 去脚本/样式/导航类块 → 去标签 → 还原实体 → 压空白
-    body = re.sub(r"(?is)<(script|style|nav|header|footer|svg)[^>]*>.*?</\1>", " ", text_html)
-    body = re.sub(r"(?s)<[^>]+>", " ", body)
-    body = html_mod.unescape(body)
+    body = text_html
+    if "text/plain" not in ctype:
+        body = re.sub(r"(?is)<(script|style|nav|header|footer|svg)[^>]*>.*?</\1>", " ", body)
+        body = re.sub(r"(?s)<[^>]+>", " ", body)
+        body = html_mod.unescape(body)
     body = re.sub(r"[ \t\r]+", " ", body)
     body = re.sub(r"\n\s*\n+", "\n", body).strip()
 
-    return f"[{title} | {url}]\n{body[:8000]}"
+    return f"[{title} | {url}]\n{body if full else body[:8000]}"
 
 
-def fetch_page(url: str) -> str:
+def fetch_page(
+    url: str, *, full: bool = False, capture: dict[str, Any] | None = None,
+) -> str:
     with observed_tool("fetch_page", stage="research", request={}):
-        return _fetch_page(url)
+        return _fetch_page(url, full=full, capture=capture)
 
 
 # 暴露给 LLM 的工具 schema(Anthropic tools 格式)

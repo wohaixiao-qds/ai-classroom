@@ -230,6 +230,32 @@ class HarnessPreviewView(HarnessHTTPModel):
     url: str
 
 
+class HarnessResearchSource(HarnessHTTPModel):
+    url: str
+    characters: int
+    capture_status: Literal["complete", "truncated", "unknown"]
+    capture_reason: str
+    has_saved_points: bool
+
+
+class HarnessResearchRead(HarnessHTTPModel):
+    url: str
+    offset: int
+    end: int
+    total: int
+    query: str | None
+    repeated: bool
+    instruction: str
+
+
+class HarnessResearchView(HarnessHTTPModel):
+    phase: str
+    points: int
+    gaps: list[str]
+    sources: list[HarnessResearchSource]
+    last_read: HarnessResearchRead | None
+
+
 class HarnessTaskDetail(HarnessHTTPModel):
     task: HarnessTaskSummary
     contract: LearningContract
@@ -243,6 +269,7 @@ class HarnessTaskDetail(HarnessHTTPModel):
     next_step: str
     preview: HarnessPreviewView | None
     reconcile_attempt: HarnessReconcileRequest | None
+    research: HarnessResearchView | None = None
 
 
 class HarnessOperationResult(HarnessHTTPModel):

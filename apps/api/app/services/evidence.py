@@ -10,6 +10,7 @@ import copy
 import hashlib
 import re
 from collections.abc import Mapping
+from itertools import islice
 from typing import Any
 
 from pydantic import ValidationError
@@ -34,6 +35,24 @@ def normalized_body(text: str) -> str:
 
 def text_hash(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def snapshot_window(
+    body: str, offset: int, length: int, query: str | None = None,
+) -> tuple[int, int, list[int]]:
+    """Bound the returned text, not the stored source; search uses the same offsets."""
+    offset = max(0, int(offset))
+    length = max(1, min(int(length), 8000))
+    matches: list[int] = []
+    if query is not None:
+        if not isinstance(query, str) or not query.strip() or len(query) > 200:
+            raise ValueError("query必须是1至200字符的关键词,省略query可顺序翻页")
+        matches = [offset + match.start() for match in islice(
+            re.finditer(re.escape(query.strip()), body[offset:], re.IGNORECASE), 16)]
+        if not matches:
+            return offset, offset, []
+        offset = max(offset, matches[0] - min(400, length // 4))
+    return offset, min(offset + length, len(body)), matches
 
 
 def fetch_error(text: str) -> str | None:

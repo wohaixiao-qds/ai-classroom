@@ -143,6 +143,22 @@ function TaskDetail({ taskId, onChanged }: { taskId: string; onChanged: () => vo
       return <li key={stage.label} className="min-w-0 rounded-lg border border-border p-3"><p className="text-sm font-medium">{stage.label}</p><p className="mt-1 text-sm text-muted-foreground">{items.length ? `${accepted}/${items.length} 已接受` : "待上游规划"}</p>{items.some((item) => item.status === "running") && <p className="mt-1 text-xs text-primary">执行中</p>}</li>;
     })}</ol></section>
 
+    {detail.research && <section aria-label="调研原文与材料缺口" className="min-w-0 space-y-3 rounded-xl border border-border p-4">
+      <h4 className="text-sm font-medium">调研原文与材料缺口</h4>
+      <p className="text-sm text-muted-foreground">已保存 {detail.research.sources.length} 个来源、{detail.research.points} 条要点。长文保存在本地，单次仅分段返回；快照读完不代表原始文档完整。</p>
+      {detail.research.last_read && <div className="space-y-1 text-sm [overflow-wrap:anywhere]">
+        <p>最近读取：{detail.research.last_read.offset}–{detail.research.last_read.end} / {detail.research.last_read.total} 字符{detail.research.last_read.query ? ` · 关键词 ${detail.research.last_read.query}` : ""}{detail.research.last_read.repeated ? " · 已读范围" : ""}</p>
+        <p className="text-muted-foreground">{detail.research.last_read.instruction}</p>
+      </div>}
+      {detail.research.gaps.length > 0 && <ul className="space-y-2 text-sm text-warning [overflow-wrap:anywhere]">{detail.research.gaps.map((gap, index) => <li key={index}>{gap}</li>)}</ul>}
+      <details><summary className="min-h-11 cursor-pointer content-center text-sm">查看来源采集状态</summary>
+        <ul className="mt-2 space-y-3 text-sm">{detail.research.sources.map((source) => <li key={source.url} className="min-w-0 space-y-1 [overflow-wrap:anywhere]">
+          <a href={source.url} target="_blank" rel="noreferrer" className="text-primary underline">{source.url}</a>
+          <p className="text-muted-foreground">{source.characters.toLocaleString("zh-CN")} 字符 · {source.capture_status === "complete" ? "直接响应已接收，提取质量仍待核验" : source.capture_status === "truncated" ? "采集已截断，请换途径或来源" : "上游或历史快照完整性未知"} · {source.has_saved_points ? "已有要点" : "尚无要点"}</p>
+        </li>)}</ul>
+      </details>
+    </section>}
+
     <section aria-label="资源余额" className="space-y-3 rounded-xl border border-border p-4"><h4 className="text-sm font-medium">资源余额</h4><dl className="grid min-w-0 gap-4 sm:grid-cols-3"><div><dt className="text-sm text-muted-foreground">本次授权可用时间</dt><dd className="mt-1 font-medium tabular-nums">{resources.balance_verified ? seconds(resources.remaining_active_seconds) : "余额待核验"}</dd></div><div><dt className="text-sm text-muted-foreground">本次已用 / 授权</dt><dd className="mt-1 text-sm tabular-nums">{seconds(resources.current_used_seconds)} / {seconds(resources.current_authorized_seconds)}</dd></div><div><dt className="text-sm text-muted-foreground">任务累计已用 / 累计授权</dt><dd className="mt-1 text-sm tabular-nums">{seconds(resources.task_used_seconds)} / {seconds(resources.task_authorized_seconds)}</dd></div></dl><p className="text-sm text-muted-foreground tabular-nums">逻辑调用 {resources.logical_calls} 次 · 底层请求 {resources.request_attempts} 次 · 在途预占 {seconds(resources.reserved_active_seconds)}</p>{resources.usage_unknown && <p role="status" className="text-sm text-warning">存在未知用量或未闭合记录；未知不等于零，原预占与账本保留。</p>}<p className="text-xs text-muted-foreground">等待用户和排队不计活动时间；全链调用次数与用量上限仍待校准。追加资源不会清空既有累计或局部修订额度。</p></section>
 
     <section aria-label="停止原因与下一步" className="space-y-3"><h4 className="text-sm font-medium">停止原因与下一步</h4>{detail.stop_code && <p role="status" className="break-all font-mono text-sm text-warning">{detail.stop_code}</p>}<p className="whitespace-pre-wrap text-sm leading-relaxed [overflow-wrap:anywhere]">{detail.next_step}</p><div className="flex flex-wrap gap-2">

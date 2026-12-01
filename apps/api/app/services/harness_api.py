@@ -60,6 +60,36 @@ def list_tasks(limit: int = 100) -> list[dict[str, Any]]:
     return [_summary(task) for task in store.list_tasks(limit)]
 
 
+def _research_view(work_items: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """Display registered diagnostics only; never expose source bodies or authorize work."""
+    work = next((item for item in work_items if item["kind"] == "research"), None)
+    if work is None or (work.get("checkpoint") or {}).get("integrity") != "passed":
+        return None
+    latest = store.read_latest_checkpoint(work["work_item_id"])
+    if latest is None:
+        return None
+    state = latest["envelope"]["state"]
+    saved_urls = {point["url"] for point in state.get("points", [])}
+    from app.services.evidence import normalized_body
+
+    sources = []
+    for url, page in state["pages"].items():
+        capture = page.get("capture", {})
+        status = capture.get("status", "unknown")
+        sources.append({"url": url, "characters": len(normalized_body(page["body"])),
+            "capture_status": status if status in {"complete", "truncated"} else "unknown",
+            "capture_reason": capture.get("reason", "legacy_snapshot_completeness_unknown"),
+            "has_saved_points": url in saved_urls})
+    reading = state["budget"].get("last_snapshot_read")
+    return {"phase": state["phase"], "points": len(state["points"]),
+        "gaps": list(dict.fromkeys([*state.get("coverage_gaps", []),
+                                   *state.get("validation_errors", [])])),
+        "sources": sources,
+        "last_read": ({key: reading[key] for key in (
+            "url", "offset", "end", "total", "query", "repeated", "instruction")}
+            if reading else None)}
+
+
 def _result(task_id: str, result: dict[str, Any], note: str) -> dict[str, Any]:
     return {"ok": True, "created": bool(result.get("created", True)), "task_id": task_id,
             "status": store.get_task(task_id)["status"], "note": note}
@@ -189,7 +219,7 @@ def detail_task(task_id: str) -> dict[str, Any]:
         "contract": task["contract"], "plan": plan, "work_items": work_views,
         "resources": _resources(task, plan), "capabilities": capabilities,
         "stop_code": stop_code, "next_step": next_step, "preview": preview,
-        "reconcile_attempt": reconcile}
+        "reconcile_attempt": reconcile, "research": _research_view(snapshot["work_items"])}
 
 
 def _plan(task_id: str, request: HarnessPlanRequest | HarnessRevisionRequest) -> dict[str, Any]:
