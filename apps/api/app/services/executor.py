@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import re
 import signal
@@ -14,9 +15,194 @@ import subprocess
 import sys
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 
 from app.core.catalog_store import _conn, latest_job, set_status
 from app.core.config import settings
+
+
+def start_harness_step(
+    plan: dict[str, Any], *, idempotency_key: str,
+    research_inputs: dict[str, Any] | None = None, ledger_root: Path | None = None,
+    run_to_preview: bool = False,
+) -> dict[str, Any]:
+    """Claim once, register the real child PID, then hand off its write capability."""
+    from app.core import harness_store
+    from app.services import harness_runtime as runtime
+
+    if (not isinstance(idempotency_key, str) or not idempotency_key.strip()
+            or type(run_to_preview) is not bool):
+        raise runtime.RecoveryPlanError(
+            "Worker requires an explicit request key and execution mode")
+    work = runtime.next_dispatchable_work_item(plan)
+    if work["kind"] not in {"research", "plan", "section", "final_review", "publication_preview"}:
+        raise runtime.RecoveryPlanError("No Harness worker for the selected kind")
+    if work["kind"] == "research" and (not isinstance(research_inputs, dict)
+            or set(research_inputs) != {"topic", "subtopic", "context"}
+            or not all(isinstance(research_inputs[key], str) and research_inputs[key].strip()
+                       for key in ("topic", "subtopic"))
+            or not isinstance(research_inputs["context"], dict)):
+        raise runtime.RecoveryPlanError("Research dispatch requires explicit scoped inputs")
+    try:
+        scoped_inputs = json.dumps(research_inputs, ensure_ascii=False, allow_nan=False).encode()
+    except (TypeError, ValueError) as error:
+        raise runtime.RecoveryPlanError("Worker inputs must be finite JSON data") from error
+    if len(scoped_inputs) + len(json.dumps(plan, ensure_ascii=False).encode()) > 990_000:
+        raise runtime.RecoveryPlanError("Harness handoff inputs are too large")
+    data_root = settings.data_dir.resolve()
+    root = (ledger_root or data_root / "harness-ledgers").resolve()
+    if (harness_store._DB != data_root / "classroom.db"
+            or harness_store._ARTIFACT_ROOT != data_root / "harness-artifacts"):
+        raise runtime.RecoveryPlanError("Worker requires explicit matching Store data roots")
+    request_key = hashlib.sha256(json.dumps({"request_key": idempotency_key,
+        "research_inputs": research_inputs, "run_to_preview": run_to_preview},
+        sort_keys=True, ensure_ascii=False, allow_nan=False).encode()).hexdigest()
+    execution = runtime.start_planned_attempt(plan, work["work_item_id"],
+        idempotency_key=f"worker:{request_key}", ledger_root=root, defer_pid_registration=True)
+    if isinstance(execution, runtime.ExistingAttempt):
+        return {"created": False, "attempt": execution.attempt}
+    identity = execution.identity
+    payload = {"schema_version": 1, "attempt_id": identity.attempt_id,
+               "owner_token": execution.owner_token, "plan": plan,
+               "research_inputs": research_inputs}
+    message = json.dumps(payload, ensure_ascii=False, allow_nan=False).encode("utf-8")
+    if len(message) > 1_000_000:
+        execution._settle("interrupted", {"stop_code": "handoff_payload_too_large"})
+        raise runtime.RecoveryPlanError("Harness handoff payload is too large")
+    environment = os.environ.copy()
+    for name, path in {"DATA_DIR": data_root, "COURSES_DIR": settings.courses_dir,
+                       "TRACES_DIR": settings.traces_dir, "KB_DIR": settings.kb_dir,
+                       "HARNESS_LEDGER_ROOT": root}.items():
+        environment[name] = str(path.resolve())
+    log_path = data_root / "harness-logs" / identity.task_id / f"{identity.attempt_id}.log"
+    proc: subprocess.Popen[bytes] | None = None
+    go_started = False
+    try:
+        # Persist the zero-use ledger before launching. A proven failure before
+        # GO must remain resumable rather than appear to have lost its ledger.
+        if execution.ledger.fingerprint == "missing":
+            execution.ledger.save()
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        with log_path.open("xb") as log:
+            proc = subprocess.Popen(  # noqa: S603 fixed self-owned entry; capability only on stdin
+                [sys.executable, "-u", "-m", "app.job_runner", "--harness-step",
+                 identity.task_id, identity.attempt_id] if not run_to_preview else
+                [sys.executable, "-u", "-m", "app.job_runner", "--harness-run",
+                 identity.task_id, identity.attempt_id],
+                cwd=str(Path(__file__).resolve().parents[2]), env=environment,
+                stdin=subprocess.PIPE, stdout=log, stderr=subprocess.STDOUT,
+                start_new_session=True)
+        harness_store.bind_attempt_pid(attempt_id=identity.attempt_id,
+            owner_token=execution.owner_token, pid=proc.pid)
+        assert proc.stdin is not None
+        go_started = True
+        proc.stdin.write(message)
+        proc.stdin.close()
+        return {"created": True, "attempt": harness_store.get_attempt_by_idempotency_key(
+            identity.task_id, execution.attempt["idempotency_key"]), "log_path": str(log_path)}
+    except BaseException:
+        if proc is not None:
+            if proc.stdin is not None:
+                try:
+                    proc.stdin.close()
+                except OSError:
+                    pass
+            if proc.poll() is None:
+                proc.terminate()
+            proc.wait(timeout=5)
+        if not go_started:
+            # Nothing received execution authority, so no request reservation can
+            # exist. An ambiguous pipe failure after GO remains inspectable.
+            execution._settle("interrupted", {"stop_code": "worker_launch_failed"})
+        raise
+
+
+def _harness_process_state(attempt: dict[str, Any]) -> str:
+    """Distinguish confirmed death, our exact worker and an unprovable PID identity."""
+    from app.core import harness_store
+
+    pid = attempt.get("pid")
+    if type(pid) is not int or pid <= 1:
+        return "unknown"
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return "dead"
+    except PermissionError:
+        return "unknown"
+    try:
+        result = subprocess.run(  # noqa: S603 fixed read-only process identity query
+            ["ps", "-p", str(pid), "-o", "stat=,command="],
+            capture_output=True, text=True, check=False, timeout=2)
+    except (OSError, subprocess.TimeoutExpired):
+        return "unknown"
+    parts = result.stdout.strip().split(maxsplit=1)
+    if result.returncode != 0 or len(parts) != 2:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return "dead"
+        return "unknown"
+    if parts[0].startswith("Z"):
+        return "dead"
+    # A chain retains its launch argv while subsequent WorkItems obtain their
+    # own Attempt. Match the recorded launch PID and immutable Task/Revision/
+    # BudgetRun, without treating an arbitrary reused PID as our process.
+    candidates = harness_store.get_runtime_snapshot(attempt["task_id"])["attempts"]
+    suffixes = {f"-m app.job_runner --harness-step {attempt['task_id']} {attempt['attempt_id']}"}
+    suffixes.update(f"-m app.job_runner --harness-run {attempt['task_id']} {row['attempt_id']}"
+        for row in candidates if row["pid"] == pid
+        and row["revision_id"] == attempt["revision_id"]
+        and row["budget_run_id"] == attempt["budget_run_id"])
+    return "running" if any(parts[1].endswith(suffix) for suffix in suffixes) else "unknown"
+
+
+def reconcile_harness_worker(
+    task_id: str, attempt_id: str, *, expected_owner_epoch: int,
+    ledger_root: Path | None = None,
+) -> dict[str, Any]:
+    """Explicitly reconcile a dead child; normal status reads never resume work."""
+    from app.core import harness_store
+    from app.services import harness_runtime as runtime
+
+    attempt = harness_store.get_attempt(attempt_id)
+    if attempt["task_id"] != task_id or attempt["owner_epoch"] != expected_owner_epoch:
+        raise harness_store.HarnessConflict("Interrupted worker identity changed")
+
+    def require_dead() -> None:
+        if _harness_process_state(attempt) != "dead":
+            raise runtime.RecoveryPlanError("Worker death is unproven; inspect the process")
+
+    settled = runtime.reconcile_interrupted_harness_attempt(task_id=task_id,
+        attempt_id=attempt_id, expected_owner_epoch=expected_owner_epoch,
+        require_worker_dead=require_dead, ledger_root=ledger_root)
+    return {"created": settled.pop("created"), "attempt": settled}
+
+
+def cancel_harness_task(
+    *, task_id: str, expected_revision_id: str, expected_owner_epoch: int,
+) -> dict[str, Any]:
+    """Revoke authority before best-effort signalling; cancellation is terminal."""
+    from app.core import harness_store
+
+    snapshot = harness_store.get_runtime_snapshot(task_id)
+    owner = snapshot["task"].get("owner_attempt_id")
+    attempt = next((a for a in snapshot["attempts"] if a["attempt_id"] == owner), None)
+    result = harness_store.cancel_harness_task(task_id=task_id,
+        expected_revision_id=expected_revision_id, expected_owner_epoch=expected_owner_epoch)
+    state, sent = "no_owner", False
+    if attempt is not None:
+        state = _harness_process_state(attempt)
+        if state == "running":
+            try:
+                if os.getpgid(attempt["pid"]) == attempt["pid"]:
+                    os.killpg(attempt["pid"], signal.SIGTERM)
+                    sent = True
+            except ProcessLookupError:
+                state = "dead"
+            except PermissionError:
+                state = "unknown"
+    return result | {"process_state": state, "signal_sent": sent}
 
 
 def log_path_for(kind: str, target: str, action_id: int | None = None) -> Path:
@@ -140,11 +326,14 @@ def _owns_process(pid: int, kind: str, target: str, action_id: int | None) -> bo
     if pid <= 1:
         return False
     result = subprocess.run(  # noqa: S603 固定只读系统命令
-        ["ps", "-p", str(pid), "-o", "command="], capture_output=True, text=True,
+        ["ps", "-p", str(pid), "-o", "stat=,command="], capture_output=True, text=True,
         check=False, timeout=2,
     )
-    command = result.stdout.strip()
+    process_info = result.stdout.strip().split(maxsplit=1)
+    if result.returncode != 0 or len(process_info) != 2 or process_info[0].startswith("Z"):
+        return False
+    command = process_info[1]
     expected = f"-m app.job_runner {kind} {target}"
     if action_id is not None:
         expected += f" {action_id}"
-    return result.returncode == 0 and command.endswith(expected)
+    return command.endswith(expected)

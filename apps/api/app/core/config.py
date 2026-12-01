@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Literal
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -43,11 +44,13 @@ class Settings(BaseSettings):
 
     # 知识库(只读!)
     kb_dir: Path = Path("/Users/zhangyu/CodeDevelopment/学习知识库")
+    kb_read_only: bool = True
 
     # 课件目录 / 轨迹落盘(Eval 层)
     courses_dir: Path = _API_ROOT / "courses"
     traces_dir: Path = _API_ROOT / "traces"
     data_dir: Path = _API_ROOT / "data"  # SQLite 等运行时数据(gitignore)
+    harness_resource_policy: Literal["legacy-v1", "hy4-calibration-v1"] = "legacy-v1"
 
     @property
     def web_public_courses(self) -> Path:

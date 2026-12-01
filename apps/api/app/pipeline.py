@@ -128,7 +128,8 @@ def run_pipeline(
 
     from app.services.publication import ensure_publication
 
-    course = ensure_publication(course, material, learning_goal=goal, prerequisite_titles=prereqs)
+    course = ensure_publication(course, material, learning_goal=goal, prerequisite_titles=prereqs,
+                                deadline=r.get("deadline"))
     r["course"] = course
     print("\n④ 发布前端…")
     publish_courses(str(course["id"]))

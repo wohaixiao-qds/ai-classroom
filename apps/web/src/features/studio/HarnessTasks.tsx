@@ -1,0 +1,213 @@
+import { BookOpen, ChevronDown, ChevronUp, FileCheck2, ListChecks, Play, Plus, RefreshCw } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { Link } from "react-router-dom";
+
+import { SectionHeader } from "../../components/SectionHeader";
+import { Badge } from "../../components/ui/badge";
+import { Button } from "../../components/ui/button";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "../../components/ui/dialog";
+import { Input } from "../../components/ui/input";
+import { Textarea } from "../../components/ui/textarea";
+import type { components } from "../../types/api.gen";
+import { HarnessContractDialog, HarnessContractView } from "./HarnessContractDialog";
+import { HarnessPreview } from "./HarnessPreview";
+import { harnessErrorMessage, HarnessRequestError, harnessRequest, jsonRequest } from "./harnessRequest";
+
+type Summary = components["schemas"]["HarnessTaskSummary"];
+type Detail = components["schemas"]["HarnessTaskDetail"];
+type Result = components["schemas"]["HarnessOperationResult"];
+type Preview = components["schemas"]["HarnessPreviewView"];
+type Plan = components["schemas"]["HarnessRecoveryPlan"];
+type Confirmation = Omit<components["schemas"]["HarnessTaskCreate"], "project_key">;
+
+const STATUS: Record<string, string> = {
+  ready: "待开始", running: "执行中", blocked: "等待处理", awaiting_contract: "待确认契约",
+  awaiting_user: "候选已拒绝，待决定", ready_to_preview: "候选待预览", delivered: "已确认交付", cancelled: "已取消", failed: "已停止",
+};
+const WORK: Record<string, string> = { research: "调研与材料", plan: "课程规划", section: "小节正文", review: "审查", final_review: "整课终审", publication_preview: "候选预览" };
+const WORK_STATUS: Record<string, string> = { pending: "待执行", running: "执行中", candidate_saved: "候选已保存", awaiting_review: "候选待审", accepted: "成果已接受", needs_revision: "候选需修订", retry_wait: "等待接续", blocked: "阻塞", invalidated: "已失效" };
+const DECISION: Record<string, string> = { reuse: "复用已接受成果", review_only: "仅补审候选", revise: "首稿、接续或受限修订", blocked: "暂不可执行", inspect: "需检查完整性" };
+const STAGES = [
+  { label: "调研", kinds: ["research"] }, { label: "规划", kinds: ["plan"] },
+  { label: "逐节", kinds: ["section"] }, { label: "终审", kinds: ["review", "final_review"] },
+  { label: "预览", kinds: ["publication_preview"] },
+];
+const seconds = (value: number) => `${value.toLocaleString("zh-CN", { maximumFractionDigits: 1 })} 秒`;
+const requestPath = (taskId: string, suffix = "") => `/api/v1/harness/tasks/${encodeURIComponent(taskId)}${suffix}`;
+
+function TaskDetail({ taskId, onChanged }: { taskId: string; onChanged: () => void }) {
+  const [detail, setDetail] = useState<Detail | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState("");
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [busy, setBusy] = useState<string | null>(null);
+  const [retry, setRetry] = useState<{ suffix: string; body: unknown } | null>(null);
+  const [preview, setPreview] = useState<Preview | null>(null);
+  const [revisionPlan, setRevisionPlan] = useState<Plan | null>(null);
+  const [operation, setOperation] = useState<{ kind: "new_budget" | "cancel" | "reconcile"; snapshot: Detail } | null>(null);
+  const [operationError, setOperationError] = useState("");
+  const [increment, setIncrement] = useState("");
+  const [authorizedBy, setAuthorizedBy] = useState("");
+  const [reason, setReason] = useState("");
+  const [confirmed, setConfirmed] = useState(false);
+  const inFlight = useRef(false);
+  const requestIds = useRef(new Map<string, string>());
+
+  const load = useCallback(async (signal?: AbortSignal) => {
+    if (inFlight.current) return;
+    try {
+      const value = await harnessRequest<Detail>(requestPath(taskId), { signal });
+      if (!signal?.aborted) { setDetail(value); setLoadError(""); }
+    } catch (cause) { if (!signal?.aborted) setLoadError(harnessErrorMessage(cause)); }
+    finally { if (!signal?.aborted) setLoading(false); }
+  }, [taskId]);
+  useEffect(() => {
+    const controller = new AbortController();
+    queueMicrotask(() => { if (!controller.signal.aborted) void load(controller.signal); });
+    const timer = window.setInterval(() => void load(controller.signal), 5000);
+    return () => { controller.abort(); window.clearInterval(timer); };
+  }, [load]);
+
+  function keyFor(body: unknown) {
+    const signature = JSON.stringify(body);
+    let key = requestIds.current.get(signature);
+    if (!key) { key = crypto.randomUUID(); requestIds.current.set(signature, key); }
+    return key;
+  }
+
+  async function perform(suffix: string, body: unknown): Promise<Result> {
+    if (inFlight.current) throw new Error("上一项操作仍在提交，请等待结果。");
+    inFlight.current = true; setBusy(suffix); setError(""); setNotice(""); setOperationError("");
+    try {
+      const result = await harnessRequest<Result>(requestPath(taskId, suffix), jsonRequest(body));
+      setNotice(result.note); setRetry(null);
+      return result;
+    } catch (cause) {
+      setError(harnessErrorMessage(cause));
+      if (!(cause instanceof HarnessRequestError) || cause.status >= 500) setRetry({ suffix, body });
+      else setRetry(null);
+      throw cause;
+    } finally {
+      inFlight.current = false; setBusy(null);
+      void load(); onChanged();
+    }
+  }
+
+  function openOperation(kind: "new_budget" | "cancel" | "reconcile", snapshot: Detail) {
+    setIncrement(""); setAuthorizedBy(""); setReason(""); setConfirmed(false); setOperationError("");
+    setOperation({ kind, snapshot });
+  }
+
+  async function submitOperation() {
+    if (!operation) return;
+    const snapshot = operation.snapshot;
+    try {
+      if (operation.kind === "new_budget") {
+        const delta = Number(increment);
+        if (!Number.isSafeInteger(delta) || delta <= 0 || !authorizedBy.trim() || !reason.trim() || !confirmed) return;
+        const body = { plan: snapshot.plan, active_time_increment_seconds: delta, authorized_by: authorizedBy.trim(), reason: reason.trim(), confirmed: true as const };
+        const request: components["schemas"]["HarnessBudgetRequest"] = { ...body, idempotency_key: keyFor(body) };
+        await perform("/new-budget", request);
+      } else if (operation.kind === "cancel") {
+        const request: components["schemas"]["HarnessCancelRequest"] = { expected_revision_id: snapshot.task.revision_id, expected_owner_epoch: snapshot.plan.expected_owner_epoch };
+        await perform("/cancel", request);
+      } else if (snapshot.reconcile_attempt) {
+        await perform("/reconcile", snapshot.reconcile_attempt);
+      }
+      setOperation(null);
+    } catch (cause) { setOperationError(harnessErrorMessage(cause)); }
+  }
+
+  async function createRevision(confirmation: Confirmation) {
+    if (!revisionPlan) return;
+    const request: components["schemas"]["HarnessRevisionRequest"] = { ...confirmation, plan: revisionPlan };
+    await perform("/new-revision", request);
+    setRevisionPlan(null);
+  }
+
+  if (loading) return <div role="status" className="border-t border-border p-4 text-sm text-muted-foreground">正在读取运行详情与恢复计划…</div>;
+  if (!detail) return <div className="space-y-3 border-t border-border p-4"><p role="alert" className="text-sm text-destructive [overflow-wrap:anywhere]">{loadError}</p><Button variant="outline" className="min-h-11" onClick={() => void load()}>重试详情</Button></div>;
+  const { task, resources } = detail;
+  const has = (capability: Detail["capabilities"][number]) => detail.capabilities.includes(capability);
+  const budgetValid = Number.isSafeInteger(Number(increment)) && Number(increment) > 0 && authorizedBy.trim() && reason.trim() && confirmed;
+  return <div className="min-w-0 space-y-5 border-t border-border p-4 sm:p-5" aria-label="契约任务运行详情">
+    <div className="grid min-w-0 gap-3 sm:grid-cols-2">
+      <div className="min-w-0 space-y-2 rounded-xl border border-border p-4"><h4 className="text-sm font-medium">工作版本 {task.revision_no}</h4><p className="text-sm text-muted-foreground">契约版本 {task.contract_version} · {task.active_revision_id === task.revision_id ? "此工作版本已确认并成为当前课程" : task.status === "awaiting_user" ? "此候选已被拒绝；可重新预览决定或建立新版本" : detail.preview ? "已有通过门槛的确切候选，等待用户决定" : "候选准备进度见下方阶段"}</p>{has("preview") && detail.preview && <Button className="min-h-11" disabled={busy !== null} onClick={() => setPreview(detail.preview)}><FileCheck2 size={16} />预览候选</Button>}</div>
+      <div className="min-w-0 space-y-2 rounded-xl border border-border p-4"><h4 className="text-sm font-medium">当前确认版</h4>{task.active_revision_id ? <><p className="text-sm text-muted-foreground">{task.active_revision_id === task.revision_id ? "当前工作版本已由用户确认" : "新版本准备或拒绝期间，原确认版持续可读"}</p><Button variant="outline" className="min-h-11" asChild><Link to={`/read/${encodeURIComponent(task.active_revision_id)}`}><BookOpen size={16} />阅读已确认课程</Link></Button></> : <p className="text-sm text-muted-foreground">尚无已确认课程；保存或接受候选不会自动发布。</p>}</div>
+    </div>
+
+    <section aria-label="阶段进度" className="space-y-3"><h4 className="text-sm font-medium">阶段进度</h4><ol className="grid min-w-0 grid-cols-2 gap-2 sm:grid-cols-5">{STAGES.map((stage) => {
+      const items = detail.work_items.filter((item) => stage.kinds.includes(item.kind));
+      const accepted = items.filter((item) => item.status === "accepted").length;
+      return <li key={stage.label} className="min-w-0 rounded-lg border border-border p-3"><p className="text-sm font-medium">{stage.label}</p><p className="mt-1 text-sm text-muted-foreground">{items.length ? `${accepted}/${items.length} 已接受` : "待上游规划"}</p>{items.some((item) => item.status === "running") && <p className="mt-1 text-xs text-primary">执行中</p>}</li>;
+    })}</ol></section>
+
+    <section aria-label="资源余额" className="space-y-3 rounded-xl border border-border p-4"><h4 className="text-sm font-medium">资源余额</h4><dl className="grid min-w-0 gap-4 sm:grid-cols-3"><div><dt className="text-sm text-muted-foreground">本次授权可用时间</dt><dd className="mt-1 font-medium tabular-nums">{resources.balance_verified ? seconds(resources.remaining_active_seconds) : "余额待核验"}</dd></div><div><dt className="text-sm text-muted-foreground">本次已用 / 授权</dt><dd className="mt-1 text-sm tabular-nums">{seconds(resources.current_used_seconds)} / {seconds(resources.current_authorized_seconds)}</dd></div><div><dt className="text-sm text-muted-foreground">任务累计已用 / 累计授权</dt><dd className="mt-1 text-sm tabular-nums">{seconds(resources.task_used_seconds)} / {seconds(resources.task_authorized_seconds)}</dd></div></dl><p className="text-sm text-muted-foreground tabular-nums">逻辑调用 {resources.logical_calls} 次 · 底层请求 {resources.request_attempts} 次 · 在途预占 {seconds(resources.reserved_active_seconds)}</p>{resources.usage_unknown && <p role="status" className="text-sm text-warning">存在未知用量或未闭合记录；未知不等于零，原预占与账本保留。</p>}<p className="text-xs text-muted-foreground">等待用户和排队不计活动时间；全链调用次数与用量上限仍待校准。追加资源不会清空既有累计或局部修订额度。</p></section>
+
+    <section aria-label="停止原因与下一步" className="space-y-3"><h4 className="text-sm font-medium">停止原因与下一步</h4>{detail.stop_code && <p role="status" className="break-all font-mono text-sm text-warning">{detail.stop_code}</p>}<p className="whitespace-pre-wrap text-sm leading-relaxed [overflow-wrap:anywhere]">{detail.next_step}</p><div className="flex flex-wrap gap-2">
+      {has("continue") && <Button className="min-h-11" disabled={busy !== null} onClick={() => {
+        const body = { plan: detail.plan };
+        const request: components["schemas"]["HarnessPlanRequest"] = { ...body, idempotency_key: keyFor(body) };
+        void perform("/continue", request).catch(() => undefined);
+      }}><Play size={16} />{busy === "/continue" ? "提交中…" : "继续现有预算"}</Button>}
+      {has("new_budget") && <Button variant="outline" className="min-h-11" disabled={busy !== null} onClick={() => openOperation("new_budget", detail)}>明确追加资源</Button>}
+      {has("new_revision") && <Button variant="outline" className="min-h-11" disabled={busy !== null} onClick={() => setRevisionPlan(detail.plan)}>以新契约建立版本</Button>}
+      {has("reconcile") && detail.reconcile_attempt && <Button variant="outline" className="min-h-11" disabled={busy !== null} onClick={() => openOperation("reconcile", detail)}>核对已退出的进程</Button>}
+      {has("cancel") && <Button variant="destructive" className="min-h-11" disabled={busy !== null} onClick={() => openOperation("cancel", detail)}>取消任务</Button>}
+      <Button variant="ghost" className="min-h-11" disabled={busy !== null} onClick={() => void load()}><RefreshCw size={16} />刷新状态</Button>
+    </div><p className="text-xs text-muted-foreground">操作能力由服务端恢复计划决定。继续沿用原预算；追加只授权资源；新版本必须确认完整新契约。页面刷新不会自动派发。</p></section>
+    {notice && <p role="status" className="rounded-lg bg-primary/5 p-3 text-sm text-primary [overflow-wrap:anywhere]">{notice}</p>}
+    {(loadError || error) && <p role="alert" className="whitespace-pre-wrap text-sm text-destructive [overflow-wrap:anywhere]">{error || loadError}</p>}
+    {retry && <Button variant="outline" className="min-h-11" disabled={busy !== null} onClick={() => void perform(retry.suffix, retry.body).catch(() => undefined)}>以原幂等请求重试上次操作</Button>}
+    <details className="min-w-0 rounded-xl border border-border p-4"><summary className="min-h-11 cursor-pointer content-center text-sm font-medium">完整学习契约（版本 {detail.contract.version}）</summary><div className="mt-4"><HarnessContractView contract={detail.contract} /></div></details>
+    <details className="min-w-0 rounded-xl border border-border p-4"><summary className="min-h-11 cursor-pointer content-center text-sm font-medium">成果与继承清单（{detail.work_items.length}）</summary><ul className="mt-3 space-y-3">{detail.work_items.map((item, index) => <li key={item.work_item_id} className="min-w-0 space-y-2 rounded-lg border border-border p-3 text-sm"><div className="flex flex-wrap items-center gap-2"><span className="font-medium">{WORK[item.kind] || item.kind} {index + 1}</span><Badge variant={item.status === "accepted" ? "success" : item.status === "blocked" ? "warning" : "secondary"}>{WORK_STATUS[item.status] || item.status}</Badge></div><p>{DECISION[item.decision] || item.decision}</p><p className="text-muted-foreground [overflow-wrap:anywhere]">继承依据：{item.inherit_reason}</p><p className="text-muted-foreground">候选：{item.candidate_hash ? "已保存" : "尚无"} · 已接受成果：{item.accepted_hash ? "已登记" : "尚无"}</p>{item.stop_code && <p className="break-all font-mono text-xs text-warning">{item.stop_code}</p>}<details><summary className="min-h-11 cursor-pointer content-center text-xs text-muted-foreground">查看成果指纹</summary><p className="mt-1 break-all font-mono text-xs">候选 SHA-256：{item.candidate_hash || "无"}</p><p className="mt-1 break-all font-mono text-xs">接受 SHA-256：{item.accepted_hash || "无"}</p></details></li>)}</ul></details>
+    <details className="min-w-0 text-xs text-muted-foreground"><summary className="min-h-11 cursor-pointer content-center">内部身份与资源授权记录</summary><dl className="space-y-2 font-mono"><div><dt>Task</dt><dd className="break-all">{task.task_id}</dd></div><div><dt>工作 Revision / 活动 Revision</dt><dd className="break-all">{task.revision_id} / {task.active_revision_id || "无"}</dd></div><div><dt>恢复计划 / owner epoch</dt><dd className="break-all">{detail.plan.plan_hash} / {detail.plan.expected_owner_epoch}</dd></div></dl><ul className="mt-3 space-y-2">{resources.budgets.map((budget) => <li key={budget.budget_run_id} className="[overflow-wrap:anywhere]">授权 {budget.ordinal} · {budget.status} · 已用 {seconds(budget.used_seconds)} / 授权 {seconds(budget.authorized_seconds)} · 未知执行 {budget.unknown_worker_attempts} 次</li>)}</ul></details>
+
+    {revisionPlan && <HarnessContractDialog mode="new_revision" initialContract={detail.contract} onClose={() => setRevisionPlan(null)} onSubmit={createRevision} />}
+    {preview && <HarnessPreview taskId={taskId} preview={preview} onClose={() => setPreview(null)} onDecision={async (decision) => { await perform("/preview-decision", decision); setPreview(null); }} />}
+    {operation && <Dialog open onOpenChange={(open) => { if (!open && !busy) setOperation(null); }}><DialogContent className="[&>button:last-child]:grid [&>button:last-child]:size-11 [&>button:last-child]:place-items-center [&>button:last-child]:top-2 [&>button:last-child]:right-2" onEscapeKeyDown={(event) => { if (busy) event.preventDefault(); }} onPointerDownOutside={(event) => { if (busy) event.preventDefault(); }}><DialogHeader className="pr-10"><DialogTitle>{operation.kind === "new_budget" ? "明确授权追加资源" : operation.kind === "cancel" ? "取消这项契约任务？" : "核对已退出的进程"}</DialogTitle><DialogDescription className="text-sm leading-relaxed">{operation.kind === "new_budget" ? "追加创建独立 BudgetRun，保留原有用量与未知预占。授权后不会自动执行，请重新核对状态再继续。" : operation.kind === "cancel" ? "先撤销提交权限，再尽力停止已核实身份的进程。已有成果、账本和已确认课程保留；发出停止信号不代表供应商请求一定取消。" : "只核对确认已退出的进程和持久账本。根活动区间未闭合时仍会 inspect 阻断，不追加资源、不启动进程。"}</DialogDescription></DialogHeader>
+      {operation.kind === "new_budget" && <div className="space-y-4"><p className="text-sm tabular-nums">既有累计：已用 {seconds(operation.snapshot.resources.task_used_seconds)} / 已授权 {seconds(operation.snapshot.resources.task_authorized_seconds)}</p><label className="block space-y-2 text-sm">追加活动时间（秒）<Input type="number" className="min-h-11" min={1} step={1} value={increment} readOnly={busy !== null} onChange={(event) => { setIncrement(event.target.value); setConfirmed(false); }} /></label><label className="block space-y-2 text-sm">授权人<Input className="min-h-11" value={authorizedBy} readOnly={busy !== null} maxLength={2000} onChange={(event) => { setAuthorizedBy(event.target.value); setConfirmed(false); }} /></label><label className="block space-y-2 text-sm">追加理由<Textarea value={reason} readOnly={busy !== null} maxLength={2000} onChange={(event) => { setReason(event.target.value); setConfirmed(false); }} /></label><label className="flex min-h-11 cursor-pointer items-start gap-3 py-3 text-sm leading-relaxed"><input type="checkbox" className="mt-1 size-5 shrink-0 accent-primary" checked={confirmed} disabled={busy !== null} onChange={(event) => setConfirmed(event.target.checked)} /><span>我明确授权追加以上时间增量；保留旧账本与局部额度，不改变目标或范围。</span></label></div>}
+      {operationError && <p role="alert" className="text-sm text-destructive [overflow-wrap:anywhere]">{operationError}</p>}<DialogFooter><Button variant="outline" className="min-h-11" disabled={busy !== null} onClick={() => setOperation(null)}>返回</Button><Button variant={operation.kind === "cancel" ? "destructive" : "default"} className="min-h-11" disabled={busy !== null || (operation.kind === "new_budget" && !budgetValid)} onClick={() => void submitOperation()}>{busy ? "提交中…" : operation.kind === "new_budget" ? "确认追加资源" : operation.kind === "cancel" ? "确认取消任务" : "核对持久状态"}</Button></DialogFooter></DialogContent></Dialog>}
+  </div>;
+}
+
+export function HarnessTasks() {
+  const [tasks, setTasks] = useState<Summary[]>([]);
+  const [selected, setSelected] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [createOpen, setCreateOpen] = useState(false);
+  const load = useCallback(async (signal?: AbortSignal) => {
+    try {
+      const values = await harnessRequest<Summary[]>("/api/v1/harness/tasks?limit=100", { signal });
+      if (signal?.aborted) return;
+      setTasks(values); setError("");
+    } catch (cause) { if (!signal?.aborted) setError(harnessErrorMessage(cause)); }
+    finally { if (!signal?.aborted) setLoading(false); }
+  }, []);
+  useEffect(() => {
+    const controller = new AbortController();
+    queueMicrotask(() => { if (!controller.signal.aborted) void load(controller.signal); });
+    const timer = window.setInterval(() => void load(controller.signal), 5000);
+    return () => { controller.abort(); window.clearInterval(timer); };
+  }, [load]);
+  async function create(confirmation: Confirmation, projectKey: string) {
+    const request: components["schemas"]["HarnessTaskCreate"] = { ...confirmation, project_key: projectKey };
+    const result = await harnessRequest<Result>("/api/v1/harness/tasks", jsonRequest(request));
+    setNotice(result.note); setSelected(result.task_id); setCreateOpen(false); await load();
+  }
+  return <section aria-label="契约生成任务" className="min-w-0 space-y-3">
+    <div className="flex flex-wrap items-start justify-between gap-3"><SectionHeader icon={ListChecks} title="契约生成任务" count={tasks.length} hint="完整契约确认后，按共享预算调研、备课、审查与预览；候选确认后才成为当前课程。" className="mb-0 min-w-0 flex-1" /><Button className="min-h-11" onClick={() => setCreateOpen(true)}><Plus size={16} />新建契约任务</Button></div>
+    {notice && <p role="status" className="text-sm text-primary [overflow-wrap:anywhere]">{notice}</p>}
+    {loading && <p role="status" className="text-sm text-muted-foreground">正在读取契约任务…</p>}
+    {error && <div role="alert" className="space-y-2 text-sm text-destructive"><p className="[overflow-wrap:anywhere]">{error}</p><Button variant="outline" className="min-h-11" onClick={() => void load()}>重新加载契约任务</Button></div>}
+    {!loading && !error && !tasks.length && <div className="rounded-xl border border-dashed border-border p-5 text-sm leading-relaxed text-muted-foreground"><p>还没有契约任务。</p><p className="mt-1">新建时请明确学习结果、范围、操作、通过标准和证据要求，再核对完整契约并授权。</p></div>}
+    {tasks.map((task) => {
+      const open = selected === task.task_id;
+      return <article key={task.task_id} className="min-w-0 overflow-hidden rounded-2xl border border-border bg-card shadow-(--shadow-1)"><button type="button" className="flex min-h-11 w-full items-start gap-3 p-4 text-left sm:p-5" aria-expanded={open} aria-controls={`harness-task-${task.task_id}`} onClick={() => setSelected(open ? null : task.task_id)}><span className="min-w-0 flex-1"><span className="block font-medium [overflow-wrap:anywhere]">{task.goal}</span><span className="mt-1 block text-sm text-muted-foreground [overflow-wrap:anywhere]">候选版本 {task.revision_no} · 契约版本 {task.contract_version} · {task.project_key}</span></span><Badge variant={task.status === "delivered" ? "success" : task.status === "blocked" || task.status === "failed" ? "warning" : "secondary"} className="mt-0.5">{STATUS[task.status] || task.status}</Badge>{open ? <ChevronUp size={16} className="mt-1 shrink-0" /> : <ChevronDown size={16} className="mt-1 shrink-0" />}</button>{open && <div id={`harness-task-${task.task_id}`}><TaskDetail taskId={task.task_id} onChanged={() => void load()} /></div>}</article>;
+    })}
+    {createOpen && <HarnessContractDialog mode="create" onClose={() => setCreateOpen(false)} onSubmit={create} />}
+  </section>;
+}

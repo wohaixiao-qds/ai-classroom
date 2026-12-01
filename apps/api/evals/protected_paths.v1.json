@@ -1,0 +1,25 @@
+{
+  "schema_version": 1,
+  "description": "Read-only inventory roots for H0 and later isolated verification. Fingerprints contain path, byte size and SHA-256 only; never file contents.",
+  "paths": [
+    {"root": "repo", "path": "apps/api/courses", "kind": "tree", "purpose": "course source artifacts"},
+    {"root": "repo", "path": "apps/web/public/courses", "kind": "tree", "purpose": "published static course artifacts"},
+    {"root": "repo", "path": "apps/web/public/agent-run-evidence", "kind": "tree", "purpose": "published run evidence"},
+    {"root": "repo", "path": "apps/api/traces", "kind": "tree", "purpose": "append-only execution and evaluation traces"},
+    {"root": "repo", "path": "apps/api/data/classroom.db", "kind": "file_or_missing", "purpose": "formal learning and task database"},
+    {"root": "repo", "path": "apps/api/data/agent_lessons.md", "kind": "file_or_missing", "purpose": "user-maintained learning state"},
+    {"root": "repo", "path": "apps/api/data/eval-context", "kind": "tree", "purpose": "saved evaluation contexts"},
+    {"root": "repo", "path": "apps/api/data/job-state", "kind": "tree", "purpose": "task recovery state"},
+    {"root": "repo", "path": "apps/api/data/logs", "kind": "tree", "purpose": "task logs"},
+    {"root": "repo", "path": "apps/api/data/publication", "kind": "tree", "purpose": "publication review and candidate records"},
+    {"root": "repo", "path": "apps/api/data/research", "kind": "tree", "purpose": "research materials, plans, budgets and review artifacts"},
+    {"root": "repo", "path": "apps/api/data/archive", "kind": "tree", "purpose": "recoverable user data archives"},
+    {"root": "repo", "path": "apps/api/data/archives", "kind": "tree", "purpose": "recoverable experiment archives"},
+    {"root": "repo", "path": "apps/api/data/experiments", "kind": "tree", "purpose": "isolated experiment artifacts"},
+    {"root": "repo", "path": "apps/api/data/revisions", "kind": "tree", "purpose": "course revision records"},
+    {"root": "repo", "path": "apps/api/data/v1_backup", "kind": "tree", "purpose": "legacy course backup"},
+    {"root": "repo", "path": "apps/api/data/v2_staging", "kind": "tree", "purpose": "staged course artifacts"},
+    {"root": "repo", "path": "config/secrets.env", "kind": "file_or_missing", "purpose": "local secrets file; hash only, never read into a report"},
+    {"root": "absolute", "path": "/Users/zhangyu/CodeDevelopment/学习知识库", "kind": "tree", "purpose": "read-only learning vault"}
+  ]
+}

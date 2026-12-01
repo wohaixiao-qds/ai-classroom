@@ -16,6 +16,13 @@ def reset_job_context(token: Token[tuple[str, str, int | None] | None]) -> None:
     _JOB.reset(token)
 
 
+def current_binding() -> dict[str, object] | None:
+    context = _JOB.get()
+    if context is None:
+        return None
+    return dict(zip(("kind", "target", "action_id"), context, strict=True))
+
+
 def ensure_job_active() -> None:
     context = _JOB.get()
     if context is None or context[2] is None:

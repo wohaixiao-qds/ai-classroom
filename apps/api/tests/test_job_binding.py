@@ -12,6 +12,7 @@ from typing import Any
 from unittest.mock import PropertyMock, patch
 
 from fastapi import HTTPException
+from test_prep_recovery import located_material, supported_review
 
 from app import job_runner
 from app.agent import prep
@@ -108,12 +109,19 @@ class JobBindingTests(unittest.TestCase):
         self.assertNotEqual(result["course"]["id"], "unrelated")
 
     def test_prep_init_uses_reserved_id_and_records_plan_fingerprint(self) -> None:
-        binding = job_store.bind_material("outline_prep", "甲::共同课名", self.material)
-        _, dispatch, _ = prep._make_tools([], material_groups=["材料"], job_binding=binding)
-        plan = [{"id": f"s{i}", "heading": f"节{i}", "has_quiz": True, "covers": "材料"}
+        material = located_material()
+        binding = job_store.bind_material("outline_prep", "甲::共同课名", material)
+        _, dispatch, _ = prep._make_tools(
+            material["sources"], material_groups=[f"材料{i}" for i in range(1, 4)],
+            job_binding=binding, material=material,
+        )
+        plan = [{"id": f"s{i}", "heading": f"节{i}", "has_quiz": True, "covers": f"材料{i}",
+                 "evidence_ids": [f"g{i}p1"], "complexity": "basic",
+                 "complexity_reason": "单概念解释与直接验证"}
                 for i in range(1, 4)]
-        with patch.object(sys.stdin, "isatty", return_value=False):
-            dispatch["submit_plan"]({"sections": plan})
+        with (patch.object(sys.stdin, "isatty", return_value=False),
+              patch("app.services.publication.review_claims", side_effect=supported_review)):
+            self.assertIn("规划通过", dispatch["submit_plan"]({"sections": plan}))
         dispatch["init_course"]({"id": "model-picked-id", "title": "共同课名",
                                  "scenario": "自学", "source_notes": ["材料"]})
         self.assertFalse(prep._course_path("model-picked-id").exists())
@@ -234,6 +242,8 @@ class JobBindingTests(unittest.TestCase):
             patch("app.agent.research.cached_material", return_value=None) as cached,
             patch("app.agent.research.research_framework") as research_framework,
             patch("app.agent.research.research_material") as research_material,
+            # This unit covers immutable job binding, while admission has its own Gate tests.
+            patch("app.agent.research.require_reviewed_material") as admission,
             patch("app.services.vault_sync.sync_outline"),
             patch("app.services.vault_sync.theme_area", return_value="领域甲"),
             patch.object(prep, "run_prep", return_value={
@@ -250,6 +260,7 @@ class JobBindingTests(unittest.TestCase):
         research_framework.assert_not_called()
         research_material.assert_not_called()
         cached.assert_not_called()  # Once bound, only the saved job snapshot may be used.
+        admission.assert_called_once_with(material)
         self.assertEqual(model.call_args.args[0]["_outline_course_id"], "intro")
 
     def test_catalog_route_does_not_launch_duplicate_job(self) -> None:

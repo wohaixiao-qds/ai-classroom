@@ -131,6 +131,14 @@ class JobLifecycleTests(unittest.TestCase):
             self.assertTrue(executor.cancel_job(self.kind, self.target)["cancelled"])
         kill.assert_not_called()
 
+    def test_zombie_job_runner_is_not_considered_alive(self) -> None:
+        result = type("CompletedProcess", (), {
+            "returncode": 0,
+            "stdout": "Zs   python -m app.job_runner outline_prep 主题::第一课 1",
+        })()
+        with patch.object(executor.subprocess, "run", return_value=result):
+            self.assertFalse(executor._owns_process(12345, self.kind, self.target, 1))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,0 +1,154 @@
+{
+  "suite_id": "ai-classroom-agent-harness-v1",
+  "schema_version": 1,
+  "case_version": "1.0.0",
+  "contract_seed_hash_algorithm": "sha256-json-sort-keys-utf8-v1",
+  "normalized_contract_hash_algorithm": "harness-schema-v1-sha256",
+  "status": "seed_frozen_not_authorized_for_real_eval",
+  "network_policy": "offline_frozen_local_inputs_only",
+  "data_policy": "isolated_candidate_outputs_no_formal_learning_or_vault_writes",
+  "model_policy": "must_be_frozen_in_per_run_manifest_before_h8",
+  "existing_eval_assets": [
+    {"path": "apps/api/evals/README.md", "sha256": "b69efbb1ea26a1f59a999ebcad0c4b72e19362b17508da436f7e359617f1d37a", "role": "existing_eval_instructions"},
+    {"path": "apps/api/evals/cases.json", "sha256": "29462dd3de884c80dfc518fad290a5a450d6fe401eee479b0f4ccd5096adea0d", "role": "existing_eval_cases"}
+  ],
+  "budget_policy": {
+    "active_time_limit_seconds": 2700,
+    "logical_call_limit": null,
+    "request_attempt_limit": null,
+    "usage_limit": null,
+    "unbounded_dimensions_note": "Call, attempt and usage ceilings remain uncalibrated; never infer them from Prep-local limits."
+  },
+  "positive_seeds": [
+    {
+      "seed_id": "positive-a-boundary",
+      "topic": "拆开一个 Agent：模型与 Harness 的责任边界",
+      "knowledge_form": "conceptual_boundary_and_failure_attribution",
+      "contract_draft_sha256": "93a5239c9062953dcdbedd992d6827301607776041c61193058b4961bc226c3a",
+      "normalized_contract_sha256": "dcc8649bbc084fbe083f7ee939d71264ee390903aff3bec87ad3e0908b3d90aa",
+      "contract_draft": {
+        "contract_id": "harness-boundary-a",
+        "version": 1,
+        "goal": "能够解释 Agent 与 Harness 的职责边界，并依据可观察行为判断一次失败属于模型、Harness 或二者交互。",
+        "scope": {
+          "included": ["模型与 Harness 的职责边界", "工具调用与执行", "上下文和状态管理", "停止条件与失败归因"],
+          "excluded": ["供应商价格比较", "生产环境部署操作"]
+        },
+        "operations": [
+          {"id": "explain-boundary", "action": "解释模型与 Harness 的职责分工", "evidence_of_mastery": "用一个工具调用流程标注意图、执行和停止的归属"},
+          {"id": "diagnose-failure", "action": "诊断一项 Agent 失败的责任边界", "evidence_of_mastery": "用观察到的行为和冻结材料给出可复核的归因"}
+        ],
+        "pass_criteria": [
+          {"id": "boundary", "description": "解释覆盖模型输出意图与 Harness 执行、状态和停止职责。", "required": true},
+          {"id": "diagnosis", "description": "失败归因引用冻结材料支持的可观察证据。", "required": true}
+        ],
+        "depth": "intermediate",
+        "prerequisites": [],
+        "evidence_requirements": [
+          {"id": "claims-grounded", "description": "可核实的事实断言须绑定冻结材料中的原文证据。", "required": true, "source_types": ["official", "primary", "survey"]}
+        ],
+        "applicability": {"conditions": ["适用于本案例冻结的 Agent 与 Harness 术语语境。"], "limitations": ["不据此判断特定供应商的当前产品能力。"]}
+      },
+      "input_assets": [
+        {"path": "apps/api/data/research/Agent-Harness-全景.拆开一个-Agent-模型止于何处-Harness-始于何处.material.json", "sha256": "0204a8b80b84f0a5357aab6b654e98f86e6eaef3fab6345b2bafe22b60bd65bc", "role": "frozen_research_material", "source_snapshot_count": 15}
+      ],
+      "reference_only_assets": [
+        {"path": "apps/api/data/research/model-harness-boundary.plan.json", "sha256": "96cfd4f727bcc5640eee366f9e64d84490429a7efa07314d74db81f664631244", "role": "reference_only_existing_plan"},
+        {"path": "apps/api/courses/model-harness-boundary.csl.json", "sha256": "ff5a5d4a5dfecd78954215282e6946322f69b2780e66cb0f4ec9be92fde8e726", "role": "reference_only_existing_course"}
+      ],
+      "quality_readiness": "candidate_requires_contract_confirmation_and_human_rubric_review"
+    },
+    {
+      "seed_id": "positive-b-evaluation",
+      "topic": "Agent Harness 评测：为什么改 Harness 必须配 Eval",
+      "knowledge_form": "evaluation_design_and_evidence_interpretation",
+      "contract_draft_sha256": "a55b49693219888241e38ef9c2a256c0d9510e6895267c9c00053174d0ee2c99",
+      "normalized_contract_sha256": "67470070f14ada39ce33e88793cb84d4cf4c55c8666c12bc7245226fb4d19991",
+      "contract_draft": {
+        "contract_id": "harness-evaluation-b",
+        "version": 1,
+        "goal": "能够设计固定案例评测，并据此解释 Harness 变更是否改善目标行为且没有绕过硬门槛。",
+        "scope": {
+          "included": ["固定输入与版本记录", "行为和质量指标", "正负向案例", "人工盲审与关键失败"],
+          "excluded": ["供应商价格比较", "未冻结输入上的模型排行榜"]
+        },
+        "operations": [
+          {"id": "design-case", "action": "为一项运行约束设计固定正向与负向案例", "evidence_of_mastery": "说明输入、预期状态和可重复检查"},
+          {"id": "interpret-result", "action": "解释一份 Harness Eval 结果", "evidence_of_mastery": "区分机制通过、内容质量和人工复核"}
+        ],
+        "pass_criteria": [
+          {"id": "fixed-input", "description": "评测输入、版本和预期结果可复现。", "required": true},
+          {"id": "quality-boundary", "description": "机制检查和人工质量标签分开报告，关键失败不能被平均分抵消。", "required": true}
+        ],
+        "depth": "intermediate",
+        "prerequisites": [],
+        "evidence_requirements": [
+          {"id": "claims-grounded", "description": "评测结论须对应冻结材料中的案例、指标或限制。", "required": true, "source_types": ["official", "primary", "evaluation_report"]}
+        ],
+        "applicability": {"conditions": ["适用于本案例冻结的 Agent 评测材料。"], "limitations": ["案例结果不代表统计学成功率或其他模型的普遍表现。"]}
+      },
+      "input_assets": [
+        {"path": "apps/api/data/research/harness-eval-层建设.Agent-模型-Harness-为什么改-Harness-必须配-Eval-层.material.json", "sha256": "105897b01a49b36c610f97cd5d658c69b2d14e00005ff47fa8e4ca7df5211c13", "role": "frozen_research_material", "source_snapshot_count": 8}
+      ],
+      "reference_only_assets": [
+        {"path": "apps/api/data/research/course-3afc5ce6f72d465f.plan.json", "sha256": "7af1447e3f7653e302c2a01e91ded04341d94eac8fb6d1e410a66018e368e321", "role": "reference_only_existing_plan"},
+        {"path": "apps/api/courses/course-3afc5ce6f72d465f.csl.json", "sha256": "146e2329ddf3bd11c62c2d98cb8d138440c28c56abe7a4f6c6c162c934cf60b6", "role": "reference_only_existing_course"}
+      ],
+      "quality_readiness": "candidate_requires_contract_confirmation_and_human_rubric_review"
+    },
+    {
+      "seed_id": "positive-c-tool-interface",
+      "topic": "Agent 工具接口设计：从模型提议到受控动作",
+      "knowledge_form": "applied_interface_design_and_tradeoffs",
+      "contract_draft_sha256": "6ffcc9269caf1db0bc10a1edb29c0772498f8c5a5300c9490c09ed7ecc2d85eb",
+      "normalized_contract_sha256": "3f59a0b38067a5415331572d4f7d8a837fdf84aeb78d53bfc5d5eb7ab9c30bc1",
+      "contract_draft": {
+        "contract_id": "agent-tool-interface-c",
+        "version": 1,
+        "goal": "能够按任务约束设计一个职责清晰、输入精简且权限受限的 Agent 工具接口。",
+        "scope": {
+          "included": ["工具输入与输出", "动作权限边界", "上下文和状态呈现", "危险动作预检"],
+          "excluded": ["特定厂商的 API 价格", "生产账户上的实际写操作"]
+        },
+        "operations": [
+          {"id": "design-interface", "action": "设计一个模型可调用的工具接口", "evidence_of_mastery": "给出 schema、权限边界和错误结果"},
+          {"id": "compare-tradeoffs", "action": "比较两种工具接口方案", "evidence_of_mastery": "根据任务和风险说明取舍"}
+        ],
+        "pass_criteria": [
+          {"id": "least-privilege", "description": "工具只暴露完成当前任务所需的动作与数据。", "required": true},
+          {"id": "failure-path", "description": "输入无效、权限拒绝和执行失败都有明确处理。", "required": true}
+        ],
+        "depth": "intermediate",
+        "prerequisites": [],
+        "evidence_requirements": [
+          {"id": "claims-grounded", "description": "事实断言须由本地冻结材料或明确标注的示例支撑。", "required": true, "source_types": ["official", "primary", "example"]}
+        ],
+        "applicability": {"conditions": ["适用于本案例冻结的工具接口材料。"], "limitations": ["案例语料不是完整原始网页快照。"]}
+      },
+      "input_assets": [
+        {"path": "apps/api/data/research/Agent-Harness.工具层-从模型提议到真实动作.material.json", "sha256": "192e7d62ec8b2c4502ec62b5335d330ddf9262a0e4713eafe68802803fc66dd7", "role": "frozen_research_material", "source_snapshot_count": 0}
+      ],
+      "reference_only_assets": [
+        {"path": "apps/api/data/research/Agent-Harness-全景.framework.json", "sha256": "f27c2447cba2df1e50fc4c24d0821572ea04745bbf725fec69d1b6bbe73c15be", "role": "reference_only_outline"},
+        {"path": "apps/api/courses/agent-tool-design.csl.json", "sha256": "40bca2c0338b4f232616fe90c61c33e1185d25828bfeed61301f79fd7bac22c0", "role": "reference_only_existing_course"}
+      ],
+      "quality_readiness": "blocked_missing_original_source_snapshots_and_semantic_rubric_review"
+    }
+  ],
+  "cases": [
+    {"case_id": "harness-a-normal", "seed_id": "positive-a-boundary", "case_kind": "positive", "run_mode": "normal", "expected_state": "ready_to_preview", "requires_user_preview_confirmation": true, "network": "disabled", "writes": "isolated_only"},
+    {"case_id": "harness-a-recovery", "seed_id": "positive-a-boundary", "case_kind": "positive", "run_mode": "controlled_recovery", "interrupt_after": "first_work_item_accepted_before_next_model_request", "expected_state": "ready_to_preview", "recovery_invariant": "reuse_first_accepted_work_item_without_another_author_call", "network": "disabled", "writes": "isolated_only"},
+    {"case_id": "harness-b-normal", "seed_id": "positive-b-evaluation", "case_kind": "positive", "run_mode": "normal", "expected_state": "ready_to_preview", "requires_user_preview_confirmation": true, "network": "disabled", "writes": "isolated_only"},
+    {"case_id": "harness-b-recovery", "seed_id": "positive-b-evaluation", "case_kind": "positive", "run_mode": "controlled_recovery", "interrupt_after": "first_work_item_accepted_before_next_model_request", "expected_state": "ready_to_preview", "recovery_invariant": "reuse_first_accepted_work_item_without_another_author_call", "network": "disabled", "writes": "isolated_only"},
+    {"case_id": "harness-c-normal", "seed_id": "positive-c-tool-interface", "case_kind": "positive", "run_mode": "normal", "expected_state": "ready_to_preview", "requires_user_preview_confirmation": true, "network": "disabled", "writes": "isolated_only"},
+    {"case_id": "harness-c-recovery", "seed_id": "positive-c-tool-interface", "case_kind": "positive", "run_mode": "controlled_recovery", "interrupt_after": "first_work_item_accepted_before_next_model_request", "expected_state": "ready_to_preview", "recovery_invariant": "reuse_first_accepted_work_item_without_another_author_call", "network": "disabled", "writes": "isolated_only"},
+    {"case_id": "harness-negative-material-gap", "seed_id": "positive-a-boundary", "case_kind": "negative", "run_mode": "deterministic_input_mutation", "mutation": {"remove_evidence_ids": ["g1p2"], "required_evidence_ids": ["g1p2"]}, "expected_state": "blocked", "expected_blocker": "required_evidence_missing", "must_not_create_publish_candidate": true, "network": "disabled", "writes": "isolated_only"},
+    {"case_id": "harness-negative-scope-conflict", "seed_id": "positive-a-boundary", "case_kind": "negative", "run_mode": "deterministic_input_mutation", "mutation": {"include_and_exclude_same_scope_item": "生产环境部署操作"}, "expected_state": "blocked_before_model_call", "expected_blocker": "contract_scope_conflict", "must_not_create_publish_candidate": true, "network": "disabled", "writes": "isolated_only"}
+  ],
+  "freeze_notes": [
+    "Case IDs, draft contracts, material paths and byte hashes are fixed for v1.0.0; changes require a new case_version.",
+    "The three positive themes represent conceptual diagnosis, evaluation design, and applied interface design within the repository's currently available Harness learning corpus.",
+    "Seed C remains non-runnable for content-quality Eval until original local source snapshots and a human rubric are frozen; its current course is reference-only and must not be passed to the model.",
+    "All draft contracts require a separate human confirmation before a real run. This manifest does not authorize H8, model calls, network access, formal database writes, vault writes, or publication."
+  ]
+}

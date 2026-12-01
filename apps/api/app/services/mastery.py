@@ -22,6 +22,7 @@ from app.core.config import settings
 from app.core.learning_store import latest_gaps
 from app.schemas.csl import AnyCourse, parse_course
 from app.schemas.learning import ReviewDue, ReviewItem
+from app.services.course_reader import load_course
 
 _DB = settings.data_dir / "classroom.db"
 
@@ -109,9 +110,7 @@ def record_grade(course_id: str, page_id: str, verdict: str) -> None:
 
 def _load_course(course_id: str) -> AnyCourse | None:
     try:
-        return parse_course(
-            (settings.courses_dir / f"{course_id}.csl.json").read_text(encoding="utf-8")
-        )
+        return parse_course(json.dumps(load_course(course_id), ensure_ascii=False))
     except Exception:  # noqa: BLE001 单个坏课件不拖垮整张复习清单
         return None
 

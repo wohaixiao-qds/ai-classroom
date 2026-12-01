@@ -14,10 +14,8 @@ Eval 部分:轨迹落盘见 trace()。
 
 from __future__ import annotations
 
-import json
 import time
 from collections.abc import Iterator
-from pathlib import Path
 from typing import Any
 
 from app.agent.tools import TOOLS, execute_tool
@@ -320,16 +318,21 @@ def run_tutor(
     }
 
 
-def course_text_of(course_id: str, section: str | None = None) -> str:
+def course_text_of(
+    course_id: str, section: str | None = None, *, course: dict[str, Any] | None = None,
+) -> str:
     """课件底料(答疑)。v2 书页:标题+每节 heading+各块文本;v1 旧格式兼容。
 
     section(节 id)给定时走**节级窗口**:当前节 ± 相邻节全文 + 全课目录。
     目的:全文 4~8k token 每问全价(Coding Plan 限额按 token 计),而答疑问题
     天然贴阅读位置——窗口省 60~80%,全课目录常驻保跨节指路不瞎编。
-    citation_guard 的完整章节索引在路由侧独立读取,不受裁剪影响。
+    路由传入同一次解析的course供正文和完整引用索引共用,不受裁剪影响。
     """
-    p: Path = settings.courses_dir / f"{course_id}.csl.json"
-    d = json.loads(p.read_text(encoding="utf-8"))
+    if course is None:
+        from app.services.course_reader import load_course
+
+        course = load_course(course_id)
+    d = course
     lines = [f"# {d['title']}"]
 
     def _block_lines(b: dict[str, Any]) -> list[str]:

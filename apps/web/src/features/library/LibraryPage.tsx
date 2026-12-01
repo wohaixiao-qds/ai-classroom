@@ -440,8 +440,11 @@ export function CourseDetailPage() {
   useEffect(() => {
     if (!course) return;
     for (const d of course.meta.depends_on ?? []) {
-      void fetch(`/courses/${d.id}.csl.json`)
-        .then((r) => r.json() as Promise<AnyCourse>)
+      void fetch(`/api/v1/courses/${encodeURIComponent(d.id)}`)
+        .then((r) => {
+          if (!r.ok) throw new Error(`HTTP ${r.status}`);
+          return r.json() as Promise<AnyCourse>;
+        })
         .then((c) => setDepTitles((prev) => ({ ...prev, [c.id]: c.title })))
         .catch(() => {});
     }
@@ -489,7 +492,7 @@ export function CourseDetailPage() {
   useEffect(() => {
     setCourse(null);
     setError(null);
-    fetch(`/courses/${courseId}.csl.json`)
+    fetch(`/api/v1/courses/${encodeURIComponent(courseId)}`)
       .then((r) => {
         if (!r.ok) throw new Error(`HTTP ${r.status}`);
         return r.json() as Promise<AnyCourse>;

@@ -6,6 +6,7 @@ import { EvidenceReviewPage } from "./features/evidence-review/EvidenceReviewPag
 import { ReaderPage } from "./features/reader/ReaderPage";
 import { BookPage, CourseDetailPage, LibraryPage } from "./features/library";
 import { StudioPage } from "./features/studio/StudioPage";
+import { HarnessPreviewPage } from "./features/studio/HarnessPreview";
 
 /** 路由(IA 合一 2026-11-17):学习台退役,/ 重定向到学习页(/courses)。
  *  /courses 学习(书架+今日横条) /books/:topic 书页目录 /courses/:id 详情
@@ -25,6 +26,7 @@ const router = createBrowserRouter([
     ],
   },
   { path: "/read/:courseId", element: <ReaderPage /> },
+  { path: "/harness/:taskId/preview", element: <HarnessPreviewPage /> },
 ]);
 
 export default function App() {

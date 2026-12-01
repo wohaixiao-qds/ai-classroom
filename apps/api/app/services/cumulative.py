@@ -18,7 +18,6 @@ learning_grades 里该书全部检查点各有一次 pass(任务口径「查全�
 
 from __future__ import annotations
 
-import json
 import random
 import sqlite3
 import time
@@ -27,6 +26,7 @@ from typing import Any
 from app.core.config import settings
 from app.core.progress import completion
 from app.schemas.learning import CumulativeItem, CumulativePaper
+from app.services.course_reader import load_course
 from app.services.mastery import GATE
 from app.services.mastery import _conn as _mastery_conn
 
@@ -61,9 +61,8 @@ def _book_files(topic: str) -> tuple[list[str], list[str]]:
 
 def _course_checkpoints(course_id: str, title: str) -> list[dict[str, Any]]:
     """一门课的检查点清单(裸 json 双版本,v2 quiz 块为准)。坏课件跳过不拖垮组卷。"""
-    p = settings.courses_dir / f"{course_id}.csl.json"
     try:
-        d = json.loads(p.read_text(encoding="utf-8"))
+        d = load_course(course_id)
     except Exception:  # noqa: BLE001 同 mastery._load_course 姿态
         return []
     out: list[dict[str, Any]] = []

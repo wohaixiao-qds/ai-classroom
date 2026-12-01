@@ -8,17 +8,22 @@ import tempfile
 import unittest
 from collections.abc import Callable
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
-from unittest.mock import PropertyMock, patch
+from unittest.mock import MagicMock, PropertyMock, patch
 
 from app.core.config import settings
+from app.core.trace import digest
 from app.services.evidence import locate_material
+from app.services.harness_reports import build_semantic_review_record
 from app.services.publication import (
     PublicationBlocked,
     assert_publishable,
     ensure_publication,
+    is_review_draft,
     report_path,
     review_course,
+    review_section,
 )
 from app.services.tts_compile import publish_courses
 
@@ -88,6 +93,9 @@ class PublicationTests(unittest.TestCase):
         self.assertTrue(kwargs["course_mode"])
         return {
             "reviewer": "model:test",
+            "input_hash": digest(claims),
+            "prompt_hash": digest({"scope": kwargs.get("review_scope", "block"),
+                                   "prompt": "isolated fixture policy"}),
             "items": [
                 {"id": c["id"], "verdict": "supported", "reason": "证据支持"} for c in claims
             ],
@@ -98,6 +106,20 @@ class PublicationTests(unittest.TestCase):
             report = review_course(self.course, self.material)
         self.assertEqual(report["status"], "program_passed")
         self.assertEqual(report["publication_status"], "allowed")
+        self.assertEqual(report["version"], 3)
+        self.assertTrue(all(gate["result"] == "passed"
+                            for gate in report["gate_report"]["gates"]))
+        self.assertEqual(
+            {gate["code"] for gate in report["gate_report"]["gates"]},
+            {"course.structure", "course.evidence_links", "research.source_snapshots",
+             "learning.plan_delivery", "runtime.deadline"},
+        )
+        self.assertTrue(all(len(gate["input_hash"]) == 64
+                            for gate in report["gate_report"]["gates"]))
+        self.assertEqual(report["semantic_review_record"]["status"], "passed")
+        self.assertTrue(report["semantic_review_record"]["record_hash"])
+        self.assertEqual(report["semantic_claim_hashes"]["blocks"],
+                         report["model_review"]["input_hash"])
         claims = model.call_args.args[0]
         self.assertEqual(len(claims), 3)
         self.assertIn("只追加", claims[1]["text"])
@@ -152,6 +174,10 @@ class PublicationTests(unittest.TestCase):
                 report = review_course(self.course, self.material)
             # 逐块原文支撑硬闸:说不清出处的块打回,结论留档进诊断。
             self.assertEqual(report["status"], "blocked")
+            self.assertEqual(report["program_status"], "passed")
+            self.assertIn(report["semantic_review_status"], {"blocked", "partial"})
+            self.assertTrue(all(gate["result"] == "passed"
+                                for gate in report["gate_report"]["gates"]))
             self.assertEqual(report["publication_status"], "blocked")
             self.assertTrue(
                 any(f"[{verdict}]" in e for e in report["errors"]),
@@ -189,7 +215,9 @@ class PublicationTests(unittest.TestCase):
         with patch("app.services.publication.review_claims", side_effect=partial):
             errors = review_section(self.course, self.course["sections"][0], self.material)
         self.assertTrue(any("[partial]" in e for e in errors))
-        self.assertFalse(report_path("sample").with_suffix(".checkpoint.json").exists())
+        partial_cache = json.loads(
+            report_path("sample").with_suffix(".checkpoint.json").read_text())
+        self.assertEqual(partial_cache["items"][0]["verdict"], "partial")
 
         def exempt(claims: list[dict[str, Any]], **kwargs: Any) -> dict[str, Any]:
             result = self.approve(claims, **kwargs)
@@ -337,3 +365,360 @@ class PublicationTests(unittest.TestCase):
             report = review_course(self.course, self.material)
         self.assertEqual(report["status"], "blocked")
         model.assert_not_called()
+
+    def real_review_client(self, rejected: set[str] | None = None) -> MagicMock:
+        client = MagicMock()
+        client.with_options.return_value = client
+
+        def respond(**kwargs: Any) -> SimpleNamespace:
+            claims = json.loads(kwargs["messages"][0]["content"].splitlines()[-1])
+            items = [{"id": claim["id"], "verdict": "partial" if claim["id"] in (rejected or set())
+                      else "supported", "reason": "缺少条件" if claim["id"] in (rejected or set())
+                      else "当前输入支持"} for claim in claims]
+            return SimpleNamespace(content=[SimpleNamespace(type="text", text=json.dumps({
+                "items": items}, ensure_ascii=False))], stop_reason="end_turn",
+                usage=SimpleNamespace(input_tokens=0, output_tokens=0))
+
+        client.messages.create.side_effect = respond
+        return client
+
+    def save_plan(self, *, goal: str = "保持历史并说明操作") -> dict[str, Any]:
+        plan = {"version": 1, "course_id": "sample", "learning_goal": goal, "sections": [{
+            "id": "s1", "heading": "增量", "goal": "说明追加操作", "has_quiz": True,
+            "covers": "增量", "goal_check": {"question": "如何保持历史？", "pass_rule": "只追加"},
+        }]}
+        path = settings.data_dir / "research/sample.plan.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(plan))
+        return plan
+
+    def test_partial_section_keeps_passed_blocks_and_only_rejudges_changed_input(self) -> None:
+        client = self.real_review_client({"s1:2"})
+        with patch("app.services.evidence_review.get_llm_client", return_value=client):
+            errors = review_section(self.course, self.course["sections"][0], self.material)
+        self.assertTrue(errors)
+        cache = json.loads(report_path("sample").with_suffix(".checkpoint.json").read_text())
+        self.assertTrue(cache["prompt_hash"])
+        self.assertEqual(len(cache["claim_hashes"]), 3)
+        self.course["sections"][0]["blocks"][1]["question"] = "说明追加后如何保留历史？"
+        client = self.real_review_client()
+        with patch("app.services.evidence_review.get_llm_client", return_value=client):
+            errors = review_section(self.course, self.course["sections"][0], self.material)
+            self.assertEqual(errors, [])
+            self.assertEqual(client.messages.create.call_count, 1)
+            payload = json.loads(client.messages.create.call_args.kwargs["messages"][0][
+                "content"].splitlines()[-1])
+            self.assertEqual([claim["id"] for claim in payload], ["s1:2"])
+            client.messages.create.reset_mock()
+            report = review_course(self.course, self.material)
+        client.messages.create.assert_not_called()
+        self.assertEqual(report["publication_status"], "allowed")
+
+    def test_section_scope_excludes_global_goal_and_goal_gate_can_still_block_course(self) -> None:
+        self.save_plan(goal="先说明追加,再诊断超时")
+
+        def judge(claims: list[dict[str, Any]], **kwargs: Any) -> dict[str, Any]:
+            value = self.approve(claims, **kwargs)
+            if kwargs.get("review_scope") == "goals":
+                value["items"][0].update(verdict="partial", reason="缺少超时诊断教学与考查")
+            return value
+
+        with patch("app.services.publication.review_claims", side_effect=judge) as model:
+            report = review_course(self.course, self.material)
+        self.assertEqual(model.call_count, 2)
+        block_claims = model.call_args_list[0].args[0]
+        self.assertTrue(all("learning_goal" not in claim for claim in block_claims))
+        self.assertTrue(all(claim["section"]["goal"] == "说明追加操作" for claim in block_claims))
+        self.assertEqual(model.call_args_list[1].kwargs["review_scope"], "goals")
+        self.assertEqual(report["publication_status"], "blocked")
+        self.assertTrue(any("超时诊断" in error for error in report["errors"]))
+        with self.assertRaises(PublicationBlocked):
+            assert_publishable(self.course)
+
+    def test_missing_planned_section_blocks_before_any_model_call(self) -> None:
+        plan = self.save_plan()
+        plan["sections"].append({"id": "s5", "heading": "超时诊断", "has_quiz": True,
+                                 "covers": "超时", "goal_check": {
+                                     "question": "定位轨迹", "pass_rule": "说明超时信号"}})
+        (settings.data_dir / "research/sample.plan.json").write_text(json.dumps(plan))
+        with patch("app.services.publication.review_claims") as model:
+            report = review_course(self.course, self.material)
+        model.assert_not_called()
+        self.assertEqual(report["publication_status"], "blocked")
+        self.assertEqual(report["program_status"], "blocked")
+        delivery_gate = next(gate for gate in report["gate_report"]["gates"]
+                             if gate["code"] == "learning.plan_delivery")
+        self.assertEqual(delivery_gate["result"], "blocked")
+        self.assertTrue(delivery_gate["input_hash"])
+        self.assertTrue(any("s5" in error and "尚未交付" in error for error in report["errors"]))
+
+    def test_gate_and_review_reports_are_bound_to_candidate_and_history_bytes(self) -> None:
+        with patch("app.services.publication.review_claims", side_effect=self.approve):
+            review_course(self.course, self.material)
+        assert_publishable(self.course)
+        report_file = report_path("sample")
+        report = json.loads(report_file.read_text())
+        report["gate_report"]["gates"][0]["input_hash"] = "0" * 64
+        report_file.write_text(json.dumps(report))
+        with self.assertRaises(PublicationBlocked):
+            assert_publishable(self.course)
+
+    def test_program_check_must_match_the_deterministic_gate_record(self) -> None:
+        with patch("app.services.publication.review_claims", side_effect=self.approve):
+            review_course(self.course, self.material)
+        report_file = report_path("sample")
+        report = json.loads(report_file.read_text())
+        report["program_checks"][0]["input_hash"] = "0" * 64
+        report_file.write_text(json.dumps(report))
+        history = report_file.with_name(f"sample-{digest(report)[:12]}.json")
+        history.write_text(json.dumps(report))
+        self.course["meta"]["publication_review"]["report_hash"] = digest(report)
+        with self.assertRaises(PublicationBlocked):
+            assert_publishable(self.course)
+
+    def test_required_goal_review_rejects_missing_or_substituted_claim_ids(self) -> None:
+        self.save_plan()
+        with patch("app.services.publication.review_claims", side_effect=self.approve):
+            review_course(self.course, self.material)
+        report_file = report_path("sample")
+        report = json.loads(report_file.read_text())
+        report["goal_review"]["items"] = [{
+            "id": "course:unexpected", "verdict": "supported", "reason": "测试替身有据",
+        }]
+        report["semantic_review_record"] = build_semantic_review_record(
+            status="passed",
+            candidate_hash=report["content_hash"],
+            contract_hash=report["contract_hash"],
+            material_hash=report["material_hash"],
+            required_scopes=["blocks", "goals"],
+            claim_hashes=report["semantic_claim_hashes"],
+            reviews={"blocks": report["model_review"], "goals": report["goal_review"]},
+            block_items=report["model_review"]["items"],
+            goal_items=report["goal_review"]["items"],
+            model_policy=str(settings.evidence_review_model or settings.llm_model),
+        )
+        report_file.write_text(json.dumps(report))
+        history = report_file.with_name(f"sample-{digest(report)[:12]}.json")
+        history.write_text(json.dumps(report))
+        self.course["meta"]["publication_review"]["report_hash"] = digest(report)
+        with self.assertRaises(PublicationBlocked):
+            assert_publishable(self.course)
+
+    def test_explicit_goal_without_saved_plan_remains_a_required_review_scope(self) -> None:
+        self.assertFalse((settings.data_dir / "research/sample.plan.json").exists())
+        with patch("app.services.publication.review_claims", side_effect=self.approve):
+            report = review_course(self.course, self.material, learning_goal="保持历史并说明操作")
+        self.assertEqual(report["publication_status"], "allowed")
+        self.assertEqual(report["semantic_review_record"]["required_scopes"], ["blocks", "goals"])
+        self.assertEqual(report["goal_review"]["items"][0]["id"], "course:goals")
+        assert_publishable(self.course)
+
+    def test_explicit_goal_review_still_requires_one_supported_goal_item(self) -> None:
+        with patch("app.services.publication.review_claims", side_effect=self.approve):
+            original = review_course(self.course, self.material, learning_goal="保持历史并说明操作")
+        goal_items = original["goal_review"]["items"]
+        invalid_items = (
+            [],
+            [{**goal_items[0], "verdict": "partial"}],
+            [{**goal_items[0], "id": "course:unexpected"}],
+            [*goal_items, *goal_items],
+        )
+        for items in invalid_items:
+            with self.subTest(items=items):
+                report = copy.deepcopy(original)
+                report["goal_review"]["items"] = items
+                report["semantic_review_record"] = build_semantic_review_record(
+                    status="passed",
+                    candidate_hash=report["content_hash"],
+                    contract_hash=report["contract_hash"],
+                    material_hash=report["material_hash"],
+                    required_scopes=["blocks", "goals"],
+                    claim_hashes=report["semantic_claim_hashes"],
+                    reviews={"blocks": report["model_review"], "goals": report["goal_review"]},
+                    block_items=report["model_review"]["items"],
+                    goal_items=items,
+                    model_policy=str(settings.evidence_review_model or settings.llm_model),
+                )
+                report_file = report_path("sample")
+                report_file.write_text(json.dumps(report))
+                report_file.with_name(f"sample-{digest(report)[:12]}.json").write_text(
+                    json.dumps(report))
+                self.course["meta"]["publication_review"]["report_hash"] = digest(report)
+                with self.assertRaises(PublicationBlocked):
+                    assert_publishable(self.course)
+
+    def test_removing_explicit_goal_review_does_not_shrink_recorded_scope(self) -> None:
+        with patch("app.services.publication.review_claims", side_effect=self.approve):
+            report = review_course(self.course, self.material, learning_goal="保持历史并说明操作")
+        report.pop("goal_review")
+        report_file = report_path("sample")
+        report_file.write_text(json.dumps(report))
+        report_file.with_name(f"sample-{digest(report)[:12]}.json").write_text(json.dumps(report))
+        self.course["meta"]["publication_review"]["report_hash"] = digest(report)
+        with self.assertRaises(PublicationBlocked):
+            assert_publishable(self.course)
+
+    def test_saved_goal_cannot_be_bypassed_by_a_block_only_record(self) -> None:
+        self.save_plan()
+        with patch("app.services.publication.review_claims", side_effect=self.approve):
+            report = review_course(self.course, self.material)
+        report["goal_review"] = {}
+        report["semantic_review_record"] = build_semantic_review_record(
+            status="passed",
+            candidate_hash=report["content_hash"],
+            contract_hash=report["contract_hash"],
+            material_hash=report["material_hash"],
+            required_scopes=["blocks"],
+            claim_hashes=report["semantic_claim_hashes"],
+            reviews={"blocks": report["model_review"]},
+            block_items=report["model_review"]["items"],
+            goal_items=[],
+            model_policy=str(settings.evidence_review_model or settings.llm_model),
+        )
+        report_file = report_path("sample")
+        report_file.write_text(json.dumps(report))
+        report_file.with_name(f"sample-{digest(report)[:12]}.json").write_text(json.dumps(report))
+        self.course["meta"]["publication_review"]["report_hash"] = digest(report)
+        with self.assertRaises(PublicationBlocked):
+            assert_publishable(self.course)
+
+    def test_gate_failure_is_not_reclassified_as_semantic_review_failure(self) -> None:
+        self.course["sections"][0]["blocks"][0]["evidence_ids"] = ["missing"]
+        with patch("app.services.publication.review_claims") as model:
+            report = review_course(self.course, self.material)
+        model.assert_not_called()
+        self.assertEqual(report["program_status"], "blocked")
+        self.assertEqual(report["semantic_review_status"], "not_run")
+        self.assertEqual(report["publication_status"], "blocked")
+
+    def test_valid_v2_report_stays_visible_but_cannot_be_republished_as_v3(self) -> None:
+        self.course["meta"]["publication_required"] = True
+        with patch("app.services.publication.review_claims", side_effect=self.approve):
+            review_course(self.course, self.material)
+        path = report_path("sample")
+        report = json.loads(path.read_text())
+        report["version"] = 2
+        report.pop("gate_report")
+        report.pop("semantic_review_record")
+        report.pop("semantic_claim_hashes")
+        report.pop("semantic_review_status")
+        report["program_checks"] = [
+            {"id": "structure", "status": "passed"},
+            {"id": "evidence_links", "status": "passed"},
+            {"id": "source_snapshots", "status": "passed"},
+            {"id": "block_support", "status": "passed"},
+        ]
+        path.write_text(json.dumps(report))
+        self.course["meta"]["publication_review"]["report_hash"] = digest(report)
+        self.assertFalse(is_review_draft(self.course))
+        with self.assertRaises(PublicationBlocked):
+            assert_publishable(self.course)
+
+    def test_missing_semantic_prompt_fingerprint_blocks_publication(self) -> None:
+        def incomplete(claims: list[dict[str, Any]], **kwargs: Any) -> dict[str, Any]:
+            value = self.approve(claims, **kwargs)
+            value.pop("prompt_hash")
+            return value
+
+        with patch("app.services.publication.review_claims", side_effect=incomplete):
+            report = review_course(self.course, self.material)
+        self.assertEqual(report["program_status"], "passed")
+        self.assertEqual(report["semantic_review_status"], "failed")
+        self.assertEqual(report["publication_status"], "blocked")
+        self.assertIn("语义审查缺少与当前候选绑定的输入或规则指纹", report["errors"])
+        with self.assertRaises(PublicationBlocked):
+            assert_publishable(self.course)
+
+    def test_plan_change_invalidates_previously_allowed_publication(self) -> None:
+        plan = self.save_plan()
+        with patch("app.services.publication.review_claims", side_effect=self.approve):
+            review_course(self.course, self.material)
+        assert_publishable(self.course)
+        plan["sections"][0]["goal_check"]["pass_rule"] = "只需说定义"
+        (settings.data_dir / "research/sample.plan.json").write_text(json.dumps(plan))
+        with self.assertRaises(PublicationBlocked):
+            assert_publishable(self.course)
+
+    def test_corrupt_plan_blocks_existing_publication_report(self) -> None:
+        self.save_plan()
+        with patch("app.services.publication.review_claims", side_effect=self.approve):
+            review_course(self.course, self.material)
+        (settings.data_dir / "research/sample.plan.json").write_text("{broken")
+        with self.assertRaisesRegex(PublicationBlocked, "规划损坏"):
+            assert_publishable(self.course)
+
+    def test_goal_service_failure_stops_without_requesting_author_revision(self) -> None:
+        self.save_plan()
+
+        def judge(claims: list[dict[str, Any]], **kwargs: Any) -> dict[str, Any]:
+            if kwargs.get("review_scope") == "goals":
+                raise TimeoutError("fixture review unavailable")
+            return self.approve(claims, **kwargs)
+
+        with (patch("app.services.publication.review_claims", side_effect=judge),
+              patch("app.agent.prep.run_prep") as author):
+            with self.assertRaises(PublicationBlocked):
+                ensure_publication(self.course, self.material)
+        author.assert_not_called()
+        report = json.loads(report_path("sample").read_text())
+        self.assertEqual(report["model_review_status"], "partial")
+        self.assertEqual(report["goal_review"]["items"][0]["verdict"], "unreviewed")
+
+    def test_goal_review_reuses_exact_input_and_rechecks_changed_course(self) -> None:
+        self.save_plan()
+        client = self.real_review_client()
+        with patch("app.services.evidence_review.get_llm_client", return_value=client):
+            report = review_course(self.course, self.material)
+            self.assertEqual(report["publication_status"], "allowed")
+            self.assertEqual(client.messages.create.call_count, 2)
+            client.messages.create.reset_mock()
+            report = review_course(self.course, self.material)
+            self.assertEqual(report["publication_status"], "allowed")
+            client.messages.create.assert_not_called()
+            self.course["sections"][0]["blocks"][0]["text"] = "只追加增量并保留已有历史。"
+            review_course(self.course, self.material)
+            self.assertEqual(client.messages.create.call_count, 2)
+
+    def test_goal_gap_preserves_draft_without_rewriting_unrelated_sections(self) -> None:
+        self.save_plan(goal="分析真实运行轨迹")
+        sections_before = copy.deepcopy(self.course["sections"])
+
+        def judge(claims: list[dict[str, Any]], **kwargs: Any) -> dict[str, Any]:
+            value = self.approve(claims, **kwargs)
+            if kwargs.get("review_scope") == "goals":
+                value["items"][0].update(verdict="partial", reason="缺少真实轨迹,示例不能代替")
+            return value
+
+        with (patch("app.services.publication.review_claims", side_effect=judge),
+              patch("app.agent.prep.run_prep") as author):
+            with self.assertRaises(PublicationBlocked):
+                ensure_publication(self.course, self.material)
+        author.assert_not_called()
+        self.assertEqual(self.course["sections"], sections_before)
+        report = json.loads(report_path("sample").read_text())
+        self.assertEqual(report["publication_status"], "blocked")
+        self.assertTrue(any("真实轨迹" in error for error in report["errors"]))
+
+    def test_changed_section_goal_model_and_rules_invalidate_cached_block_reviews(self) -> None:
+        from app.services import evidence_review
+
+        plan = self.save_plan()
+        client = self.real_review_client()
+        with patch.object(evidence_review, "get_llm_client", return_value=client):
+            review_section(self.course, self.course["sections"][0], self.material)
+            plan["sections"][0]["goal"] = "解释保留历史的追加操作"
+            (settings.data_dir / "research/sample.plan.json").write_text(json.dumps(plan))
+            client.messages.create.reset_mock()
+            review_section(self.course, self.course["sections"][0], self.material)
+            self.assertEqual(client.messages.create.call_count, 1)
+            payload = json.loads(client.messages.create.call_args.kwargs["messages"][0][
+                "content"].splitlines()[-1])
+            self.assertEqual(len(payload), 3)
+            for setting, value in (("model", "changed-model"), ("rules", "changed-rules")):
+                context = (patch.object(settings, "llm_model", value) if setting == "model" else
+                           patch.object(evidence_review, "_PROMPT",
+                                        evidence_review._PROMPT + value))
+                with context:
+                    client.messages.create.reset_mock()
+                    review_section(self.course, self.course["sections"][0], self.material)
+                    self.assertEqual(client.messages.create.call_count, 1)

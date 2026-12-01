@@ -39,10 +39,10 @@ class ResearchEvidence(BaseModel):
 class ResearchCost(BaseModel):
     generation_s: float
     tool_s: float
-    review_s: float
+    review_s: float | None = None
     generation_usage: dict[str, int]
-    review_usage: dict[str, int]
-    total_usage: dict[str, int]
+    review_usage: dict[str, int] | None = None
+    total_usage: dict[str, int] | None = None
 
 
 class ResearchOutline(BaseModel):

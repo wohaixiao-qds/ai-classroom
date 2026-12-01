@@ -12,9 +12,10 @@ from __future__ import annotations
 
 import asyncio
 import json
-import shutil
 from pathlib import Path
+from typing import Any
 
+from app.core.artifacts import artifact_lock, atomic_bytes, atomic_json, confined_path, course_path
 from app.core.config import settings
 from app.schemas.csl import Course
 from app.tts.edge import EdgeTTSProvider
@@ -48,13 +49,13 @@ async def _gen(provider: TTSProvider, path: Path) -> tuple[int, int]:
             sent.audio = str(out.relative_to(path.parent))
             done += 1
 
-    path.write_text(course.model_dump_json(indent=2), encoding="utf-8")
+    atomic_json(path, course.model_dump(mode="json"))
     return done, fail
 
 
 def compile_course_audio(course_id: str, provider: TTSProvider | None = None) -> tuple[int, int]:
     """编译一门课的音频(入口)。返回 (新生成数, 失败数)。"""
-    path = settings.courses_dir / f"{course_id}.csl.json"
+    path = course_path(settings.courses_dir, course_id)
     if json.loads(path.read_text(encoding="utf-8")).get("version") == 2:
         print(f"↩ {course_id}: v2 书页课件无音频(P6 拍板 TTS 砍留位),跳过编译")
         return (0, 0)
@@ -62,7 +63,7 @@ def compile_course_audio(course_id: str, provider: TTSProvider | None = None) ->
 
 
 def publish_courses(course_id: str | None = None) -> None:
-    """课件+音频 → 前端 public(全量镜像,幂等)。"""
+    """发布确切的已审快照;单课仅处理该课及显式引用的资源。"""
     from app.core.job_progress import ensure_job_active
     from app.core.job_store import incomplete_course_ids
     from app.services.publication import PublicationBlocked, assert_publishable
@@ -70,28 +71,56 @@ def publish_courses(course_id: str | None = None) -> None:
     dst = settings.web_public_courses
     pending = incomplete_course_ids()
     pending.discard(course_id or "")
-    sources = list(settings.courses_dir.glob("*.csl.json"))
-    # 当前交付必须先通过门禁,任何失败均不触碰发布目录。
-    if course_id:
-        path = settings.courses_dir / f"{course_id}.csl.json"
-        assert_publishable(json.loads(path.read_text(encoding="utf-8")))
-    dst.mkdir(parents=True, exist_ok=True)
+    sources = ([course_path(settings.courses_dir, course_id)] if course_id is not None
+               else sorted(settings.courses_dir.glob("*.csl.json")))
     for path in sources:
         cid = path.name.removesuffix(".csl.json")
         if cid in pending:
             continue
-        course = json.loads(path.read_text(encoding="utf-8"))
         try:
-            assert_publishable(course)
-        except PublicationBlocked:
-            # 历史已发布版本保留;新草稿或变更版本绝不覆盖它。
+            source = course_path(settings.courses_dir, cid)
+            with artifact_lock(source):
+                snapshot = source.read_bytes()
+                course = json.loads(snapshot)
+                if not isinstance(course, dict) or course.get("id") != cid:
+                    raise PublicationBlocked("发布被拦截:课件id与文件名不一致")
+                assert_publishable(course)
+
+                def verify_snapshot(course: dict[str, Any] = course, source: Path = source,
+                                    snapshot: bytes = snapshot) -> None:
+                    assert_publishable(course)
+                    if source.read_bytes() != snapshot:
+                        raise PublicationBlocked("发布被拦截:源课件已变化,请重新审查当前版本")
+                    ensure_job_active()
+
+                resources = _publication_resources(course)
+                captured = {name: confined_path(settings.courses_dir, name).read_bytes()
+                            for name in resources}
+                verify_snapshot()
+                for name, data in captured.items():
+                    target = confined_path(dst, name)
+                    if target.exists() and target.read_bytes() != data:
+                        raise PublicationBlocked("发布被拦截:共享资源内容冲突,请使用独立资源名")
+                    atomic_bytes(target, data, before_commit=verify_snapshot)
+                atomic_bytes(course_path(dst, cid), snapshot, before_commit=verify_snapshot)
+        except (PublicationBlocked, ValueError, OSError):
+            if course_id is not None:
+                raise
             continue
-        temp = dst / (path.name + ".tmp")
-        shutil.copy2(path, temp)
-        ensure_job_active()
-        temp.replace(dst / path.name)
-    for directory in ("assets", "audio"):
-        source = settings.courses_dir / directory
-        if source.is_dir():
-            shutil.copytree(source, dst / directory, dirs_exist_ok=True)
     print(f"✅ 已发布到前端: {dst}")
+
+
+def _publication_resources(course: dict[str, Any]) -> set[str]:
+    resources: set[str] = set()
+    for page in course.get("pages", []):
+        content = page.get("content", {})
+        if content.get("kind") == "diagram" and content.get("asset"):
+            asset = str(content["asset"])
+            resources.add(asset if asset.startswith("assets/") else f"assets/{asset}")
+        for sentence in page.get("script", []):
+            if sentence.get("audio"):
+                audio = str(sentence["audio"])
+                if not audio.startswith("audio/"):
+                    raise ValueError("音频资源必须位于audio目录")
+                resources.add(audio)
+    return resources

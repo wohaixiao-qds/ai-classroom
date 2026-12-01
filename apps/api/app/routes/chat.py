@@ -20,6 +20,7 @@ from starlette.concurrency import iterate_in_threadpool
 from starlette.types import Message, Receive, Scope, Send
 
 from app.agent.tutor import course_text_of, run_tutor
+from app.core.harness_store import HarnessStoreError
 from app.core.learning_store import consecutive_non_pass, last_result
 from app.core.lessons import propose_lesson
 from app.core.memory import ensure_session, list_sessions, new_session, session_history
@@ -34,6 +35,7 @@ from app.schemas.chat import (
 )
 from app.services.catalog import mastered_concepts, session_state_note, student_course_map
 from app.services.citation_guard import course_index_of, verify_citations
+from app.services.course_reader import load_course
 from app.services.grader import grade_recitation
 from app.services.reteach_guard import detect_reteach
 from app.services.self_eval import evaluate_answer
@@ -50,11 +52,14 @@ def chat(req: ChatRequest) -> StreamingResponse:
     # 前置校验:课件必须存在,否则 404(流开始前)。
     # 底料走节级窗口(当前节±相邻节+全课目录):全文 4~8k 每问全价,问题天然贴阅读位置
     try:
-        course_text = course_text_of(req.course_id, section=req.current_page)
+        course = load_course(req.course_id)
+        course_text = course_text_of(req.course_id, section=req.current_page, course=course)
         # 引用合法性以完整章节结构为准,不能拿裁剪后的模型底料当作全课。
-        course_index = course_index_of(req.course_id)
+        course_index = course_index_of(req.course_id, course=course)
     except FileNotFoundError:
         raise HTTPException(404, f"课件不存在: {req.course_id}") from None
+    except HarnessStoreError as exc:
+        raise HTTPException(409, f"课程确认版本不可读取: {exc}") from exc
     # 课程地图与 course_text 同分工:路由层算好传入,agent 层不自己读盘
     course_map = student_course_map()
     # A 方案:已学概念词表(确定性抽取,贴在问题旁——「查地图」推理不再外包给模型)

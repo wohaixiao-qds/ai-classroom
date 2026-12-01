@@ -8,7 +8,6 @@ CLI/网页/未来自动建议都要同一真相;浏览器数据太易失。
 
 from __future__ import annotations
 
-import json
 import sqlite3
 import time
 
@@ -53,9 +52,10 @@ def done_map() -> dict[str, bool]:
 
 def completion(course_id: str) -> CompletionState:
     """完成态:done + 检查点全过 → ready(写回闸门)。v2 书页:quiz 块即检查点。"""
-    p = settings.courses_dir / f"{course_id}.csl.json"
+    from app.services.course_reader import load_course
+
     try:
-        d = json.loads(p.read_text(encoding="utf-8"))
+        d = load_course(course_id)
     except Exception:  # noqa: BLE001 课件不存在/损坏 → 一律未就绪
         return CompletionState(done=False, checkpoints_total=0, checkpoints_passed=0, ready=False)
     if d.get("version") == 2:

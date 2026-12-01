@@ -153,22 +153,22 @@ class ResearchCompressionTests(unittest.TestCase):
 
     def test_loop_compresses_history_when_input_over_limit(self) -> None:
         url = "https://docs.example.org/guide"
+        second_url = "https://docs.example.org/reference"
         sentence = "Authoritative sentence about harness boundaries. "
         body = f"[Guide | {url}]\n" + sentence * 40
         quote = sentence.strip()
-        delivery = json.dumps({
-            "topic": "t", "subtopic": "s",
-            "sources": [{"id": 1, "title": "Guide", "url": url}],
-            "groups": [{"heading": "facts", "points": [
-                {"text": f"point {i}", "source_id": 1, "quote": quote}
-                for i in range(30)
-            ]}],
-        })
+        delivery = json.dumps({"topic": "t", "courses": [
+            {"id": f"c{index}", "title": f"course {index}", "goal": "explain boundaries",
+             "source_quotes": [{"url": url, "quote": quote},
+                               {"url": second_url, "quote": quote}]}
+            for index in range(3)
+        ]})
 
         def tool_resp(i: int) -> SimpleNamespace:
             return SimpleNamespace(
                 content=[SimpleNamespace(type="tool_use", name="fetch_page",
-                                         id=f"call-{i}", input={"url": url})],
+                                         id=f"call-{i}",
+                                         input={"url": second_url if i == 1 else url})],
                 stop_reason="tool_use",
                 usage=SimpleNamespace(input_tokens=10, output_tokens=2))
 
@@ -204,16 +204,13 @@ class ResearchCompressionTests(unittest.TestCase):
               patch.object(research, "_COMPRESS_TOKENS_LIMIT", 500),
               patch.object(research, "_execute",
                            side_effect=lambda _name, args: fetch(args["url"])),
-              patch.object(research, "trace_research"),
-              patch.object(research, "_review_material")):
+              patch.object(research, "trace_research")):
             result = research._loop(
-                prompt, lambda _d, _f: [], "topic", "material:snap",
-                material_filename="t.compress.material.json",
+                prompt, lambda _d, _f: [], "topic", "framework",
             )
-        self.assertIn("groups", result)
+        self.assertIn("courses", result)
         self.assertEqual(len(seen), 5)
-        # 原料阶段装配 read_snapshot(框架阶段不装配)
-        self.assertIs(seen_tools[0], research.MATERIAL_TOOLS)
+        self.assertIs(seen_tools[0], research.RESEARCH_TOOLS)
         # 第 4 次模型调用(轮数≥4 且估算超限)拿到压缩后的历史
         compressed = seen[3]
         self.assertEqual(len(compressed), 4)
@@ -230,10 +227,7 @@ class ResearchCompressionTests(unittest.TestCase):
         again = seen[4]
         self.assertEqual(len(again), 4)
         self.assertEqual(again[2]["content"][0]["id"], "call-2")
-        # 已抓正文持久化在检查点(历史剔除后仍可恢复/回读)
-        cp = research._load_fetch_checkpoint("t.compress.material.json")
-        assert cp is not None
-        self.assertIn(url, cp["pages"])
+        self.assertEqual(result["source_evidence"][0]["url"], url)
 
     # ---------- T2.6 本地快照回读 ----------
 
@@ -272,7 +266,8 @@ class ResearchCompressionTests(unittest.TestCase):
         self.assertNotIn("read_snapshot", [t["name"] for t in research.RESEARCH_TOOLS])
         self.assertEqual(
             [t["name"] for t in research.MATERIAL_TOOLS],
-            [t["name"] for t in research.RESEARCH_TOOLS] + ["read_snapshot"],
+            [t["name"] for t in research.RESEARCH_TOOLS]
+            + ["read_snapshot", "save_material_points"],
         )
         desc = next(t for t in research.MATERIAL_TOOLS
                     if t["name"] == "read_snapshot")["description"]

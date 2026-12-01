@@ -26,7 +26,7 @@ export function ReaderPage() {
   useEffect(() => {
     setCourse(null);
     setError(null);
-    fetch(`/courses/${courseId}.csl.json`)
+    fetch(`/api/v1/courses/${encodeURIComponent(courseId)}`)
       .then((r) => {
         if (!r.ok) throw new Error(`HTTP ${r.status}`);
         return r.json() as Promise<unknown>;

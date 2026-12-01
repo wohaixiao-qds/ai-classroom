@@ -143,6 +143,91 @@ def material_evidence(material: dict[str, Any]) -> list[dict[str, Any]]:
     ).model_dump() for eid, p in _points(material)]
 
 
+def find_material_evidence(
+    material: dict[str, Any], query: str, limit: int = 4,
+) -> list[dict[str, Any]]:
+    if (not isinstance(query, str) or not query.strip() or len(query) > 1000
+            or type(limit) is not int):
+        return []
+    terms = set(re.findall(r"[a-zA-Z][a-zA-Z0-9_.:-]{1,63}|[\u4e00-\u9fff]{2,12}", query))
+    terms = {term.casefold() for term in terms} - {
+        "goal_check", "pass_rule", "question", "evidence_ids", "json", "the", "and",
+    }
+    ranked = []
+    for item in material_evidence(material):
+        quote = item["quote"].casefold()
+        text = (item["quote"] + " " + item["context"]).casefold()
+        matched = sorted(term for term in terms if term in text or term == item["id"])
+        if not matched:
+            continue
+        score = sum((4 if re.fullmatch(r"[a-z_][a-z0-9_.:-]*", term) else 1)
+                    * (8 if term == item["id"] else 3 if term in quote else 1)
+                    for term in matched)
+        ranked.append((score, item["id"], {**item, "matched_terms": matched}))
+    ranked.sort(key=lambda value: (-value[0], value[1]))
+    return [item for _, _, item in ranked[:max(1, min(limit, 4))]]
+
+
+def resolve_plan_evidence(
+    sections: list[dict[str, Any]], material: dict[str, Any], *, require_explicit: bool = False,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    original = {item["id"]: item for item in material_evidence(material)}
+    groups = material.get("groups", [])
+    resolved = copy.deepcopy(sections)
+    issues: list[dict[str, Any]] = []
+    for section in resolved:
+        sid = str(section.get("id", "?"))
+
+        def reject(kind: str, reason: str, action: str, target: str = sid) -> None:
+            issues.append({"id": f"{target}:plan", "failure_type": kind,
+                           "reason": reason, "action": action})
+
+        ids = section.get("evidence_ids")
+        if ids is None and "evidence_ids" not in section:
+            if require_explicit and original:
+                reject("evidence_assignment", "本节未声明 evidence_ids",
+                       "逐项分配本节需要的证据ID;无事实依据的导入节可明确填[]")
+                continue
+            names = ["".join(name.split()) for name in
+                     str(section.get("covers", "")).replace("，", ",").split(",") if name.strip()]
+            indices = set()
+            for name in names:
+                if not groups:
+                    continue
+                matches = [index for index, group in enumerate(groups, 1)
+                           if "".join(str(group.get("heading", "")).split()) == name]
+                if len(matches) != 1:
+                    reject("evidence_assignment", f"历史covers无法唯一匹配完整组名:{name}",
+                           "用当前冻结材料的evidence_ids明确分配,不再按组名前缀猜测")
+                indices.update(matches)
+            ids = [eid for eid in original if int(eid.split("p")[0][1:]) in indices]
+        if (not isinstance(ids, list) or any(not isinstance(eid, str) for eid in ids)
+                or len(ids) != len(set(ids))):
+            reject("evidence_assignment", "evidence_ids必须是不重复的字符串数组",
+                   "删除重复项,只使用当前材料的证据ID")
+            continue
+        unknown = sorted(set(ids) - original.keys())
+        if unknown:
+            reject("evidence_unknown", f"不存在的证据ID:{unknown}", "核对冻结材料,不得编造证据ID")
+        text = str(
+            [section.get(key) for key in ("heading", "goal", "goal_check", "complexity_reason")]
+        )
+        referenced = set(re.findall(r"(?<![a-zA-Z0-9_])g[1-9]\d*p[1-9]\d*(?![a-zA-Z0-9_])", text))
+        for missing in sorted(referenced - set(ids)):
+            exists = missing in original
+            reject("evidence_not_assigned" if exists else "evidence_unknown",
+                   f"规划引用{missing},但" + ("尚未分配给本节" if exists else "材料中不存在"),
+                   "将所需证据加入本节evidence_ids后重交"
+                   if exists else "核对冻结材料,不得编造证据ID")
+        section["evidence_ids"] = sorted(ids)
+        if original:
+            indices = {int(eid.split("p")[0][1:]) for eid in ids if eid in original}
+            section["covers"] = ",".join(str(group.get("heading", ""))
+                                        for index, group in enumerate(groups, 1)
+                                        if index in indices)
+    return resolved, issues
+
+
 def block_text(block: dict[str, Any]) -> str:
     """保留实际待审内容,含代码/表格/测验标准,不把原料要点替代正文。"""
     if block.get("type") == "table":

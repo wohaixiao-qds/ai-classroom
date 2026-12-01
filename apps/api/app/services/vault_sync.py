@@ -255,6 +255,9 @@ def _sync_parts(theme: Path, parts: list[str]) -> list[str]:
 
 def sync_outline(fw: dict[str, Any], *, topic: str) -> str | None:
     """把一份大纲同步到 vault 目录;返回绑定的 theme_dir 名。幂等,失败返回 None 不抛。"""
+    if settings.kb_read_only:
+        print(f"[vault-sync] 跳过:知识库只读({settings.kb_dir})")
+        return None
     try:
         theme = _resolve_theme_dir(fw, topic) or _create_theme_dir(fw, topic)
         if theme is None:

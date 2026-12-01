@@ -142,7 +142,7 @@ class ResearchProvenanceTests(unittest.TestCase):
         draft_path = _save_draft_from_checkpoint(
             material_filename, ["材料覆盖缺口:超时轨迹签名"], {"goal": "g"})
         assert draft_path is not None
-        draft = json.loads(open(draft_path, encoding="utf-8").read())
+        draft = json.loads(Path(draft_path).read_text(encoding="utf-8"))
         self.assertEqual(draft["state"], "draft")
         self.assertEqual(draft["fetched_count"], 2)
         self.assertTrue(any("超时轨迹签名" in g for g in draft["unresolved_gaps"]))
@@ -171,7 +171,9 @@ class ResearchProvenanceTests(unittest.TestCase):
         client.messages.create.side_effect = [
             SimpleNamespace(
                 content=[SimpleNamespace(type="text", text=json.dumps(
-                    {"groups": [], "sources": []}))],
+                    {"groups": [{"heading": "h", "points": [
+                        {"text": "有据要点", "source_id": 1, "quote": "已抓正文" * 5}]}],
+                     "sources": [{"id": 1, "url": "https://example.org/done"}]}))],
                 stop_reason="end_turn",
                 usage=SimpleNamespace(input_tokens=1, output_tokens=1)),
             SimpleNamespace(
@@ -181,6 +183,8 @@ class ResearchProvenanceTests(unittest.TestCase):
                 usage=SimpleNamespace(input_tokens=1, output_tokens=1))]
         with (patch.object(research, "get_llm_client", return_value=client),
               patch.object(research, "_require_search", lambda: None),
+              patch.object(research, "_review_material", side_effect=lambda material: [
+                  item.update(support="supported") for item in material["evidence"]]),
               patch.object(research, "_sleep_backoff", lambda _s: None)):
             def capture(d: dict[str, Any], fetched: set[str] | None) -> list[str]:
                 if fetched:
@@ -189,7 +193,7 @@ class ResearchProvenanceTests(unittest.TestCase):
 
             research._loop("prompt", capture,
                            "t", "material:prefill", source="test",
-                           material_filename=material_filename)
+                           material_filename=material_filename, research_context={"goal": "g"})
             # validator 返回 [](交付成功)——单响应桩即够;断言点在 fetched 集合。
         self.assertIn("https://example.org/done", captured,
                       "恢复 URL 未进 fetched 集合——恢复来源未接入校验(复查问题A)")
@@ -370,7 +374,7 @@ class ResearchProvenanceTests(unittest.TestCase):
             self.assertEqual(research.review_material_coverage(material, None), [])
             self.assertEqual(client.messages.create.call_count, 1)
 
-    def test_material_coverage_service_failure_degrades_to_pass(self) -> None:
+    def test_material_coverage_service_failure_remains_unreviewed(self) -> None:
         material = {
             "sources": [{"id": i, "title": f"s{i}", "url": f"https://example.org/{i}"}
                         for i in range(1, 7)],
@@ -384,8 +388,41 @@ class ResearchProvenanceTests(unittest.TestCase):
         client.with_options.return_value = client
         client.messages.create.side_effect = RuntimeError("endpoint down")
         with patch.object(research, "get_llm_client", return_value=client):
-            self.assertEqual(
-                research.review_material_coverage(material, self._coverage_context()), [])
+            errors = research.review_material_coverage(material, self._coverage_context())
+            self.assertTrue(any("材料覆盖审查未完成" in error for error in errors))
+
+    def test_coverage_cache_tracks_constraints_model_and_prompt(self) -> None:
+        material = {"groups": [{"points": [{"text": "supported fact"}]}]}
+        response = SimpleNamespace(content=[SimpleNamespace(type="text", text='{"gaps": []}')])
+        client = MagicMock()
+        client.with_options.return_value = client
+        client.messages.create.return_value = response
+        research._COVERAGE_MEMO.clear()
+        context = self._coverage_context()
+        with patch.object(research, "get_llm_client", return_value=client):
+            self.assertEqual(research.review_material_coverage(material, context), [])
+            self.assertEqual(research.review_material_coverage(material, context), [])
+            changed = {**context, "learning_goal": "定位超时与停止故障"}
+            self.assertEqual(research.review_material_coverage(material, changed), [])
+            with patch.object(settings, "llm_model", "another-reviewer"):
+                self.assertEqual(research.review_material_coverage(material, context), [])
+            with patch.object(research, "_COVERAGE_PROMPT", research._COVERAGE_PROMPT + "\n新规则"):
+                self.assertEqual(research.review_material_coverage(material, context), [])
+        self.assertEqual(client.messages.create.call_count, 4)
+
+    def test_invalid_coverage_response_is_not_passed_or_cached(self) -> None:
+        client = MagicMock()
+        client.with_options.return_value = client
+        client.messages.create.side_effect = [
+            SimpleNamespace(content=[SimpleNamespace(type="text", text='{"gaps": "none"}')]),
+            SimpleNamespace(content=[SimpleNamespace(type="text", text='{"gaps": []}')]),
+        ]
+        research._COVERAGE_MEMO.clear()
+        with patch.object(research, "get_llm_client", return_value=client):
+            errors = research.review_material_coverage({}, self._coverage_context())
+            self.assertTrue(any("材料覆盖审查未完成:ValueError" in error for error in errors))
+            self.assertEqual(research.review_material_coverage({}, self._coverage_context()), [])
+        self.assertEqual(client.messages.create.call_count, 2)
 
     def test_framework_review_semantics_and_status_lifecycle(self) -> None:
         fw: dict[str, Any] = {

@@ -89,6 +89,7 @@ export function NotePicker({ open, onOpenChange, notes, onFocusJob, returnFocus 
             <div className="min-w-0 flex-[1_1_14rem]">
               <p className="break-words font-medium">{note.title}</p>
               <p className="mt-1 break-all text-sm text-muted-foreground">{note.path}</p>
+              {job?.stop_code && !resumable && <p className="mt-1 text-sm text-muted-foreground">{job.resume_policy === "new_budget_required" ? "预算已用完，草稿已保存" : job.resume_policy === "new_material_required" ? "需补充原始材料" : "需检查已保存产物"}</p>}
             </div>
             {job?.status === "done" && job.course_id ? <Button asChild variant="outline" className="min-h-11"><Link onClick={() => onOpenChange(false)} to={`/read/${encodeURIComponent(job.course_id)}`}>查看课程</Link></Button>
               : job && !resumable ? <Button variant="outline" className="min-h-11" onClick={() => focus(job)}>查看任务</Button>
