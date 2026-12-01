@@ -9,7 +9,9 @@ export async function fetchAllCourses(): Promise<{
   courses: AnyCourse[];
   readyById: Map<string, boolean>;
 }> {
-  const cat = await fetch("/api/v1/catalog").then((r) => r.json());
+  const response = await fetch("/api/v1/catalog");
+  if (!response.ok) throw new Error(`课程列表加载失败（HTTP ${response.status}）`);
+  const cat = await response.json();
   const items = (cat as { learning: { id: string; topic: string | null; ready: boolean }[] })
     .learning;
   const metaById = new Map(items.map((c) => [c.id, c]));
