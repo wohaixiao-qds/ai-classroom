@@ -310,6 +310,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/courses/{course_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read Course
+         * @description Return the confirmed active artifact bytes, or an existing readable legacy course.
+         */
+        get: operations["read_course_api_v1_courses__course_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/catalog": {
         parameters: {
             query?: never;
@@ -672,8 +692,219 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Job Resume */
+        /**
+         * Job Resume
+         * @description Legacy checkpoint/review continuation; never authorizes Harness resources or a Revision.
+         */
         post: operations["job_resume_api_v1_jobs_resume_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/jobs/restart": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Job Restart
+         * @description Legacy ended-run restart with action CAS; not a Harness new-budget/revision alias.
+         */
+        post: operations["job_restart_api_v1_jobs_restart_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/harness/contracts/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Contract Preview */
+        post: operations["contract_preview_api_v1_harness_contracts_preview_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/harness/tasks": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Task List */
+        get: operations["task_list_api_v1_harness_tasks_get"];
+        put?: never;
+        /** Task Create */
+        post: operations["task_create_api_v1_harness_tasks_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/harness/tasks/{task_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Task Detail */
+        get: operations["task_detail_api_v1_harness_tasks__task_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/harness/tasks/{task_id}/recovery-plan": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Recovery Plan */
+        get: operations["recovery_plan_api_v1_harness_tasks__task_id__recovery_plan_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/harness/tasks/{task_id}/continue": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Task Continue */
+        post: operations["task_continue_api_v1_harness_tasks__task_id__continue_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/harness/tasks/{task_id}/new-budget": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Task Budget */
+        post: operations["task_budget_api_v1_harness_tasks__task_id__new_budget_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/harness/tasks/{task_id}/new-revision": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Task Revision */
+        post: operations["task_revision_api_v1_harness_tasks__task_id__new_revision_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/harness/tasks/{task_id}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Task Cancel */
+        post: operations["task_cancel_api_v1_harness_tasks__task_id__cancel_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/harness/tasks/{task_id}/reconcile": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Task Reconcile */
+        post: operations["task_reconcile_api_v1_harness_tasks__task_id__reconcile_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/harness/tasks/{task_id}/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Task Preview */
+        get: operations["task_preview_api_v1_harness_tasks__task_id__preview_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/harness/tasks/{task_id}/preview-decision": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Preview Decision */
+        post: operations["preview_decision_api_v1_harness_tasks__task_id__preview_decision_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -815,6 +1046,13 @@ export interface components {
             /** Detail */
             detail?: string | null;
         };
+        /** Applicability */
+        Applicability: {
+            /** Conditions */
+            conditions: string[];
+            /** Limitations */
+            limitations?: string[];
+        };
         /** ApplyResult */
         ApplyResult: {
             /** Written */
@@ -848,6 +1086,32 @@ export interface components {
             usage?: {
                 [key: string]: number;
             };
+        };
+        /** CalloutBlock */
+        CalloutBlock: {
+            /**
+             * Evidence Ids
+             * @default []
+             */
+            evidence_ids: string[];
+            /**
+             * Exemplary
+             * @default false
+             */
+            exemplary: boolean;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "callout";
+            /**
+             * Kind
+             * @default note
+             * @enum {string}
+             */
+            kind: "tip" | "warn" | "note";
+            /** Text */
+            text: string;
         };
         /**
          * Catalog
@@ -918,6 +1182,33 @@ export interface components {
              */
             gaps: string[];
         };
+        /** CodeBlock */
+        CodeBlock: {
+            /**
+             * Evidence Ids
+             * @default []
+             */
+            evidence_ids: string[];
+            /**
+             * Exemplary
+             * @default false
+             */
+            exemplary: boolean;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "code";
+            /**
+             * Language
+             * @default text
+             */
+            language: string;
+            /** Code */
+            code: string;
+            /** Caption */
+            caption?: string | null;
+        };
         /** CompletionState */
         CompletionState: {
             /** Done */
@@ -928,6 +1219,18 @@ export interface components {
             checkpoints_passed: number;
             /** Ready */
             ready: boolean;
+        };
+        /** ContractApproval */
+        ContractApproval: {
+            /** Confirmed By */
+            confirmed_by: string;
+            /**
+             * Confirmed At
+             * Format: date-time
+             */
+            confirmed_at: string;
+            /** Contract Hash */
+            contract_hash: string;
         };
         /** CostMetrics */
         CostMetrics: {
@@ -982,6 +1285,68 @@ export interface components {
              * @default false
              */
             ready: boolean;
+        };
+        /** CourseMeta */
+        CourseMeta: {
+            /**
+             * Source Notes
+             * @default []
+             */
+            source_notes: string[];
+            /**
+             * Sources
+             * @default []
+             */
+            sources: components["schemas"]["SourceRef"][];
+            /**
+             * Publication Required
+             * @default false
+             */
+            publication_required: boolean;
+            publication_review?: components["schemas"]["PublicationReview"] | null;
+            /**
+             * Evidence
+             * @default []
+             */
+            evidence: components["schemas"]["EvidenceItem"][];
+            /** Topic */
+            topic?: string | null;
+            /**
+             * Depends On
+             * @default []
+             */
+            depends_on: components["schemas"]["CourseDep"][];
+            /** Duration Min */
+            duration_min?: number | null;
+            /**
+             * Version
+             * @default 1
+             */
+            version: number;
+        };
+        /**
+         * CourseV2
+         * @description v2 书页课件:滚动文章形态,文字+插图,检查点/闪卡内嵌。
+         */
+        CourseV2: {
+            /** Id */
+            id: string;
+            /** Title */
+            title: string;
+            /**
+             * Scenario
+             * @enum {string}
+             */
+            scenario: "自学" | "复习" | "对外";
+            /**
+             * Version
+             * @default 2
+             * @constant
+             */
+            version: 2;
+            meta: components["schemas"]["CourseMeta"];
+            /** Sections */
+            sections: components["schemas"]["Section"][];
         };
         /**
          * CumulativeItem
@@ -1044,6 +1409,37 @@ export interface components {
             /** Items */
             items: components["schemas"]["CumulativeItem"][];
         };
+        /**
+         * DiagramBlock
+         * @description mermaid 示意图(P6 插图):前端渲染失败降级为代码块。
+         */
+        DiagramBlock: {
+            /**
+             * Evidence Ids
+             * @default []
+             */
+            evidence_ids: string[];
+            /**
+             * Exemplary
+             * @default false
+             */
+            exemplary: boolean;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "diagram";
+            /**
+             * Lang
+             * @default mermaid
+             * @constant
+             */
+            lang: "mermaid";
+            /** Code */
+            code: string;
+            /** Caption */
+            caption?: string | null;
+        };
         /** EvalGaps */
         EvalGaps: {
             /** Gaps */
@@ -1097,6 +1493,60 @@ export interface components {
             research: components["schemas"]["TraceRecord"][];
             /** Prep */
             prep: components["schemas"]["TraceRecord"][];
+        };
+        /**
+         * EvidenceItem
+         * @description 原料要点及其原文定位。摘录命中和语义支撑是两种独立的检查。
+         */
+        EvidenceItem: {
+            /** Id */
+            id: string;
+            /** Point */
+            point: string;
+            /** Source Id */
+            source_id?: number | null;
+            /** Quote */
+            quote?: string | null;
+            /** Context */
+            context?: string | null;
+            /** Source Hash */
+            source_hash?: string | null;
+            /** Quote Start */
+            quote_start?: number | null;
+            /** Quote End */
+            quote_end?: number | null;
+            /**
+             * Quote Status
+             * @default missing
+             * @enum {string}
+             */
+            quote_status: "matched" | "missing";
+            /**
+             * Support
+             * @default unreviewed
+             * @enum {string}
+             */
+            support: "supported" | "partial" | "unsupported" | "uncertain" | "unreviewed";
+            /** Reviewer */
+            reviewer?: string | null;
+            /** Reason */
+            reason?: string | null;
+        };
+        /** EvidenceRequirement */
+        EvidenceRequirement: {
+            /** Id */
+            id: string;
+            /** Description */
+            description: string;
+            /**
+             * Required
+             * @default true
+             */
+            required: boolean;
+            /** Source Types */
+            source_types?: string[];
+            /** Evidence Ids */
+            evidence_ids?: string[];
         };
         /** EvidenceReviewBlock */
         EvidenceReviewBlock: {
@@ -1278,6 +1728,36 @@ export interface components {
             /** Remembered */
             remembered: boolean;
         };
+        /** Flashcard */
+        Flashcard: {
+            /** Front */
+            front: string;
+            /** Back */
+            back: string;
+        };
+        /**
+         * FlashcardsBlock
+         * @description 闪卡(P5·T5 并入):复习队列的消费单元。
+         */
+        FlashcardsBlock: {
+            /**
+             * Evidence Ids
+             * @default []
+             */
+            evidence_ids: string[];
+            /**
+             * Exemplary
+             * @default false
+             */
+            exemplary: boolean;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "flashcards";
+            /** Cards */
+            cards: components["schemas"]["Flashcard"][];
+        };
         /** GapSignal */
         GapSignal: {
             /**
@@ -1322,6 +1802,331 @@ export interface components {
             /** Detail */
             detail?: components["schemas"]["ValidationError"][];
         };
+        /** HarnessBudgetRequest */
+        HarnessBudgetRequest: {
+            plan: components["schemas"]["HarnessRecoveryPlan"];
+            /** Idempotency Key */
+            idempotency_key: string;
+            /** Active Time Increment Seconds */
+            active_time_increment_seconds: number;
+            /** Authorized By */
+            authorized_by: string;
+            /** Reason */
+            reason: string;
+            /**
+             * Confirmed
+             * @constant
+             */
+            confirmed: true;
+        };
+        /** HarnessBudgetView */
+        HarnessBudgetView: {
+            /** Budget Run Id */
+            budget_run_id: string;
+            /** Ordinal */
+            ordinal: number;
+            /** Status */
+            status: string;
+            /** Authorized Seconds */
+            authorized_seconds: number;
+            /** Used Seconds */
+            used_seconds: number;
+            /** Unknown Worker Attempts */
+            unknown_worker_attempts: number;
+        };
+        /** HarnessCancelRequest */
+        HarnessCancelRequest: {
+            /** Expected Revision Id */
+            expected_revision_id: string;
+            /** Expected Owner Epoch */
+            expected_owner_epoch: number;
+        };
+        /** HarnessContractReview */
+        HarnessContractReview: {
+            contract: components["schemas"]["LearningContract"];
+            /** Contract Hash */
+            contract_hash: string;
+        };
+        /** HarnessOperationResult */
+        HarnessOperationResult: {
+            /**
+             * Ok
+             * @default true
+             */
+            ok: boolean;
+            /** Created */
+            created: boolean;
+            /** Task Id */
+            task_id: string;
+            /** Status */
+            status: string;
+            /** Note */
+            note: string;
+        };
+        /** HarnessPlanAttempt */
+        HarnessPlanAttempt: {
+            /** Attempt Id */
+            attempt_id: string;
+            /** Work Item Id */
+            work_item_id: string;
+            /** Status */
+            status: string;
+            /** Owner Epoch */
+            owner_epoch: number;
+            /** Action Id */
+            action_id: number | null;
+            /** Usage Complete */
+            usage_complete: boolean | null;
+            /** Active Time Seconds */
+            active_time_seconds: number | null;
+        };
+        /** HarnessPlanRequest */
+        HarnessPlanRequest: {
+            plan: components["schemas"]["HarnessRecoveryPlan"];
+            /** Idempotency Key */
+            idempotency_key: string;
+        };
+        /** HarnessPreviewDecision */
+        HarnessPreviewDecision: {
+            /** Expected Revision Id */
+            expected_revision_id: string;
+            /** Expected Owner Epoch */
+            expected_owner_epoch: number;
+            /** Expected Candidate Hash */
+            expected_candidate_hash: string;
+            /** Decided By */
+            decided_by: string;
+            /** Idempotency Key */
+            idempotency_key: string;
+            /**
+             * Decision
+             * @enum {string}
+             */
+            decision: "confirmed" | "rejected";
+            /** Reason */
+            reason: string;
+        };
+        /** HarnessPreviewView */
+        HarnessPreviewView: {
+            /** Revision Id */
+            revision_id: string;
+            /** Owner Epoch */
+            owner_epoch: number;
+            /** Candidate Hash */
+            candidate_hash: string;
+            /** Url */
+            url: string;
+        };
+        /** HarnessReconcileRequest */
+        HarnessReconcileRequest: {
+            /** Attempt Id */
+            attempt_id: string;
+            /** Expected Owner Epoch */
+            expected_owner_epoch: number;
+        };
+        /** HarnessRecoveryPlan */
+        HarnessRecoveryPlan: {
+            /**
+             * Schema Version
+             * @constant
+             */
+            schema_version: 1;
+            /** Task Id */
+            task_id: string;
+            /** Task Status */
+            task_status: string;
+            /** Revision Id */
+            revision_id: string;
+            /** Active Revision Id */
+            active_revision_id: string | null;
+            /** Contract Hash */
+            contract_hash: string;
+            /** Expected Owner Epoch */
+            expected_owner_epoch: number;
+            /** Legacy Action Id */
+            legacy_action_id: number | null;
+            /** Legacy Binding Id */
+            legacy_binding_id: string | null;
+            /** Budget Run Id */
+            budget_run_id: string | null;
+            /** Budget Time Limit Seconds */
+            budget_time_limit_seconds: number | null;
+            /** Budget Time Used Seconds */
+            budget_time_used_seconds: number | null;
+            /** Remaining Active Seconds */
+            remaining_active_seconds: number;
+            /** Status */
+            status: string;
+            /** Next Action */
+            next_action: string;
+            /** Reason Code */
+            reason_code: string | null;
+            /** Local Budget */
+            local_budget: {
+                [key: string]: unknown;
+            } | null;
+            /** Work Items */
+            work_items: components["schemas"]["HarnessWorkDecision"][];
+            /** Attempts */
+            attempts: components["schemas"]["HarnessPlanAttempt"][];
+            /** Snapshot Hash */
+            snapshot_hash: string;
+            /** Plan Hash */
+            plan_hash: string;
+        };
+        /** HarnessResources */
+        HarnessResources: {
+            /** Current Budget Run Id */
+            current_budget_run_id: string | null;
+            /** Current Authorized Seconds */
+            current_authorized_seconds: number;
+            /** Current Used Seconds */
+            current_used_seconds: number;
+            /** Remaining Active Seconds */
+            remaining_active_seconds: number;
+            /** Task Authorized Seconds */
+            task_authorized_seconds: number;
+            /** Task Used Seconds */
+            task_used_seconds: number;
+            /** Reserved Active Seconds */
+            reserved_active_seconds: number;
+            /** Logical Calls */
+            logical_calls: number;
+            /** Request Attempts */
+            request_attempts: number;
+            /** Usage Unknown */
+            usage_unknown: boolean;
+            /** Balance Verified */
+            balance_verified: boolean;
+            /** Call Limit */
+            call_limit?: null;
+            /** Attempt Limit */
+            attempt_limit?: null;
+            /** Budgets */
+            budgets: components["schemas"]["HarnessBudgetView"][];
+        };
+        /** HarnessRevisionRequest */
+        HarnessRevisionRequest: {
+            contract: components["schemas"]["LearningContract"];
+            /** Expected Contract Hash */
+            expected_contract_hash: string;
+            /**
+             * Confirmed
+             * @constant
+             */
+            confirmed: true;
+            /** Confirmed By */
+            confirmed_by: string;
+            /** Reason */
+            reason: string;
+            /** Idempotency Key */
+            idempotency_key: string;
+            plan: components["schemas"]["HarnessRecoveryPlan"];
+        };
+        /** HarnessTaskCreate */
+        HarnessTaskCreate: {
+            contract: components["schemas"]["LearningContract"];
+            /** Expected Contract Hash */
+            expected_contract_hash: string;
+            /**
+             * Confirmed
+             * @constant
+             */
+            confirmed: true;
+            /** Confirmed By */
+            confirmed_by: string;
+            /** Reason */
+            reason: string;
+            /** Idempotency Key */
+            idempotency_key: string;
+            /** Project Key */
+            project_key: string;
+        };
+        /** HarnessTaskDetail */
+        HarnessTaskDetail: {
+            task: components["schemas"]["HarnessTaskSummary"];
+            contract: components["schemas"]["LearningContract"];
+            plan: components["schemas"]["HarnessRecoveryPlan"];
+            /** Work Items */
+            work_items: components["schemas"]["HarnessWorkView"][];
+            resources: components["schemas"]["HarnessResources"];
+            /** Capabilities */
+            capabilities: ("continue" | "new_budget" | "new_revision" | "cancel" | "reconcile" | "preview")[];
+            /** Stop Code */
+            stop_code: string | null;
+            /** Next Step */
+            next_step: string;
+            preview: components["schemas"]["HarnessPreviewView"] | null;
+            reconcile_attempt: components["schemas"]["HarnessReconcileRequest"] | null;
+        };
+        /** HarnessTaskSummary */
+        HarnessTaskSummary: {
+            /** Task Id */
+            task_id: string;
+            /** Project Key */
+            project_key: string;
+            /** Goal */
+            goal: string;
+            /** Status */
+            status: string;
+            /** Revision Id */
+            revision_id: string;
+            /** Revision No */
+            revision_no: number;
+            /** Active Revision Id */
+            active_revision_id: string | null;
+            /** Contract Version */
+            contract_version: number;
+            /** Created At */
+            created_at: string;
+            /** Updated At */
+            updated_at: string;
+        };
+        /** HarnessWorkDecision */
+        HarnessWorkDecision: {
+            /** Work Item Id */
+            work_item_id: string;
+            /** Work Key Hash */
+            work_key_hash: string;
+            /** Kind */
+            kind: string;
+            /** Status */
+            status: string;
+            /**
+             * Decision
+             * @enum {string}
+             */
+            decision: "reuse" | "review_only" | "revise" | "blocked" | "inspect";
+            /** Reason Code */
+            reason_code: string | null;
+            /** Source Hashes */
+            source_hashes: {
+                [key: string]: string | null;
+            };
+            /** Local Resources */
+            local_resources: {
+                [key: string]: unknown;
+            } | null;
+        };
+        /** HarnessWorkView */
+        HarnessWorkView: {
+            /** Work Item Id */
+            work_item_id: string;
+            /** Kind */
+            kind: string;
+            /** Status */
+            status: string;
+            /** Decision */
+            decision: string;
+            /** Inherit Reason */
+            inherit_reason: string;
+            /** Candidate Hash */
+            candidate_hash: string | null;
+            /** Accepted Hash */
+            accepted_hash: string | null;
+            /** Stop Code */
+            stop_code: string | null;
+        };
         /** JobDetail */
         JobDetail: {
             job: components["schemas"]["JobSummary"];
@@ -1331,6 +2136,8 @@ export interface components {
             attempts: number;
             /** History Recorded */
             history_recorded: boolean;
+            /** Previous Runs */
+            previous_runs?: components["schemas"]["JobRunHistory"][];
         };
         /** JobEvent */
         JobEvent: {
@@ -1362,6 +2169,19 @@ export interface components {
             /** Action Id */
             action_id: number | null;
         };
+        /** JobRunHistory */
+        JobRunHistory: {
+            /** Binding Id */
+            binding_id: string;
+            /** Course Id */
+            course_id: string;
+            /** Last Action Id */
+            last_action_id: number;
+            /** Next Action Id */
+            next_action_id: number;
+            /** Archived At */
+            archived_at: string;
+        };
         /** JobSummary */
         JobSummary: {
             /** Id */
@@ -1385,6 +2205,25 @@ export interface components {
             course_id: string | null;
             /** Can Resume */
             can_resume: boolean;
+            /** Phase */
+            phase?: string | null;
+            /** Stop Code */
+            stop_code?: string | null;
+            /**
+             * Resume Policy
+             * @default continue_checkpoint
+             */
+            resume_policy: string;
+            /** Issues */
+            issues?: string[];
+            /** Artifact Locations */
+            artifact_locations?: {
+                [key: string]: string;
+            };
+            /** Remaining Budget */
+            remaining_budget?: {
+                [key: string]: number | boolean | null;
+            };
         };
         /** JobTrustReport */
         JobTrustReport: {
@@ -1428,6 +2267,43 @@ export interface components {
              */
             publication_status: "allowed" | "blocked" | "unknown";
         };
+        /**
+         * LearningContract
+         * @description A draft is valid data, but it cannot authorize a Task without approval.
+         */
+        LearningContract: {
+            /** Contract Id */
+            contract_id: string;
+            /** Version */
+            version: number;
+            /** Goal */
+            goal: string;
+            scope: components["schemas"]["LearningScope"];
+            /** Operations */
+            operations: components["schemas"]["LearningOperation"][];
+            /** Pass Criteria */
+            pass_criteria: components["schemas"]["PassCriterion"][];
+            /**
+             * Depth
+             * @enum {string}
+             */
+            depth: "basic" | "intermediate" | "advanced";
+            /** Prerequisites */
+            prerequisites?: components["schemas"]["Prerequisite"][];
+            /** Evidence Requirements */
+            evidence_requirements: components["schemas"]["EvidenceRequirement"][];
+            applicability: components["schemas"]["Applicability"];
+            approval?: components["schemas"]["ContractApproval"] | null;
+        };
+        /** LearningOperation */
+        LearningOperation: {
+            /** Id */
+            id: string;
+            /** Action */
+            action: string;
+            /** Evidence Of Mastery */
+            evidence_of_mastery: string;
+        };
         /** LearningQuestion */
         LearningQuestion: {
             /** Id */
@@ -1451,6 +2327,13 @@ export interface components {
             status: "candidate" | "saved" | "dismissed";
             /** Wishlist Id */
             wishlist_id?: string | null;
+        };
+        /** LearningScope */
+        LearningScope: {
+            /** Included */
+            included: string[];
+            /** Excluded */
+            excluded?: string[];
         };
         /** LegacyCourseDetail */
         LegacyCourseDetail: {
@@ -1691,6 +2574,76 @@ export interface components {
             /** Excerpt */
             excerpt: string;
         };
+        /**
+         * ParagraphBlock
+         * @description 书面 prose 段落;支持 **加粗** 与 `行内代码`。
+         */
+        ParagraphBlock: {
+            /**
+             * Evidence Ids
+             * @default []
+             */
+            evidence_ids: string[];
+            /**
+             * Exemplary
+             * @default false
+             */
+            exemplary: boolean;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "p";
+            /** Text */
+            text: string;
+        };
+        /** PassCriterion */
+        PassCriterion: {
+            /** Id */
+            id: string;
+            /** Description */
+            description: string;
+            /**
+             * Required
+             * @default true
+             */
+            required: boolean;
+        };
+        /** Prerequisite */
+        Prerequisite: {
+            /** Name */
+            name: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "confirmed" | "unknown";
+            /** Reason */
+            reason: string;
+        };
+        /**
+         * PublicationReview
+         * @description 摘要只供展示,发布还需验证独立报告与内容指纹。
+         */
+        PublicationReview: {
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "program_passed" | "model_reviewed" | "blocked" | "unreviewed";
+            /** Content Hash */
+            content_hash: string;
+            /** Report Hash */
+            report_hash: string;
+            /** Reviewed At */
+            reviewed_at: string;
+            /** Reviewer */
+            reviewer: string;
+            /** Program Status */
+            program_status?: ("passed" | "blocked") | null;
+            /** Model Review Status */
+            model_review_status?: ("completed" | "partial" | "failed" | "not_run") | null;
+        };
         /** QualityMetrics */
         QualityMetrics: {
             /** Answers */
@@ -1735,6 +2688,35 @@ export interface components {
             /** Ok */
             ok: boolean;
         };
+        /**
+         * QuizBlock
+         * @description 复述检查点(原 v1 page.checkpoint)或自测题,内嵌节末。
+         */
+        QuizBlock: {
+            /**
+             * Evidence Ids
+             * @default []
+             */
+            evidence_ids: string[];
+            /**
+             * Exemplary
+             * @default false
+             */
+            exemplary: boolean;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "quiz";
+            /** Id */
+            id: string;
+            /** Question */
+            question: string;
+            /** Hint */
+            hint?: string | null;
+            /** Pass Rule */
+            pass_rule?: string | null;
+        };
         /** RepeatGroup */
         RepeatGroup: {
             /** Question */
@@ -1757,19 +2739,19 @@ export interface components {
             /** Tool S */
             tool_s: number;
             /** Review S */
-            review_s: number;
+            review_s?: number | null;
             /** Generation Usage */
             generation_usage: {
                 [key: string]: number;
             };
             /** Review Usage */
-            review_usage: {
+            review_usage?: {
                 [key: string]: number;
-            };
+            } | null;
             /** Total Usage */
-            total_usage: {
+            total_usage?: {
                 [key: string]: number;
-            };
+            } | null;
         };
         /** ResearchEvidence */
         ResearchEvidence: {
@@ -1834,6 +2816,27 @@ export interface components {
              */
             gaps: string[];
         };
+        /**
+         * Section
+         * @description 书页的一节:标题 + 有序块列表。一节 ≈ 原 v1 一页的容量。
+         */
+        Section: {
+            /** Id */
+            id: string;
+            /** Heading */
+            heading: string;
+            /** Blocks */
+            blocks: (components["schemas"]["ParagraphBlock"] | components["schemas"]["DiagramBlock"] | components["schemas"]["CodeBlock"] | components["schemas"]["TableBlock"] | components["schemas"]["CalloutBlock"] | components["schemas"]["QuizBlock"] | components["schemas"]["FlashcardsBlock"])[];
+            audio?: components["schemas"]["SectionAudio"] | null;
+        };
+        /**
+         * SectionAudio
+         * @description 段级朗读留位(P6 拍板:TTS 先砍不加,字段位留给未来)。
+         */
+        SectionAudio: {
+            /** Path */
+            path: string;
+        };
         /** SessionCreateResponse */
         SessionCreateResponse: {
             /** Session Id */
@@ -1878,6 +2881,18 @@ export interface components {
             ts: string;
         };
         /**
+         * SourceRef
+         * @description 来源目录;id 保留调研编号,列表位置不能替代来源身份。
+         */
+        SourceRef: {
+            /** Title */
+            title: string;
+            /** Url */
+            url: string;
+            /** Id */
+            id?: number | null;
+        };
+        /**
          * SparkItem
          * @description 刚冒出的:学习中暴露的衍生候选(来源:trace 里 web_search 触发=课件未覆盖)。
          */
@@ -1904,6 +2919,30 @@ export interface components {
             statuses: {
                 [key: string]: number;
             };
+        };
+        /** TableBlock */
+        TableBlock: {
+            /**
+             * Evidence Ids
+             * @default []
+             */
+            evidence_ids: string[];
+            /**
+             * Exemplary
+             * @default false
+             */
+            exemplary: boolean;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "table";
+            /** Header */
+            header: string[];
+            /** Rows */
+            rows: string[][];
+            /** Caption */
+            caption?: string | null;
         };
         /** TodoEdit */
         TodoEdit: {
@@ -2848,6 +3887,35 @@ export interface operations {
             };
         };
     };
+    read_course_api_v1_courses__course_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                course_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     catalog_api_v1_catalog_get: {
         parameters: {
             query?: never;
@@ -3463,6 +4531,439 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["JobOperation"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    job_restart_api_v1_jobs_restart_post: {
+        parameters: {
+            query: {
+                kind: "request_prep" | "request_research" | "outline_prep";
+                target: string;
+                expected_action_id: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JobOperation"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    contract_preview_api_v1_harness_contracts_preview_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LearningContract"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HarnessContractReview"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    task_list_api_v1_harness_tasks_get: {
+        parameters: {
+            query?: {
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HarnessTaskSummary"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    task_create_api_v1_harness_tasks_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["HarnessTaskCreate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HarnessOperationResult"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    task_detail_api_v1_harness_tasks__task_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                task_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HarnessTaskDetail"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    recovery_plan_api_v1_harness_tasks__task_id__recovery_plan_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                task_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HarnessRecoveryPlan"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    task_continue_api_v1_harness_tasks__task_id__continue_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                task_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["HarnessPlanRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HarnessOperationResult"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    task_budget_api_v1_harness_tasks__task_id__new_budget_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                task_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["HarnessBudgetRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HarnessOperationResult"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    task_revision_api_v1_harness_tasks__task_id__new_revision_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                task_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["HarnessRevisionRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HarnessOperationResult"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    task_cancel_api_v1_harness_tasks__task_id__cancel_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                task_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["HarnessCancelRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HarnessOperationResult"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    task_reconcile_api_v1_harness_tasks__task_id__reconcile_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                task_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["HarnessReconcileRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HarnessOperationResult"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    task_preview_api_v1_harness_tasks__task_id__preview_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                task_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CourseV2"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    preview_decision_api_v1_harness_tasks__task_id__preview_decision_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                task_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["HarnessPreviewDecision"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HarnessOperationResult"];
                 };
             };
             /** @description Validation Error */

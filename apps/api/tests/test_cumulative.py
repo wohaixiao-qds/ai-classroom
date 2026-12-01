@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
-from app.core import learning_store, progress
+from app.core import catalog_store, learning_store, progress
 from app.core.config import settings
 from app.core.prompts import QUIZ_FAIRNESS_RULE
 from app.schemas.learning import CumulativePaper
@@ -129,7 +129,7 @@ class CumulativeTests(unittest.TestCase):
         # (learning_store/cumulative 是调用时解析,无需补丁)
         from app.services import mastery as mastery_mod
 
-        for mod in (progress, mastery_mod):
+        for mod in (progress, mastery_mod, catalog_store):
             db = patch.object(mod, "_DB", settings.data_dir / "classroom.db")
             db.start()
             stack.callback(db.stop)

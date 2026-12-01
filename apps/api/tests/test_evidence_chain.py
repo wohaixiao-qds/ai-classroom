@@ -12,6 +12,8 @@ from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock, patch
 
+from test_prep_recovery import supported_review
+
 from app.agent import prep, research
 from app.core.config import settings
 from app.schemas.csl import CourseV2
@@ -65,10 +67,8 @@ class EvidenceChainTests(unittest.TestCase):
             guard.start()
             self.addCleanup(guard.stop)
         # write_section 的写节即审走 review_claims:替身放行,不触真实端点。
-        review_patch = patch("app.services.publication.review_claims", side_effect=lambda claims,
-                             **kw: {"reviewer": "model:fixture", "claim_hashes": {}, "items": [
-                                 {"id": c["id"], "verdict": "supported", "reason": "有据"}
-                                 for c in claims]})
+        review_patch = patch("app.services.publication.review_claims",
+                             side_effect=supported_review)
         review_patch.start()
         self.addCleanup(review_patch.stop)
         tty = patch.object(sys.stdin, "isatty", return_value=False)
@@ -183,9 +183,12 @@ class EvidenceChainTests(unittest.TestCase):
             self.raw["sources"], evidence_items=material_evidence(self.material),
             material=self.material,
         )
-        plan = [{"id": f"s{i}", "heading": f"节{i}", "has_quiz": False, "covers": ""}
+        plan = [{"id": f"s{i}", "heading": f"节{i}", "has_quiz": False, "covers": "",
+                 "evidence_ids": [], "complexity": "basic",
+                 "complexity_reason": "单概念解释与直接验证"}
                 for i in range(1, 4)]
-        dispatch["submit_plan"]({"sections": plan})
+        plan[0]["evidence_ids"] = ["g1p1"]
+        self.assertIn("规划通过", dispatch["submit_plan"]({"sections": plan}))
         dispatch["init_course"]({"id": "test", "title": "增量", "scenario": "自学",
                                  "source_notes": ["fixture.json"]})
         section = self.course()["sections"][0]

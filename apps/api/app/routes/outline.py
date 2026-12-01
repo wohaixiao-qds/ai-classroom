@@ -18,6 +18,7 @@ from app.core.catalog_store import record_action
 from app.core.config import settings
 from app.core.job_store import get_binding, incomplete_course_ids
 from app.schemas.learning import CumulativePaper
+from app.services import job_lifecycle
 from app.services.executor import reconcile_job, start_job
 from app.services.outline_attribution import _load_outline, _outline_path
 from app.services.publication import is_review_draft
@@ -336,6 +337,10 @@ def prep_course(topic: str, req: OutlinePrepReq) -> dict[str, Any]:
     ):
         raise HTTPException(409, "大纲此处已有挂接课件,请先审阅现有内容")
     reconcile_job("outline_prep", target)
+    try:
+        job_lifecycle.require_queueable("outline_prep", target)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
     row = record_action("outline_prep", target, req.title)
     log = (start_job("outline_prep", target, action_id=row["id"]) if row["created"] else "")
     return {"queued": True, "target": target, "log": log}

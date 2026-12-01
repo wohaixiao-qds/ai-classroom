@@ -11,6 +11,7 @@ from unittest.mock import PropertyMock, patch
 from app.core.config import settings
 from app.core.trace import digest
 from app.services.evidence import locate_material
+from app.services.evidence_review import _review_prompt
 from app.services.legacy_revision import (
     RevisionBlocked,
     audit_legacy_courses,
@@ -72,10 +73,18 @@ class LegacyRevisionTests(unittest.TestCase):
         self.material_path.write_text(json.dumps(material), encoding="utf-8")
 
     def approve(self, claims: list[dict[str, Any]], **kwargs: object) -> dict[str, Any]:
-        return {"reviewer": "model:test", "items": [
-            {"id": claim["id"], "verdict": "supported", "reason": "有原文依据"}
-            for claim in claims
-        ]}
+        return {
+            "reviewer": f"model:{settings.evidence_review_model or settings.llm_model}",
+            "input_hash": digest(claims),
+            "prompt_hash": digest(_review_prompt(
+                course_mode=bool(kwargs.get("course_mode")),
+                review_scope=str(kwargs.get("review_scope", "block")),
+            )),
+            "items": [
+                {"id": claim["id"], "verdict": "supported", "reason": "有原文依据"}
+                for claim in claims
+            ],
+        }
 
     def test_review_isolated_and_promotion_keeps_id(self) -> None:
         paths = create_revision("legacy", material_path=self.material_path, revision_id="pilot")

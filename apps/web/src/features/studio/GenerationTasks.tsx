@@ -7,6 +7,7 @@ import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "../../components/ui/dialog";
 import type { components } from "../../types/api.gen";
+import { HarnessTasks } from "./HarnessTasks";
 
 type Job = components["schemas"]["JobSummary"];
 type Detail = components["schemas"]["JobDetail"];
@@ -130,13 +131,20 @@ function JobProgress({ job, onChanged }: { job: Job; onChanged: () => void }) {
   return <div className="space-y-4 border-t border-border p-4 sm:p-5">
     <div className="flex flex-wrap gap-2">
       {running && <Button variant="outline" size="sm" disabled={busy !== null || currentJob.status === "stopping"} onClick={() => void perform("cancel")}><Pause size={14} />{busy === "cancel" || currentJob.status === "stopping" ? "正在停止…" : "停止"}</Button>}
-      {currentJob.can_resume && <Button size="sm" disabled={busy !== null} onClick={() => void perform("resume")}><Play size={14} />{busy === "resume" ? "正在恢复…" : "继续"}</Button>}
+      {currentJob.can_resume && <Button size="sm" disabled={busy !== null} onClick={() => void perform("resume")}><Play size={14} />{busy === "resume" ? "正在恢复…" : currentJob.resume_policy === "retry_review" ? "继续未完成审查" : "继续"}</Button>}
       {currentJob.status === "done" && currentJob.course_id && <Button asChild size="sm"><Link to={`/read/${encodeURIComponent(currentJob.course_id)}`}><BookOpen size={14} />开始学习</Link></Button>}
       <Button variant="ghost" size="sm" disabled={busy !== null} onClick={() => setDeleteOpen(true)}><Trash2 size={14} />删除{currentJob.status === "done" ? "记录" : "任务"}</Button>
       <Button variant="ghost" size="sm" disabled={busy !== null} onClick={() => void load()}><RefreshCw size={14} />刷新</Button>
     </div>
     {notice && <p role="status" className="text-sm text-primary">{notice}</p>}
     {error && <p role="alert" className="break-words text-sm text-destructive">{error}</p>}
+    {!running && !currentJob.can_resume && currentJob.stop_code && <p role="status" className="text-sm text-muted-foreground">{
+      currentJob.resume_policy === "new_budget_required" ? "本次预算已用完，草稿与缺口已保留。需要明确的新预算与版本后才能重试。"
+        : currentJob.resume_policy === "new_material_required" ? "完成目标所需原始材料不足，请先补齐缺口并建立新材料版本。"
+          : "当前产物需要检查，请先查看缺口及保存位置。"
+    }</p>}
+    {!!currentJob.issues?.length && <details className="text-sm"><summary className="cursor-pointer">查看未解决缺口（{currentJob.issues.length}）</summary><ul className="mt-2 list-disc space-y-1 pl-5">{currentJob.issues.map((issue, index) => <li key={index} className="whitespace-pre-wrap break-words">{issue}</li>)}</ul></details>}
+    {!!Object.keys(currentJob.artifact_locations || {}).length && <details className="text-xs text-muted-foreground"><summary className="cursor-pointer">保存的产物位置</summary><dl className="mt-2 space-y-1">{Object.entries(currentJob.artifact_locations || {}).filter(([, path]) => path).map(([kind, path]) => <div key={kind}><dt>{kind}</dt><dd className="break-all font-mono">{path}</dd></div>)}</dl></details>}
     {!detail && !error && <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground"><LoaderCircle size={14} className="motion-safe:animate-spin" />正在读取流程记录…</p>}
     {detail && <>
       <p className="text-xs text-muted-foreground tabular-nums">执行尝试 {detail.attempts} 次 · {detail.history_recorded ? "以下节点来自已保存的执行事件" : "历史任务未记录完整流程，不补造进度"}</p>
@@ -234,7 +242,7 @@ export function GenerationTasks({ refreshKey, focusJob }: {
       {open && <div id={`generation-${job.id}`}><JobProgress job={job} onChanged={() => void load()} /></div>}
     </article>;
   };
-  return <section ref={region} aria-label="生成任务" className="space-y-3">
+  return <div className="space-y-8"><HarnessTasks /><section ref={region} aria-label="生成任务" className="space-y-3">
     <SectionHeader icon={ListChecks} title="生成任务" count={jobs.length} hint="查看真实节点与验收依据；进行中的任务优先展示。" />
     {error && <div role="alert" className="flex flex-wrap items-center gap-2 text-sm text-destructive">{error}<Button variant="outline" size="sm" onClick={() => void load()}>重新加载</Button></div>}
     {loading && <p role="status" className="text-sm text-muted-foreground">正在读取任务…</p>}
@@ -245,5 +253,5 @@ export function GenerationTasks({ refreshKey, focusJob }: {
       <summary className="min-h-11 cursor-pointer content-center text-sm font-medium">历史任务（{history.length}）</summary>
       {historyOpen && <div className="mt-3 space-y-3">{history.map(renderJob)}</div>}
     </details>}
-  </section>;
+  </section></div>;
 }

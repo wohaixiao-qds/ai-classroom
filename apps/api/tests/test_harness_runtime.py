@@ -1,0 +1,213 @@
+"""H3 unified parent ledger, tool accounting and cumulative deadline fixtures."""
+
+from __future__ import annotations
+
+import contextlib
+import io
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
+from urllib.error import URLError
+
+from app.agent.tools import _net_retry
+from app.core import call_budget, llm
+from app.core.call_budget import (
+    CallBudget,
+    HarnessLedger,
+    active_span,
+    harness_budget_context,
+    observed_tool,
+    run_tool_attempt,
+)
+from app.core.deadline import DeadlineExceeded
+
+
+class HarnessRuntimeTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.ledger = HarnessLedger(
+            Path(self.temp.name) / "unified-ledger.json",
+            task_id="task-fixture",
+            budget_run_id="budget-fixture",
+            revision_id="revision-fixture",
+            work_item_id="work-fixture",
+        )
+        self.raw = MagicMock()
+        self.raw.with_options.return_value = self.raw
+        self.client_patch = patch.object(llm, "_raw_client", return_value=self.raw)
+        self.client_patch.start()
+        self.addCleanup(self.client_patch.stop)
+        self.output = contextlib.redirect_stdout(io.StringIO())
+        self.output.__enter__()
+        self.addCleanup(self.output.__exit__, None, None, None)
+
+    def invoke(self, response: SimpleNamespace | None = None) -> SimpleNamespace:
+        response = SimpleNamespace(
+            usage=SimpleNamespace(
+                input_tokens=11,
+                output_tokens=5,
+                cache_read_input_tokens=0,
+                cache_creation_input_tokens=0,
+            )
+        ) if response is None else response
+        self.raw.messages.create.return_value = response
+        with harness_budget_context(self.ledger):
+            return SimpleNamespace(**vars(llm._ObservedClient().messages.create(
+                model="fixture",
+                max_tokens=16,
+                messages=[{"role": "user", "content": "fixture"}],
+            )))
+
+    def test_model_call_is_one_logical_call_and_one_attempt_with_usage(self) -> None:
+        self.invoke()
+        saved = HarnessLedger(
+            self.ledger.path,
+            task_id="task-fixture",
+            budget_run_id="budget-fixture",
+        ).snapshot()
+        self.assertEqual(len(saved["logical_calls"]), 1)
+        self.assertEqual(len(saved["attempts"]), 1)
+        self.assertEqual(saved["attempts"][0]["kind"], "model")
+        self.assertTrue(saved["attempts"][0]["usage_complete"])
+        self.assertEqual(saved["attempts"][0]["usage"]["output_tokens"], 5)
+        self.assertGreater(saved["active_time_seconds"], 0)
+        self.assertNotIn("messages", saved["attempts"][0]["request"])
+
+    def test_prep_local_budget_and_unified_ledger_both_record_call(self) -> None:
+        local = CallBudget(Path(self.temp.name) / "prep-budget.json")
+        token = call_budget._CURRENT.set(local)
+        try:
+            self.invoke()
+        finally:
+            call_budget._CURRENT.reset(token)
+        self.assertEqual(len(local.snapshot()["logical_calls"]), 1)
+        self.assertEqual(len(local.snapshot()["attempts"]), 1)
+        self.assertEqual(len(self.ledger.snapshot()["logical_calls"]), 1)
+        self.assertEqual(len(self.ledger.snapshot()["attempts"]), 1)
+
+    def test_tool_action_has_separate_logical_and_attempt_records(self) -> None:
+        with harness_budget_context(self.ledger):
+            with observed_tool("fixture_search", stage="research", request={"query": "safe"}):
+                time.sleep(0.001)
+        saved = self.ledger.snapshot()
+        self.assertEqual(len(saved["logical_calls"]), 1)
+        self.assertEqual(len(saved["attempts"]), 1)
+        self.assertEqual(saved["attempts"][0]["kind"], "tool")
+        self.assertTrue(saved["attempts"][0]["usage_complete"])
+        self.assertEqual(saved["logical_calls"][0]["operation"], "tool")
+        self.assertEqual(saved["tool_actions"][0]["name"], "fixture_search")
+        self.assertEqual(saved["tool_actions"][0]["attempt_ids"], [saved["attempts"][0]["id"]])
+
+    def test_phase_span_charges_only_time_outside_child_attempts(self) -> None:
+        self.raw.messages.create.return_value = SimpleNamespace(
+            usage=SimpleNamespace(
+                input_tokens=4,
+                output_tokens=2,
+                cache_read_input_tokens=0,
+                cache_creation_input_tokens=0,
+            )
+        )
+        with harness_budget_context(self.ledger):
+            with active_span(stage="research", operation="material_review"):
+                self.invoke()
+        saved = self.ledger.snapshot()
+        phase = saved["phase_spans"][0]
+        child = saved["logical_calls"][-1]
+        self.assertEqual(child["parent_logical_call_id"], phase["logical_call_id"])
+        self.assertEqual(len(saved["attempts"]), 1)
+        self.assertLessEqual(
+            saved["active_time_seconds"],
+            saved["attempts"][0]["active_time_seconds"]
+            + phase["unassigned_active_time_seconds"] + 0.00001,
+        )
+
+    def test_inflight_active_time_reservation_survives_reload(self) -> None:
+        self.ledger.data["active_time_limit_seconds"] = 10
+        logical_id = self.ledger.logical(stage="research")
+        attempt_id = self.ledger.attempt(
+            logical_id, {"max_tokens": 8}, reserved_active_seconds=8
+        )
+        resumed = HarnessLedger(
+            self.ledger.path,
+            task_id="task-fixture",
+            budget_run_id="budget-fixture",
+        )
+        self.assertEqual(resumed.attempt_reservation(attempt_id), 8)
+        self.assertAlmostEqual(resumed.remaining_seconds(), 2, places=3)
+        self.assertFalse(resumed.snapshot()["usage_complete"])
+
+    def test_each_network_retry_is_a_separate_attempt(self) -> None:
+        calls = 0
+
+        def request() -> str:
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                raise URLError("fixture network failure")
+            return "fixture result"
+
+        with (harness_budget_context(self.ledger),
+              patch.object(time, "sleep", return_value=None)):
+            with observed_tool("fixture_search", stage="research"):
+                self.assertEqual(_net_retry(request), "fixture result")
+        saved = self.ledger.snapshot()
+        self.assertEqual(len(saved["logical_calls"]), 1)
+        self.assertEqual(len(saved["attempts"]), 2)
+        self.assertEqual([item["status"] for item in saved["attempts"]], ["failed", "finished"])
+        self.assertEqual(len(saved["tool_actions"]), 1)
+
+    def test_late_tool_result_is_not_returned_after_deadline(self) -> None:
+        release = threading.Event()
+        self.addCleanup(release.set)
+        self.ledger.data["active_time_limit_seconds"] = 0.04
+        self.ledger.save()
+
+        def slow() -> str:
+            release.wait(1)
+            return "late tool result"
+
+        returned: list[str] = []
+        with harness_budget_context(self.ledger):
+            with self.assertRaises(DeadlineExceeded):
+                with observed_tool("fixture_fetch", stage="research"):
+                    returned.append(run_tool_attempt(slow))
+        release.set()
+        saved = self.ledger.snapshot()
+        self.assertEqual(returned, [])
+        self.assertEqual(len(saved["attempts"]), 1)
+        self.assertEqual(saved["attempts"][0]["status"], "failed")
+        self.assertFalse(saved["attempts"][0]["usage_complete"])
+
+    def test_missing_model_usage_is_unknown_and_reservation_is_kept(self) -> None:
+        self.raw.messages.create.return_value = SimpleNamespace()
+        self.invoke(SimpleNamespace())
+        saved = self.ledger.snapshot()
+        attempt = saved["attempts"][0]
+        self.assertFalse(attempt["usage_complete"])
+        self.assertIsNone(attempt["usage"]["output_tokens"])
+        self.assertGreater(attempt["reserved_active_seconds"], 0)
+        self.assertFalse(saved["usage_complete"])
+
+    def test_cumulative_deadline_blocks_new_model_call(self) -> None:
+        self.ledger.data["active_time_limit_seconds"] = 1
+        self.ledger.data["active_time_seconds"] = 0.99
+        self.ledger.save()
+        self.raw.messages.create.side_effect = lambda **_: time.sleep(0.2)
+        with harness_budget_context(self.ledger):
+            with self.assertRaises(DeadlineExceeded):
+                llm._ObservedClient().messages.create(
+                    model="fixture",
+                    max_tokens=8,
+                    messages=[{"role": "user", "content": "fixture"}],
+                )
+        self.assertEqual(self.raw.messages.create.call_count, 1)
+        self.assertFalse(self.ledger.snapshot()["attempts"][0]["usage_complete"])
+
+
+if __name__ == "__main__":
+    unittest.main()

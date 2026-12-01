@@ -122,6 +122,30 @@ class JobRunnerTests(unittest.TestCase):
         self.prep.assert_not_called()
         self.publish.assert_not_called()
 
+    def test_outline_retry_reuses_exact_bound_material(self) -> None:
+        self.target = "测试领域::测试课"
+        catalog_store.record_action("outline_prep", self.target)
+        material = {
+            "subtopic": "测试课", "topic": "冻结主题", "_material_path": "materials/a.json",
+            "groups": [{"heading": "材料", "points": [{"text": "原始内容", "source_id": 1}]}],
+        }
+        binding = bind_material("outline_prep", self.target, material)
+        framework = {"topic": "测试领域", "courses": [{
+            "id": "test-course-outline", "title": "测试课", "goal": "goal",
+            "part": "篇一", "prereqs": [],
+        }]}
+        self._patch("app.agent.research.cached_framework").return_value = framework
+        self._patch("app.services.vault_sync.sync_outline")
+        self._patch("app.services.vault_sync.theme_area").return_value = "领域/篇一"
+        self._patch("app.job_runner._apply_outline_contract")
+        # This unit isolates the binding boundary; Research admission is tested separately.
+        admission = self._patch("app.agent.research.require_reviewed_material")
+        self.prep.return_value = {"ok": True, "course": {"id": binding["course_id"]}}
+
+        self.assertEqual(self._run("outline_prep"), 0)
+        self.assertEqual(self.prep.call_args.args[0], material)
+        admission.assert_called_once_with(material)
+
 
 if __name__ == "__main__":
     unittest.main()

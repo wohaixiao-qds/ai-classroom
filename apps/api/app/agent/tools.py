@@ -15,7 +15,9 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
+from app.core.call_budget import observed_tool, run_tool_action, run_tool_attempt
 from app.core.config import settings
+from app.core.deadline import DeadlineExceeded
 
 
 def _net_retry(fn: Any, *args: Any, attempts: int = 3, **kwargs: Any) -> Any:
@@ -25,7 +27,16 @@ def _net_retry(fn: Any, *args: Any, attempts: int = 3, **kwargs: Any) -> Any:
     last: Exception | None = None
     for i in range(attempts):
         try:
-            return fn(*args, **kwargs)
+            timeout = kwargs.get("timeout")
+            return run_tool_attempt(
+                lambda: fn(*args, **kwargs),
+                request={"retry_index": i, "timeout_seconds": timeout},
+                reserved_active_seconds=(
+                    float(timeout) if isinstance(timeout, (int, float)) else None
+                ),
+            )
+        except DeadlineExceeded:
+            raise
         except urllib.error.HTTPError:
             raise
         except (urllib.error.URLError, TimeoutError, ConnectionError, OSError) as exc:
@@ -166,7 +177,7 @@ def search_provider() -> str | None:
     return None
 
 
-def web_search(query: str, recency: str | None = None) -> str:
+def _web_search(query: str, recency: str | None = None) -> str:
     """联网搜索:按优先级逐引擎尝试,某引擎失败(余额耗尽/网络/配额)自动换下一个;
     认证/额度类 403 触发 TTL 熔断(期间跳过该引擎);query 结果短 TTL 缓存。
     E2E 缺陷#5:博查 403 余额耗尽时探针/单引擎直接死,而 AnySearch(匿名)/
@@ -194,7 +205,12 @@ def web_search(query: str, recency: str | None = None) -> str:
             "(搜索不可用:未配置任何搜索 key。请基于已有知识回答,并注明未经联网核实)")
 
 
-def web_search_multi(query: str, recency: str | None = None) -> str:
+def web_search(query: str, recency: str | None = None) -> str:
+    with observed_tool("web_search", stage="research", request={"recency": recency}):
+        return _web_search(query, recency)
+
+
+def _web_search_multi(query: str, recency: str | None = None) -> str:
     """多引擎合并观测(找资料 agent 用):博查中文生态 + AnySearch/Tavily 官方英文互补;
     单引擎失败不拖垮整体——把「社区视角」和「官方最新视角」都摆给模型。
     网络类失败每引擎自动重试 3 次(_net_retry);认证/额度 403 触发 TTL 熔断;
@@ -225,12 +241,17 @@ def web_search_multi(query: str, recency: str | None = None) -> str:
         parts.append(f"## 搜索引擎 {name}\n{r}")
     if timings:
         print(f"  ⏱ 搜索分项: {' | '.join(timings)}", flush=True)
-    result = "\n\n".join(parts) if parts else web_search(query, recency)
+    result = "\n\n".join(parts) if parts else _web_search(query, recency)
     _QUERY_CACHE[cache_key] = (time.time(), result)
     return result
 
 
-def read_notes(keyword: str) -> str:
+def web_search_multi(query: str, recency: str | None = None) -> str:
+    with observed_tool("web_search_multi", stage="research", request={"recency": recency}):
+        return _web_search_multi(query, recency)
+
+
+def _read_notes(keyword: str) -> str:
     """按关键词在知识库里找笔记(只读),返回匹配文件名+片段。"""
     kb: Path = settings.kb_dir
     if not kb.is_dir():
@@ -252,6 +273,12 @@ def read_notes(keyword: str) -> str:
     return "\n\n".join(hits) or f"(知识库中没有找到「{keyword}」相关笔记)"
 
 
+def read_notes(keyword: str) -> str:
+    return run_tool_action(
+        "read_notes", lambda: _read_notes(keyword), stage="tutor"
+    )
+
+
 # ---------------------------------------------------------------------------
 # 本地快照回读(T2.6,找资料 agent 专用)
 # 调研历史压缩后(T2.5),已抓网页正文退出对话历史,但全文持久化在抓取检查点
@@ -269,7 +296,7 @@ def set_snapshot_checkpoint(path: Path | str | None) -> None:
     _snapshot_checkpoint = Path(path) if path else None
 
 
-def read_snapshot(url: str, offset: int = 0, length: int = 4000) -> str:
+def _read_snapshot(url: str, offset: int = 0, length: int = 4000) -> str:
     """从当前调研的抓取检查点回读已保存正文[offset, offset+length)段落。
 
     纯本地文件读,任何路径都不触网;返回带 offset 标头(含总长与指纹前缀),
@@ -304,14 +331,28 @@ def read_snapshot(url: str, offset: int = 0, length: int = 4000) -> str:
     return f"{header}\n{chunk}{tail}"
 
 
-def fetch_page(url: str) -> str:
+def read_snapshot(url: str, offset: int = 0, length: int = 4000) -> str:
+    return run_tool_action(
+        "read_snapshot",
+        lambda: _read_snapshot(url, offset, length),
+        stage="research",
+    )
+
+
+def _fetch_page(url: str) -> str:
     """抓网页正文:优先 AnySearch 提取(干净 Markdown),失败回落本地剥标签(截断防超上下文)。
 
     返回体强制带 [标题|URL] 头——调用方(找资料 agent)引用内容时一定拿得到出处。
     网络类失败自动重试 3 次(_net_retry),不烧 agent 轮次。
     """
     try:
-        return anysearch_extract(url)
+        return run_tool_attempt(
+            lambda: anysearch_extract(url),
+            request={"provider": "anysearch_extract", "timeout_seconds": 30},
+            reserved_active_seconds=30,
+        )
+    except DeadlineExceeded:
+        raise
     except Exception:  # noqa: BLE001 提取服务不可用/不支持该页 → 本地剥标签兜底
         pass
     req = urllib.request.Request(
@@ -339,6 +380,11 @@ def fetch_page(url: str) -> str:
     return f"[{title} | {url}]\n{body[:8000]}"
 
 
+def fetch_page(url: str) -> str:
+    with observed_tool("fetch_page", stage="research", request={}):
+        return _fetch_page(url)
+
+
 # 暴露给 LLM 的工具 schema(Anthropic tools 格式)
 TOOLS = [
     {
@@ -362,7 +408,7 @@ TOOLS = [
 ]
 
 
-def emit_call(name: str, args: dict) -> None:
+def emit_call(name: str, args: dict[str, Any]) -> None:
     """工具在飞提示(纯观测,不改执行):python -u 实时进任务日志,页面 JobFeed 可见。
     参数摘要取第一个值截断——够认出在干什么,不刷屏。"""
     val = next(iter(args.values()), "") if args else ""
@@ -370,7 +416,7 @@ def emit_call(name: str, args: dict) -> None:
     print(f"  ↳ {name}({s[:60]}{'…' if len(s) > 60 else ''})", flush=True)
 
 
-def execute_tool(name: str, args: dict) -> str:
+def execute_tool(name: str, args: dict[str, Any]) -> str:
     """工具派发:名字 → 函数。未知工具返回提示(不崩,模型会自我纠正)。"""
     emit_call(name, args)
     if name == "web_search":

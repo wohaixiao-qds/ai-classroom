@@ -14,12 +14,42 @@ import json
 import os
 import signal
 import sys
+import time
+from pathlib import Path
 from typing import Any
 
-from app.core.catalog_store import _conn, latest_job, set_status
-from app.core.config import settings
-from app.core.job_progress import emit_progress, reset_job_context, set_job_context
-from app.core.job_store import bind_material, check_plan, ensure_active, get_binding
+
+def _harness_bootstrap() -> dict[str, Any] | None:
+    """Validate explicit roots and the bounded pipe before importing application modules."""
+    if len(sys.argv) < 2 or sys.argv[1] not in {"--harness-step", "--harness-run"}:
+        return None
+    if (len(sys.argv) != 4 or any(len(value) != 32 or any(c not in "0123456789abcdef"
+            for c in value) for value in sys.argv[2:])):
+        raise SystemExit("invalid Harness worker identity")
+    for name in ("DATA_DIR", "COURSES_DIR", "TRACES_DIR", "KB_DIR", "HARNESS_LEDGER_ROOT"):
+        value = os.environ.get(name, "")
+        path = Path(value)
+        if (not value or not path.is_absolute() or str(path.resolve()) != value
+                or any(part.is_symlink() for part in (path, *path.parents))):
+            raise SystemExit("missing or unsafe explicit Harness worker root: " + name)
+    raw = sys.stdin.buffer.read(1_000_001)
+    if not raw or len(raw) > 1_000_000:
+        raise SystemExit("missing or oversized Harness handoff")
+    payload = json.loads(raw)
+    if (not isinstance(payload, dict) or payload.get("attempt_id") != sys.argv[3]
+            or not isinstance(payload.get("plan"), dict)
+            or payload["plan"].get("task_id") != sys.argv[2]):
+        raise SystemExit("Harness pipe identity differs from the registered child")
+    return payload
+
+
+_HARNESS_PAYLOAD = _harness_bootstrap()
+
+if _HARNESS_PAYLOAD is None:
+    from app.core.catalog_store import _conn, latest_job, set_status
+    from app.core.config import settings
+    from app.core.job_progress import emit_progress, reset_job_context, set_job_context
+    from app.core.job_store import bind_material, check_plan, ensure_active, get_binding
 
 
 def _action_id() -> int | None:
@@ -82,6 +112,24 @@ def _bound_prep(kind: str, target: str, material: dict[str, Any],
         if course.get("id") != cid or (owner and owner != binding["id"]):
             raise ValueError("绑定课件归属不匹配,拒绝续写")
         print(f"恢复绑定课件 {cid} (binding={binding['id']})")
+        from app.core.prep_state import capability, state_path
+
+        if state_path(binding).exists():
+            recovery = capability(binding)
+            if (recovery["phase"] == "ready_to_publish"
+                    and recovery["resume_policy"] == "continue_checkpoint"):
+                from app.services.publication import assert_publishable
+
+                assert_publishable(course)
+                return {"ok": True, "course": course, "already_reviewed": True}
+            if (recovery["phase"] in {"ready_for_final_review", "final_review_pending"}
+                    and recovery["resume_policy"] in {"continue_checkpoint", "retry_review"}):
+                from app.agent.prep import MAX_PREP_SECONDS, _load
+
+                saved = _load(_plan_path(cid)) or {}
+                elapsed = saved.get("runtime", {}).get("elapsed_s", MAX_PREP_SECONDS)
+                return {"ok": True, "course": course,
+                        "deadline": time.perf_counter() + max(0, MAX_PREP_SECONDS - elapsed)}
     emit_progress("material", "completed", "课程材料已绑定；恢复时沿用固定材料")
     emit_progress("plan", "running", "核对已有规划并准备课程章节" if resume else "规划课程章节")
     result = run_prep(material, prev_subtopic=prev, resume_course_id=resume, job_binding=binding,
@@ -222,20 +270,22 @@ def _run_task() -> str:
             material = cached if cached is not None else research_material(
                 topic, course_title, research_context=research_context
             )
-        material = dict(material, _outline_course_id=outline_course["id"], _outline_topic=topic)
-        require_reviewed_material(material)
-        # 写回落点=大纲篇目录:topic = 领域/主题/篇(归一后即 vault 真实目录)
-        area = theme_area(fw)
-        if area:
-            part = str(outline_course.get("part") or "").strip()
-            material["topic"] = f"{area} / {part}" if part else area
-        else:
-            # 兜底:vault 不可用时退回待探行归位(老机制)
-            from app.services.catalog import find_todo_area
+        if binding is None:
+            material = dict(material, _outline_course_id=outline_course["id"],
+                            _outline_topic=topic)
+            # 写回落点=大纲篇目录:topic = 领域/主题/篇(归一后即 vault 真实目录)
+            area = theme_area(fw)
+            if area:
+                part = str(outline_course.get("part") or "").strip()
+                material["topic"] = f"{area} / {part}" if part else area
+            else:
+                # 兜底:vault 不可用时退回待探行归位(老机制)
+                from app.services.catalog import find_todo_area
 
-            fallback = find_todo_area(course_title)
-            if fallback:
-                material["topic"] = fallback
+                fallback = find_todo_area(course_title)
+                if fallback:
+                    material["topic"] = fallback
+        require_reviewed_material(material)
         prereq_ids = list(outline_course.get("prereqs", []))
         titles_by_id = {c["id"]: c["title"] for c in fw["courses"]}
         prereq_titles = [titles_by_id[pid] for pid in prereq_ids if pid in titles_by_id]
@@ -288,7 +338,8 @@ def _run_task() -> str:
             material = cached if cached is not None else research_material(
                 target, entry_title, research_context=research_context
             )
-        material = dict(material, _outline_course_id=entry["id"], _outline_topic=target)
+        if binding is None:
+            material = dict(material, _outline_course_id=entry["id"], _outline_topic=target)
         require_reviewed_material(material)
         # 写回落点=大纲篇目录;vault 不可用时退回待探行归位(老机制)
         area = theme_area(fw)
@@ -298,7 +349,7 @@ def _run_task() -> str:
             from app.services.catalog import find_todo_area
 
             new_topic = find_todo_area(entry_title) or find_todo_area(target)
-        if new_topic and new_topic != material.get("topic"):
+        if binding is None and new_topic and new_topic != material.get("topic"):
             material["topic"] = new_topic
             import json as _json
             from pathlib import Path as _Path
@@ -316,7 +367,9 @@ def _run_task() -> str:
 
     if not result.get("ok"):
         # 软着陆只保留中间产物,不等于合格交付;由入口统一记 failed。
-        raise RuntimeError("备课未通过校验(软着陆),产物在 courses/ 可人工接着审")
+        from app.core.prep_state import PrepStopped
+
+        raise PrepStopped(result)
     course = result["course"]
     emit_progress("write", "completed", "规划章节已交付，结构验收通过",
                   current=len(course.get("sections", [])), total=len(course.get("sections", [])))
@@ -327,16 +380,17 @@ def _run_task() -> str:
 
         assert outline_course is not None  # 两个入口均已验证大纲课程存在
         _apply_outline_contract(course, fw, outline_course, topic)
-        _course_path(str(course["id"])).write_text(
-            json.dumps(course, ensure_ascii=False, indent=2), encoding="utf-8",
-        )
+        from app.core.artifacts import atomic_json
+
+        atomic_json(_course_path(str(course["id"])), course)
 
     from app.services.publication import ensure_publication
     from app.services.tts_compile import publish_courses
 
     emit_progress("review", "running", "开始最终课件证据与自动语义审查")
-    course = ensure_publication(
+    course = course if result.get("already_reviewed") else ensure_publication(
         course, material,
+        deadline=result.get("deadline"),
         learning_goal=str(outline_course.get("goal") or "")
         if kind in ("outline_prep", "request_research") and outline_course else "",
         job_binding={**(get_binding(kind, target) or {}), "action_id": _action_id()},
@@ -363,11 +417,48 @@ def _run_task() -> str:
             + (f";出圈 {len(r['unplaceable'])} 门" if r["unplaceable"] else "")
         )
     except Exception as e:  # noqa: BLE001 归位失败不影响交付
-        print(f"归位失败(不影响交付): {e}")
+        print(f"归位失败(不影响交付): {type(e).__name__}")
     return str(course["id"])
 
 
 def _main() -> int:
+    if _HARNESS_PAYLOAD is not None:
+        replay_context = None
+        replay_path = os.environ.get("H8_SOURCE_REPLAY_PATH")
+        if replay_path:
+            from frozen_replay import FrozenSources
+
+            replay = FrozenSources(Path(replay_path), os.environ["H8_SOURCE_REPLAY_SHA256"])
+            replay_context = replay.installed()
+
+        from app.services.harness_runtime import (
+            run_attached_harness_chain,
+            run_attached_harness_step,
+        )
+
+        try:
+            if replay_context is None:
+                run = (run_attached_harness_chain if sys.argv[1] == "--harness-run"
+                       else run_attached_harness_step)
+                settled = run(
+                    _HARNESS_PAYLOAD, ledger_root=Path(os.environ["HARNESS_LEDGER_ROOT"]))
+            else:
+                with replay_context:
+                    run = (run_attached_harness_chain if sys.argv[1] == "--harness-run"
+                           else run_attached_harness_step)
+                    settled = run(
+                        _HARNESS_PAYLOAD, ledger_root=Path(os.environ["HARNESS_LEDGER_ROOT"]))
+            if sys.argv[1] == "--harness-run":
+                from app.core.harness_store import get_task
+
+                task = get_task(_HARNESS_PAYLOAD["plan"]["task_id"])
+                print("HARNESS_RUN: " + str(task["status"]))
+                return 0 if task["status"] == "ready_to_preview" else 1
+            print("HARNESS_STEP: " + str(settled["status"]))
+            return 0 if settled["status"] == "succeeded" else 1
+        except Exception as error:  # noqa: BLE001 worker diagnostics must omit pipe capabilities
+            print("HARNESS_STEP_FAILED: " + type(error).__name__)
+            return 1
     signal.signal(signal.SIGTERM, _on_cancel)
     action_id = _action_id()
     try:
@@ -375,15 +466,18 @@ def _main() -> int:
             detail = _run()
         except Exception as e:  # noqa: BLE001 后台任务异常必须落状态
             from app.core.job_events import events_for, record_event
+            from app.core.llm import describe_call_error
 
+            diagnostic = describe_call_error(e)
+            detail = (f"模型服务失败:{diagnostic['kind']}" if diagnostic else str(e))
             events = events_for(sys.argv[1], sys.argv[2])
             current = next((event for event in reversed(events)
                             if event["action_id"] == action_id), None)
             if current and current["status"] != "completed":
-                record_event(sys.argv[1], sys.argv[2], current["stage"], "failed", str(e),
+                record_event(sys.argv[1], sys.argv[2], current["stage"], "failed", detail,
                              action_id=action_id)
-            set_status(sys.argv[2], "failed", str(e)[:200], action_id=action_id)
-            print(f"FAILED: {e}")
+            set_status(sys.argv[2], "failed", detail[:200], action_id=action_id)
+            print(f"FAILED: {detail}")
             return 1
         set_status(sys.argv[2], "done", detail, action_id=action_id)
         print(f"DONE: {detail}")

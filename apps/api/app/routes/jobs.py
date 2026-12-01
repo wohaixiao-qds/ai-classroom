@@ -6,7 +6,7 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query
 
 from app.core.catalog_store import set_status
 from app.schemas.jobs import JobDetail, JobOperation, JobSummary, Kind
@@ -70,4 +70,15 @@ def job_delete(kind: Kind, target: str) -> dict[str, object]:
     try:
         return job_lifecycle.delete_job(kind, target)
     except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@router.post("/jobs/restart", response_model=JobOperation)
+def job_restart(kind: Kind, target: str,
+                expected_action_id: int = Query(ge=1)) -> dict[str, object]:
+    try:
+        return job_lifecycle.restart_job(kind, target, expected_action_id)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except (ValueError, RuntimeError) as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc

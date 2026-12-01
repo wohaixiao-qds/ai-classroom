@@ -1,9 +1,11 @@
 """生成任务的共享 HTTP 响应契约。"""
 from __future__ import annotations
 
-from typing import Literal
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict, Field
+
+from app.schemas.harness import LearningContract
 
 Kind = Literal["request_prep", "request_research", "outline_prep"]
 
@@ -18,6 +20,12 @@ class JobSummary(BaseModel):
     created_at: str
     course_id: str | None
     can_resume: bool
+    phase: str | None = None
+    stop_code: str | None = None
+    resume_policy: str = "continue_checkpoint"
+    issues: list[str] = Field(default_factory=list)
+    artifact_locations: dict[str, str] = Field(default_factory=dict)
+    remaining_budget: dict[str, int | float | bool | None] = Field(default_factory=dict)
 
 
 class JobEvent(BaseModel):
@@ -31,11 +39,20 @@ class JobEvent(BaseModel):
     total: int | None
 
 
+class JobRunHistory(BaseModel):
+    binding_id: str
+    course_id: str
+    last_action_id: int
+    next_action_id: int
+    archived_at: str
+
+
 class JobDetail(BaseModel):
     job: JobSummary
     events: list[JobEvent]
     attempts: int
     history_recorded: bool
+    previous_runs: list[JobRunHistory] = Field(default_factory=list)
 
 
 class JobOperation(BaseModel):
@@ -43,3 +60,199 @@ class JobOperation(BaseModel):
     status: str
     note: str
     action_id: int | None
+
+
+# H6 exposes the existing H5 plan, not a second client-owned lifecycle. Its
+# complete, content-addressed shape is round-tripped for idempotent retries.
+class HarnessHTTPModel(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+
+HarnessHash = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+HarnessText = Annotated[str, Field(min_length=1, max_length=2000)]
+HarnessKey = Annotated[str, Field(min_length=1, max_length=128)]
+
+
+class HarnessWorkDecision(HarnessHTTPModel):
+    work_item_id: str
+    work_key_hash: str
+    kind: str
+    status: str
+    decision: Literal["reuse", "review_only", "revise", "blocked", "inspect"]
+    reason_code: str | None
+    source_hashes: dict[str, str | None]
+    local_resources: dict[str, Any] | None
+
+
+class HarnessPlanAttempt(HarnessHTTPModel):
+    attempt_id: str
+    work_item_id: str
+    status: str
+    owner_epoch: int
+    action_id: int | None
+    usage_complete: bool | None
+    active_time_seconds: float | None
+
+
+class HarnessRecoveryPlan(HarnessHTTPModel):
+    schema_version: Literal[1]
+    task_id: str
+    task_status: str
+    revision_id: str
+    active_revision_id: str | None
+    contract_hash: str
+    expected_owner_epoch: int
+    legacy_action_id: int | None
+    legacy_binding_id: str | None
+    budget_run_id: str | None
+    budget_time_limit_seconds: int | None
+    # JSON.stringify drops the .0 suffix. Restore the Runtime's float-valued
+    # time fields before verifying its canonical plan hash on a browser retry.
+    budget_time_used_seconds: float | None
+    remaining_active_seconds: float
+    status: str
+    next_action: str
+    reason_code: str | None
+    local_budget: dict[str, Any] | None
+    work_items: list[HarnessWorkDecision]
+    attempts: list[HarnessPlanAttempt]
+    snapshot_hash: str
+    plan_hash: HarnessHash
+
+
+class HarnessContractReview(HarnessHTTPModel):
+    contract: LearningContract
+    contract_hash: HarnessHash
+
+
+class HarnessConfirmation(HarnessHTTPModel):
+    contract: LearningContract
+    expected_contract_hash: HarnessHash
+    confirmed: Literal[True]
+    confirmed_by: HarnessText
+    reason: HarnessText
+    idempotency_key: HarnessKey
+
+
+class HarnessTaskCreate(HarnessConfirmation):
+    project_key: HarnessKey
+
+
+class HarnessPlanRequest(HarnessHTTPModel):
+    plan: HarnessRecoveryPlan
+    idempotency_key: HarnessKey
+
+
+class HarnessBudgetRequest(HarnessPlanRequest):
+    active_time_increment_seconds: int = Field(strict=True, gt=0)
+    authorized_by: HarnessText
+    reason: HarnessText
+    confirmed: Literal[True]
+
+
+class HarnessRevisionRequest(HarnessConfirmation):
+    plan: HarnessRecoveryPlan
+
+
+class HarnessCancelRequest(HarnessHTTPModel):
+    expected_revision_id: HarnessKey
+    expected_owner_epoch: int = Field(strict=True, ge=0)
+
+
+class HarnessReconcileRequest(HarnessHTTPModel):
+    attempt_id: HarnessKey
+    expected_owner_epoch: int = Field(strict=True, ge=0)
+
+
+class HarnessPreviewDecision(HarnessCancelRequest):
+    expected_candidate_hash: HarnessHash
+    decided_by: HarnessText
+    idempotency_key: HarnessKey
+    decision: Literal["confirmed", "rejected"]
+    reason: HarnessText
+
+
+class HarnessTaskSummary(HarnessHTTPModel):
+    task_id: str
+    project_key: str
+    goal: str
+    status: str
+    revision_id: str
+    revision_no: int
+    active_revision_id: str | None
+    contract_version: int
+    created_at: str
+    updated_at: str
+
+
+class HarnessWorkView(HarnessHTTPModel):
+    work_item_id: str
+    kind: str
+    status: str
+    decision: str
+    inherit_reason: str
+    candidate_hash: str | None
+    accepted_hash: str | None
+    stop_code: str | None
+
+
+class HarnessBudgetView(HarnessHTTPModel):
+    budget_run_id: str
+    ordinal: int
+    status: str
+    authorized_seconds: int
+    used_seconds: float
+    unknown_worker_attempts: int
+
+
+class HarnessResources(HarnessHTTPModel):
+    current_budget_run_id: str | None
+    current_authorized_seconds: int
+    current_used_seconds: float
+    remaining_active_seconds: float
+    task_authorized_seconds: int
+    task_used_seconds: float
+    reserved_active_seconds: float
+    logical_calls: int
+    request_attempts: int
+    usage_unknown: bool
+    balance_verified: bool
+    # Global call/attempt/token limits have not been calibrated by H8.
+    call_limit: None = None
+    attempt_limit: None = None
+    budgets: list[HarnessBudgetView]
+
+
+class HarnessPreviewView(HarnessHTTPModel):
+    revision_id: str
+    owner_epoch: int
+    candidate_hash: str
+    url: str
+
+
+class HarnessTaskDetail(HarnessHTTPModel):
+    task: HarnessTaskSummary
+    contract: LearningContract
+    plan: HarnessRecoveryPlan
+    work_items: list[HarnessWorkView]
+    resources: HarnessResources
+    capabilities: list[Literal[
+        "continue", "new_budget", "new_revision", "cancel", "reconcile", "preview",
+    ]]
+    stop_code: str | None
+    next_step: str
+    preview: HarnessPreviewView | None
+    reconcile_attempt: HarnessReconcileRequest | None
+
+
+class HarnessOperationResult(HarnessHTTPModel):
+    ok: bool = True
+    created: bool
+    task_id: str
+    status: str
+    note: str
+
+
+class HarnessHTTPError(HarnessHTTPModel):
+    code: str
+    message: str

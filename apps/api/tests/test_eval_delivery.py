@@ -5,11 +5,14 @@ from __future__ import annotations
 import copy
 import json
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock, patch
+
+from test_prep_recovery import located_material, supported_review
 
 from app import job_runner
 from app.agent import prep
@@ -46,6 +49,10 @@ class EvalDeliveryTests(unittest.TestCase):
             "question": "设计工具描述的对照实验",
             "pass_rule": "固定模型与任务,只改描述,重复试验",
         }
+        self.material = located_material()
+        plan_review = patch("app.services.publication.review_claims", side_effect=supported_review)
+        plan_review.start()
+        self.addCleanup(plan_review.stop)
 
     def review(
         self, responses: list[Any], claims: list[dict[str, str]]
@@ -81,13 +88,26 @@ class EvalDeliveryTests(unittest.TestCase):
         self.assertEqual(result["items"][0]["verdict"], "unreviewed")
 
     def test_failed_batch_does_not_discard_other_batches(self) -> None:
-        # 整批超时 → 整批重试成功(4 块收);第 5 块单独补审成功。
-        result, client = self.review(
-            [TimeoutError(),
-             reply([verdict("0"), verdict("1"), verdict("2"), verdict("3")]),
-             reply([verdict("4")])],
-            [{"id": str(i)} for i in range(5)],
-        )
+        # 所有批次先首审,之后才消耗共享重试池。
+        failures: list[bool] = []
+        first_pass = threading.Event()
+        client = MagicMock()
+        client.with_options.return_value = client
+
+        def judge(**kwargs: Any) -> SimpleNamespace:
+            batch = json.loads(kwargs["messages"][0]["content"].split("待审数据:\n")[1])
+            if batch[0]["id"] == "0" and not failures:
+                failures.append(True)
+                raise TimeoutError()
+            if batch[0]["id"] == "4":
+                first_pass.set()
+            else:
+                self.assertTrue(first_pass.is_set())
+            return reply([verdict(item["id"]) for item in batch])
+
+        client.messages.create.side_effect = judge
+        with patch.object(evidence_review, "get_llm_client", return_value=client):
+            result = evidence_review.review_claims([{"id": str(i)} for i in range(5)])
         self.assertTrue(all(i["verdict"] == "supported" for i in result["items"]))
         self.assertEqual(result["attempts"][0]["error"], "TimeoutError")
 
@@ -98,7 +118,8 @@ class EvalDeliveryTests(unittest.TestCase):
             client.assert_not_called()
 
     def test_goal_plan_cannot_fall_back_to_material_only_template(self) -> None:
-        _, dispatch, state = prep._make_tools([], learning_goal="设计一个实验")
+        _, dispatch, state = prep._make_tools([], learning_goal="设计一个实验",
+                                               material=self.material)
         for _ in range(4):
             self.assertIn("goal_check", dispatch["submit_plan"]({"sections": self.plan}))
         self.assertIsNone(state["plan"])
@@ -169,7 +190,7 @@ class EvalDeliveryTests(unittest.TestCase):
         self.assertEqual([d["id"] for d in result["meta"]["depends_on"]], ["own"])
 
     def test_legacy_goal_upgrade_preserves_original_contract(self) -> None:
-        _, dispatch, state = prep._make_tools([], learning_goal="设计实验")
+        _, dispatch, state = prep._make_tools([], learning_goal="设计实验", material=self.material)
         state["required_plan"] = copy.deepcopy(self.plan)
         proposed = copy.deepcopy(self.plan)
         proposed[0]["goal_check"] = self.check
@@ -181,7 +202,10 @@ class EvalDeliveryTests(unittest.TestCase):
 
     def test_resume_inherits_goal_and_receives_authoritative_entry_context(self) -> None:
         self.plan[0]["goal_check"] = self.check
-        prep._save_plan("sample", self.plan, [], learning_goal="设计实验")
+        _, _, runtime = prep._make_tools([], learning_goal="设计实验", material=self.material)
+        runtime["section_budgets"] = prep._allocate_sections(
+            self.plan, runtime["allocation_seconds"])
+        prep._save_plan("sample", self.plan, [], learning_goal="设计实验", runtime=runtime)
         prep._course_path("sample").write_text(json.dumps({"id": "sample", "sections": []}))
         client = MagicMock()
         client.with_options.return_value = client
@@ -189,12 +213,11 @@ class EvalDeliveryTests(unittest.TestCase):
             content=[], stop_reason="end_turn", usage=SimpleNamespace(),
         )
         with (patch.object(prep, "get_llm_client", return_value=client),
-              patch.object(prep, "_course_brief", return_value="旧课:不应成为入口先修"),
-              patch.object(prep, "MAX_TURNS", 1)):
-            prep.run_prep({"groups": []}, resume_course_id="sample", source="test",
+              patch.object(prep, "_course_brief", return_value="旧课:不应成为入口先修")):
+            prep.run_prep(self.material, resume_course_id="sample", source="test",
                           prerequisite_titles=[])
         prompt = client.messages.create.call_args.kwargs["messages"][0]["content"]
-        self.assertIn("大纲学习目标(交付约束):设计实验", prompt)
-        self.assertIn("无,这是独立入口课", prompt)
+        self.assertIn("本课学习目标:设计实验", prompt)
+        self.assertIn("大纲指定的唯一先修课程:无", prompt)
         tool_names = [t["name"] for t in client.messages.create.call_args.kwargs["tools"]]
         self.assertNotIn("submit_plan", tool_names)
