@@ -562,7 +562,7 @@ class HarnessPreviewTests(unittest.TestCase):
     def test_runtime_rebuild_after_delivery_uses_explicit_new_contract(self) -> None:
         ready, task_id, preview_hash = self._build_accepted_graph()
         old_revision = str(ready["current_revision_id"])
-        harness_runtime.confirm_preview(
+        harness_store.confirm_preview(
             task_id=task_id,
             expected_revision_id=old_revision,
             expected_owner_epoch=self._epoch(ready["owner_epoch"]),

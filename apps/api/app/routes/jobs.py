@@ -57,6 +57,7 @@ def job_detail(kind: Kind, target: str) -> dict[str, object]:
 
 @router.post("/jobs/resume", response_model=JobOperation)
 def job_resume(kind: Kind, target: str) -> dict[str, object]:
+    """Legacy checkpoint/review continuation; never authorizes Harness resources or a Revision."""
     try:
         return job_lifecycle.resume_job(kind, target)
     except LookupError as exc:
@@ -76,6 +77,7 @@ def job_delete(kind: Kind, target: str) -> dict[str, object]:
 @router.post("/jobs/restart", response_model=JobOperation)
 def job_restart(kind: Kind, target: str,
                 expected_action_id: int = Query(ge=1)) -> dict[str, object]:
+    """Legacy ended-run restart with action CAS; not a Harness new-budget/revision alias."""
     try:
         return job_lifecycle.restart_job(kind, target, expected_action_id)
     except LookupError as exc:

@@ -117,7 +117,9 @@ QUIZ_FAIRNESS_RULE = (
 )
 
 
-def parse_json_reply(text: str) -> dict[str, Any] | None:
+def parse_json_reply(
+    text: str, *, diagnostic: dict[str, Any] | None = None,
+) -> dict[str, Any] | None:
     """模型回复 → JSON 对象;容忍 ```json 围栏与前置废话(找 {…} 截取),
     零文本/坏 JSON/非对象一律返回 None,兜底语义由调用方定(重试/skipped/报错)。
     """
@@ -126,9 +128,19 @@ def parse_json_reply(text: str) -> dict[str, Any] | None:
         t = t.strip("`").removeprefix("json").strip()
     start, end = t.find("{"), t.rfind("}")
     if start < 0 or end <= start:
+        if diagnostic is not None:
+            diagnostic.update(code="json_object_missing", message="Expected a JSON object")
         return None
     try:
         d = json.loads(t[start : end + 1])
-    except json.JSONDecodeError:
+    except json.JSONDecodeError as error:
+        if diagnostic is not None:
+            diagnostic.update(code="invalid_json", message=error.msg,
+                              line=error.lineno, column=error.colno, position=error.pos,
+                              position_basis="extracted_json_object",
+                              excerpt=t[start + max(0, error.pos - 80):
+                                        start + error.pos + 80])
         return None
+    if not isinstance(d, dict) and diagnostic is not None:
+        diagnostic.update(code="json_object_required", message="Expected a JSON object")
     return d if isinstance(d, dict) else None

@@ -59,6 +59,13 @@ const SKIP: Record<string, string> = {
 const percent = (value: number | null | undefined) => value == null ? "—" : `${value}%`;
 const countText = (counts: Record<string, number>, names: Record<string, string>) =>
   Object.entries(counts).map(([key, n]) => `${names[key] ?? key} ${n}`).join(" · ");
+const duration = (value: number | null | undefined) => value == null ? "未知" : `${value}s`;
+function knownSum(values: (number | null | undefined)[]) {
+  const known = values.filter((value): value is number => typeof value === "number" && Number.isFinite(value));
+  return { sum: known.reduce((sum, value) => sum + value, 0), known: known.length, unknown: values.length - known.length };
+}
+const knownValue = (total: ReturnType<typeof knownSum>, unit = "", decimals = 0) =>
+  total.known ? `${total.sum.toFixed(decimals)}${unit}` : "未知";
 
 export function EvalPage() {
   const [data, setData] = useState<Data | null>(null);
@@ -282,7 +289,8 @@ function TraceRow({ trace: t }: { trace: Trace }) {
         {t.verdict && <p>批改：{t.verdict} · 原始分 {t.raw_score ?? "未知"} / 应用分 {t.score ?? "未知"}{t.tutored && " · 辅导保底"}</p>}
         {t.research_outline && <p>大纲：{t.research_outline.sourced_courses} / {t.research_outline.courses} 门课有来源 · {t.research_outline.sources} 个来源</p>}
         {t.research_evidence && <p>原料证据：{t.research_evidence.matched} / {t.research_evidence.total} 条引用命中正文 · 已审 {t.research_evidence.reviewed} 条 · {countText(t.research_evidence.verdicts, VERDICT)}{t.research_evidence.review_error && ` · 审查错误: ${t.research_evidence.review_error}`}</p>}
-        {t.research_cost && <p>调研成本：模型 {t.research_cost.generation_s}s · 工具 {t.research_cost.tool_s}s · 审查 {t.research_cost.review_s}s · in {t.research_cost.total_usage.input_tokens ?? 0} / out {t.research_cost.total_usage.output_tokens ?? 0} tokens</p>}
+        {t.research_cost && <div className="space-y-1"><p>调研成本：模型 {duration(t.research_cost.generation_s)} · 工具 {duration(t.research_cost.tool_s)} · 审查 {duration(t.research_cost.review_s)}</p><p>总模型用量：in {t.research_cost.total_usage?.input_tokens ?? "未知"} / out {t.research_cost.total_usage?.output_tokens ?? "未知"} tokens · 其中审查 in {t.research_cost.review_usage?.input_tokens ?? "未知"} / out {t.research_cost.review_usage?.output_tokens ?? "未知"} tokens</p></div>}
+        {t.stage === "research" && !t.research_cost && <p className="text-muted-foreground">调研成本未记录，耗时与模型用量未知。</p>}
         {!!t.answer && <p className="break-words leading-relaxed whitespace-pre-wrap">{t.answer}</p>}
         <p className="break-all font-mono text-xs text-muted-foreground">run {t.run_id ?? "旧记录"} · 模型 {t.versions?.model ?? "未知"} · 规则 {t.versions?.eval ?? "未知"}<br />prompt {t.versions?.prompt_hash?.slice(0, 12) ?? "未知"} · context {t.versions?.context_hash?.slice(0, 12) ?? "未知"} · source {t.source}</p>
       </div>
@@ -305,11 +313,13 @@ function ResearchSection({ traces }: { traces: Trace[] }) {
   const sourcedCourses = outlines.reduce((sum, item) => sum + item.sourced_courses, 0);
   const outlineCourses = outlines.reduce((sum, item) => sum + item.courses, 0);
   const sourceCount = outlines.reduce((sum, item) => sum + item.sources, 0);
-  const generationS = costs.reduce((sum, item) => sum + item.generation_s, 0);
-  const toolS = costs.reduce((sum, item) => sum + item.tool_s, 0);
-  const reviewS = costs.reduce((sum, item) => sum + item.review_s, 0);
-  const inputTokens = costs.reduce((sum, item) => sum + (item.total_usage.input_tokens ?? 0), 0);
-  const outputTokens = costs.reduce((sum, item) => sum + (item.total_usage.output_tokens ?? 0), 0);
+  const generationS = knownSum(traces.map((trace) => trace.research_cost?.generation_s));
+  const toolS = knownSum(traces.map((trace) => trace.research_cost?.tool_s));
+  const reviewS = knownSum(traces.map((trace) => trace.research_cost?.review_s));
+  const inputTokens = knownSum(traces.map((trace) => trace.research_cost?.total_usage?.input_tokens));
+  const outputTokens = knownSum(traces.map((trace) => trace.research_cost?.total_usage?.output_tokens));
+  const reviewInputTokens = knownSum(traces.map((trace) => trace.research_cost?.review_usage?.input_tokens));
+  const reviewOutputTokens = knownSum(traces.map((trace) => trace.research_cost?.review_usage?.output_tokens));
   const toolCalls = traces.flatMap((trace) => trace.tool_calls ?? []);
   const fetchCalls = toolCalls.filter((tool) => tool.name === "fetch_page");
   const reusedFetches = fetchCalls.filter((tool) => tool.reused_from_call != null).length;
@@ -327,12 +337,13 @@ function ResearchSection({ traces }: { traces: Trace[] }) {
             <Metric label="审查结论" value={countText(verdicts, VERDICT) || "—"} hint="supported 仍需人工抽查，不等于事实已证实" />
             <Metric label="抓取复用 / 失败" value={`${reusedFetches} / ${failedFetches}`} hint={`${fetchCalls.length} 次 fetch_page；同轮重复 URL 会复用快照`} />
             <Metric label="来源快照" value={sourceCount || "—"} hint="大纲阶段记录的 URL 与正文 SHA-256" />
-            <Metric label="总模型用量" value={`${inputTokens} / ${outputTokens}`} hint="Research generation + evidence review · in / out tokens" />
-            <Metric label="耗时拆分" value={`${generationS.toFixed(1)}s`} hint={`模型 ${generationS.toFixed(1)}s · 工具 ${toolS.toFixed(1)}s · 审查 ${reviewS.toFixed(1)}s`} />
+            <Metric label="已知模型用量" value={`${knownValue(inputTokens)} / ${knownValue(outputTokens)}`} hint={`Research generation + evidence review · in / out tokens；输入未知 ${inputTokens.unknown} 条，输出未知 ${outputTokens.unknown} 条`} />
+            <Metric label="已知耗时拆分" value={knownValue(generationS, "s", 1)} hint={`模型 ${knownValue(generationS, "s", 1)}（未知 ${generationS.unknown} 条）· 工具 ${knownValue(toolS, "s", 1)}（未知 ${toolS.unknown} 条）· 审查 ${knownValue(reviewS, "s", 1)}（未知 ${reviewS.unknown} 条）`} />
           </div>
           <div className="mt-3 flex flex-wrap gap-x-5 gap-y-1 text-sm text-muted-foreground">
             <span className="inline-flex items-center gap-1"><ShieldCheck size={14} /> 证据审查是发布前质量门，不会自动替代作者确认</span>
-            <span className="inline-flex items-center gap-1"><Timer size={14} /> 已记录 {costs.length} 次调研成本</span>
+            <span className="inline-flex items-center gap-1"><Timer size={14} /> 已记录 {costs.length} / {traces.length} 次调研成本，缺少成本记录 {traces.length - costs.length} 条；未知用量不计作零</span>
+            <span>已知审查用量：in {knownValue(reviewInputTokens)} / out {knownValue(reviewOutputTokens)} tokens · 输入未知 {reviewInputTokens.unknown} 条，输出未知 {reviewOutputTokens.unknown} 条</span>
           </div>
         </>
       )}

@@ -96,6 +96,8 @@ class LegacyRevisionTests(unittest.TestCase):
         ):
             report = review_revision(paths)
         self.assertEqual(report["status"], "program_passed")
+        self.assertEqual(report["semantic_review_record"]["required_scopes"], ["blocks", "goals"])
+        self.assertEqual(report["goal_review"]["items"][0]["verdict"], "supported")
         self.assertEqual(self.course_path.read_bytes(), old)
         manifest = promote_revision(paths)
         self.assertEqual(manifest["status"], "promoted")

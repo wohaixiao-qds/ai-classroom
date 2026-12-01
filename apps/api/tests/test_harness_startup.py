@@ -10,6 +10,8 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
+from test_research_admission import passing_coverage_receipt
+
 from app.agent import research as research_agent
 from app.core import harness_store
 from app.core.config import settings
@@ -17,7 +19,11 @@ from app.core.trace import digest
 from app.schemas.harness import LearningContract, approve_contract
 from app.services import harness_runtime, publication
 from app.services.evidence import locate_material, material_evidence
-from app.services.evidence_review import material_review_policy_binding, plan_review_policy_binding
+from app.services.evidence_review import (
+    material_review_claims,
+    material_review_policy_binding,
+    plan_review_policy_binding,
+)
 
 
 class HarnessStartupTests(unittest.TestCase):
@@ -197,9 +203,7 @@ class HarnessStartupTests(unittest.TestCase):
         })
         self.assertEqual(errors, [])
         material = located
-        claims = [{"id": item["id"], "text": item["point"],
-                   "quote": item["quote"], "context": item["context"]}
-                  for item in material_evidence(material)]
+        claims = material_review_claims(material)
         review_policy = material_review_policy_binding()
         review_items = []
         for evidence in material["evidence"]:
@@ -213,13 +217,7 @@ class HarnessStartupTests(unittest.TestCase):
             "prompt_hash": review_policy["prompt_hash"],
             "items": review_items,
         }
-        material["research_coverage_review"] = {
-            "schema_version": 1,
-            **research_agent._coverage_review_binding(material, context),
-            "status": "passed",
-            "decision_count": 0,
-            "decisions_hash": digest([]),
-        }
+        material["research_coverage_review"] = passing_coverage_receipt(material, context)
         research_plan = harness_runtime.preview_recovery_plan(
             started["task_id"], ledger_root=self.ledger_root
         )

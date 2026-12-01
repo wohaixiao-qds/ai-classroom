@@ -20,14 +20,13 @@ from app.core.config import settings
 from app.core.learning_store import grade_history
 from app.core.llm import get_llm_client
 from app.core.memory import list_sessions, session_history
+from app.services.course_reader import load_course
 
 # ---------- 收集:三源会话事实 ----------
 
 
 def _course_of(course_id: str) -> dict[str, Any]:
-    p = settings.courses_dir / f"{course_id}.csl.json"
-    d: dict[str, Any] = json.loads(p.read_text(encoding="utf-8"))
-    return d
+    return load_course(course_id)
 
 
 def _render_course(course: dict[str, Any]) -> str:

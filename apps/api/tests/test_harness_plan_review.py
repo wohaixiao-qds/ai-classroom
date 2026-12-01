@@ -13,6 +13,8 @@ from typing import Any, cast
 from unittest.mock import Mock, patch
 from urllib.parse import unquote, urlparse
 
+from test_research_admission import passing_coverage_receipt
+
 from app.agent import research
 from app.core import harness_store as store
 from app.core import llm
@@ -22,7 +24,11 @@ from app.schemas.harness import LearningContract, approve_contract
 from app.services import harness_runtime as runtime
 from app.services import publication
 from app.services.evidence import locate_material, material_evidence
-from app.services.evidence_review import material_review_policy_binding, plan_review_policy_binding
+from app.services.evidence_review import (
+    material_review_claims,
+    material_review_policy_binding,
+    plan_review_policy_binding,
+)
 
 
 class HarnessPlanReviewTests(unittest.TestCase):
@@ -86,8 +92,7 @@ class HarnessPlanReviewTests(unittest.TestCase):
             candidate, {source["url"]: " ".join([quote] * 30) for source in sources},
         )
         self.assertEqual(errors, [])
-        claims = [{"id": item["id"], "text": item["point"], "quote": item["quote"],
-                   "context": item["context"]} for item in material_evidence(material)]
+        claims = material_review_claims(material)
         policy = material_review_policy_binding()
         for evidence in material["evidence"]:
             evidence.update(support="supported", reviewer=policy["reviewer"], reason="fixture")
@@ -96,10 +101,7 @@ class HarnessPlanReviewTests(unittest.TestCase):
                 {"id": item["id"], "verdict": "supported", "reason": "fixture"} for item in claims
             ],
         }
-        material["research_coverage_review"] = {
-            "schema_version": 1, **research._coverage_review_binding(material, context),
-            "status": "passed", "decision_count": 0, "decisions_hash": digest([]),
-        }
+        material["research_coverage_review"] = passing_coverage_receipt(material, context)
         return material
 
     def start(self, key: str, *, kind: str = "plan") -> runtime.HarnessExecution:

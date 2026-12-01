@@ -8,9 +8,7 @@
 
 from __future__ import annotations
 
-import json
 import time
-from pathlib import Path
 from typing import Any
 
 from app.core.config import settings
@@ -18,6 +16,7 @@ from app.core.learning_store import record_result
 from app.core.llm import get_llm_client
 from app.core.prompts import GRADE_OUTPUT_SPEC, parse_json_reply
 from app.core.trace import current_run, observed, run_context, trace_grade, update_run
+from app.services.course_reader import load_course
 
 GRADE_PROMPT = (
     """你是学习督导,批改学员对刚学内容的复述,并给出百分制评分。
@@ -94,8 +93,7 @@ def grade_recitation(
 
     tutored=学员已在答疑里学过一轮:判分以「核心概念说清」为主,保底 70。
     """
-    p: Path = settings.courses_dir / f"{course_id}.csl.json"
-    d: dict[str, Any] = json.loads(p.read_text(encoding="utf-8"))
+    d = load_course(course_id)
     if d.get("version") == 2:
         cp, page_content = _locate_v2(d, page_id)
     else:

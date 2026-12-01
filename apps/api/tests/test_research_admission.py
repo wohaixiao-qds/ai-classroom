@@ -10,9 +10,23 @@ from unittest.mock import MagicMock, patch
 from app.agent import research
 from app.core.config import settings
 from app.core.trace import digest
-from app.services.evidence import locate_material, material_evidence, text_hash
-from app.services.evidence_review import material_review_policy_binding
+from app.services.evidence import locate_material, text_hash
+from app.services.evidence_review import material_review_claims, material_review_policy_binding
 from app.services.harness_reports import verify_stage_admission_report
+
+
+def passing_coverage_receipt(material: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
+    """Explicit synthetic receipt for domain fixtures; not a semantic quality oracle."""
+    binding = research._coverage_review_binding(material, context)
+    receipt = {"schema_version": 2 if binding["requirement_ids"] else 1, **binding,
+               "status": "passed", "decision_count": 0, "decisions_hash": digest([]),
+               "requirement_decisions": [{"id": identifier, "status": "covered",
+                "reason": "fixture only", "point_ids": ["g1p1"]}
+                for identifier in binding["requirement_ids"]]}
+    if receipt["schema_version"] == 2:
+        receipt["decisions_hash"] = digest({key: receipt[key] for key in (
+            "status", "decision_count", "requirement_decisions")})
+    return receipt
 
 
 class ResearchAdmissionTests(unittest.TestCase):
@@ -51,9 +65,7 @@ class ResearchAdmissionTests(unittest.TestCase):
         located, errors = locate_material(candidate, snapshots)
         self.assertEqual(errors, [])
         material = located
-        claims = [{"id": item["id"], "text": item["point"],
-                   "quote": item["quote"], "context": item["context"]}
-                  for item in material_evidence(material)]
+        claims = material_review_claims(material)
         review_policy = material_review_policy_binding()
         items = []
         for evidence in material["evidence"]:
@@ -226,6 +238,19 @@ class ResearchAdmissionTests(unittest.TestCase):
         self.assertEqual(receipt["request_hash"], digest(request))
         self.assertEqual(receipt["prompt_hash"], digest(request["messages"][0]["content"]))
         client.with_options.assert_called_once_with(timeout=240.0, max_retries=0)
+
+    def test_coverage_sends_existing_quotes_and_source_identity_not_just_paraphrases(self) -> None:
+        material = self.material()
+        request = research._coverage_review_request(material, self.context)
+        payload = request["messages"][0]["content"]
+        self.assertIn(material["groups"][0]["points"][0]["quote"], payload)
+        self.assertIn(material["sources"][0]["url"], payload)
+        self.assertIn(material["sources"][0]["title"], payload)
+        old = research._coverage_review_binding(material, self.context)
+        material["groups"][0]["points"][0]["quote"] += " changed quotation"
+        new = research._coverage_review_binding(material, self.context)
+        self.assertNotEqual(old["input_hash"], new["input_hash"])
+        self.assertNotEqual(old["request_hash"], new["request_hash"])
 
 
 if __name__ == "__main__":

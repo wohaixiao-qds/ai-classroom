@@ -150,6 +150,7 @@ class HarnessCheckpointRecoveryTests(unittest.TestCase):
         with first:
             original = self.progress(first)
             self.seed(original)
+            original.remember_search("候选原文 https://example.org/unfetched")
             first.complete("failed", terminal={"stop_code": "transport_failed"})
         checkpoint = self.latest()
         registered = checkpoint["envelope"]["state"]
@@ -164,6 +165,9 @@ class HarnessCheckpointRecoveryTests(unittest.TestCase):
             self.assertNotEqual(restored.path, original.path)
             self.assertEqual(restored.state, registered)
             self.assertEqual(restored.pages, original.pages)
+            self.assertEqual(restored.state["source_candidates"],
+                             original.state["source_candidates"])
+            self.assertNotIn("https://example.org/unfetched", restored.pages)
             self.assertEqual(restored.budget["rounds"], {"main": 4})
             self.assertEqual(restored.budget["no_progress_turns"], 1)
             self.assertEqual(restored.state["phase"], "diagnose")

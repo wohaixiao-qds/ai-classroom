@@ -13,20 +13,20 @@
 
 from __future__ import annotations
 
-import json
 import re
-
-from app.core.config import settings
+from typing import Any
 
 _CITE_RE = re.compile(r"课件第\s*(\d+)\s*([节页])")
 _REF_RE = re.compile(r"\[(\d+)\]")
 _URL_RE = re.compile(r"https?://\S+")
 
 
-def course_index_of(course_id: str) -> str:
+def course_index_of(course_id: str, *, course: dict[str, Any] | None = None) -> str:
     """从完整课件结构生成章节索引,正文中的标记和模型窗口均不参与判定。"""
-    p = settings.courses_dir / f"{course_id}.csl.json"
-    course = json.loads(p.read_text(encoding="utf-8"))
+    if course is None:
+        from app.services.course_reader import load_course
+
+        course = load_course(course_id)
     unit, entries = (
         ("节", course["sections"]) if course.get("version") == 2 else ("页", course["pages"])
     )

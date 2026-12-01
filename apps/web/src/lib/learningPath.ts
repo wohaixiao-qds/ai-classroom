@@ -19,8 +19,11 @@ export async function fetchAllCourses(): Promise<{
   // 真实事故:备课中途被杀留下骨架课,发布副本缺失,catalog 有 id 而 public 无文件。
   const loaded = await Promise.all(
     items.map((c) =>
-      fetch(`/courses/${c.id}.csl.json`)
-        .then((r) => r.json())
+      fetch(`/api/v1/courses/${encodeURIComponent(c.id)}`)
+        .then((r) => {
+          if (!r.ok) throw new Error(`HTTP ${r.status}`);
+          return r.json();
+        })
         .then(parseCourse)
         .catch((e: unknown) => {
           console.warn(`课程 ${c.id} 加载失败,已跳过:`, e);

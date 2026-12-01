@@ -504,6 +504,84 @@ class PublicationTests(unittest.TestCase):
         with self.assertRaises(PublicationBlocked):
             assert_publishable(self.course)
 
+    def test_explicit_goal_without_saved_plan_remains_a_required_review_scope(self) -> None:
+        self.assertFalse((settings.data_dir / "research/sample.plan.json").exists())
+        with patch("app.services.publication.review_claims", side_effect=self.approve):
+            report = review_course(self.course, self.material, learning_goal="保持历史并说明操作")
+        self.assertEqual(report["publication_status"], "allowed")
+        self.assertEqual(report["semantic_review_record"]["required_scopes"], ["blocks", "goals"])
+        self.assertEqual(report["goal_review"]["items"][0]["id"], "course:goals")
+        assert_publishable(self.course)
+
+    def test_explicit_goal_review_still_requires_one_supported_goal_item(self) -> None:
+        with patch("app.services.publication.review_claims", side_effect=self.approve):
+            original = review_course(self.course, self.material, learning_goal="保持历史并说明操作")
+        goal_items = original["goal_review"]["items"]
+        invalid_items = (
+            [],
+            [{**goal_items[0], "verdict": "partial"}],
+            [{**goal_items[0], "id": "course:unexpected"}],
+            [*goal_items, *goal_items],
+        )
+        for items in invalid_items:
+            with self.subTest(items=items):
+                report = copy.deepcopy(original)
+                report["goal_review"]["items"] = items
+                report["semantic_review_record"] = build_semantic_review_record(
+                    status="passed",
+                    candidate_hash=report["content_hash"],
+                    contract_hash=report["contract_hash"],
+                    material_hash=report["material_hash"],
+                    required_scopes=["blocks", "goals"],
+                    claim_hashes=report["semantic_claim_hashes"],
+                    reviews={"blocks": report["model_review"], "goals": report["goal_review"]},
+                    block_items=report["model_review"]["items"],
+                    goal_items=items,
+                    model_policy=str(settings.evidence_review_model or settings.llm_model),
+                )
+                report_file = report_path("sample")
+                report_file.write_text(json.dumps(report))
+                report_file.with_name(f"sample-{digest(report)[:12]}.json").write_text(
+                    json.dumps(report))
+                self.course["meta"]["publication_review"]["report_hash"] = digest(report)
+                with self.assertRaises(PublicationBlocked):
+                    assert_publishable(self.course)
+
+    def test_removing_explicit_goal_review_does_not_shrink_recorded_scope(self) -> None:
+        with patch("app.services.publication.review_claims", side_effect=self.approve):
+            report = review_course(self.course, self.material, learning_goal="保持历史并说明操作")
+        report.pop("goal_review")
+        report_file = report_path("sample")
+        report_file.write_text(json.dumps(report))
+        report_file.with_name(f"sample-{digest(report)[:12]}.json").write_text(json.dumps(report))
+        self.course["meta"]["publication_review"]["report_hash"] = digest(report)
+        with self.assertRaises(PublicationBlocked):
+            assert_publishable(self.course)
+
+    def test_saved_goal_cannot_be_bypassed_by_a_block_only_record(self) -> None:
+        self.save_plan()
+        with patch("app.services.publication.review_claims", side_effect=self.approve):
+            report = review_course(self.course, self.material)
+        report["goal_review"] = {}
+        report["semantic_review_record"] = build_semantic_review_record(
+            status="passed",
+            candidate_hash=report["content_hash"],
+            contract_hash=report["contract_hash"],
+            material_hash=report["material_hash"],
+            required_scopes=["blocks"],
+            claim_hashes=report["semantic_claim_hashes"],
+            reviews={"blocks": report["model_review"]},
+            block_items=report["model_review"]["items"],
+            goal_items=[],
+            model_policy=str(settings.evidence_review_model or settings.llm_model),
+        )
+        report_file = report_path("sample")
+        report_file.write_text(json.dumps(report))
+        report_file.with_name(f"sample-{digest(report)[:12]}.json").write_text(json.dumps(report))
+        self.course["meta"]["publication_review"]["report_hash"] = digest(report)
+        with self.assertRaises(PublicationBlocked):
+            assert_publishable(self.course)
+
     def test_gate_failure_is_not_reclassified_as_semantic_review_failure(self) -> None:
         self.course["sections"][0]["blocks"][0]["evidence_ids"] = ["missing"]
         with patch("app.services.publication.review_claims") as model:

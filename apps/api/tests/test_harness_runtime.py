@@ -8,8 +8,11 @@ import tempfile
 import threading
 import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
+from contextvars import copy_context
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import MagicMock, patch
 from urllib.error import URLError
 
@@ -140,6 +143,44 @@ class HarnessRuntimeTests(unittest.TestCase):
         self.assertEqual(resumed.attempt_reservation(attempt_id), 8)
         self.assertAlmostEqual(resumed.remaining_seconds(), 2, places=3)
         self.assertFalse(resumed.snapshot()["usage_complete"])
+
+    def test_concurrent_model_calls_reserve_only_their_timeout(self) -> None:
+        self.ledger.data["active_time_limit_seconds"] = 10
+        entered = threading.Barrier(3)
+        release = threading.Event()
+        self.addCleanup(release.set)
+
+        def respond(**kwargs: Any) -> SimpleNamespace:
+            entered.wait(timeout=2)
+            if not release.wait(2):
+                raise AssertionError("fixture response was not released")
+            return SimpleNamespace(usage=SimpleNamespace(
+                input_tokens=1, output_tokens=1, cache_read_input_tokens=0,
+                cache_creation_input_tokens=0))
+
+        self.raw.messages.create.side_effect = respond
+        with harness_budget_context(self.ledger), ThreadPoolExecutor(max_workers=2) as pool:
+            def invoke() -> Any:
+                return llm._ObservedClient(options={"timeout": 2}).messages.create(
+                    model="fixture", max_tokens=16,
+                    messages=[{"role": "user", "content": "fixture"}])
+
+            futures = [pool.submit(copy_context().run, invoke) for _ in range(2)]
+            try:
+                entered.wait(timeout=2)
+                saved = HarnessLedger(self.ledger.path, task_id="task-fixture",
+                                      budget_run_id="budget-fixture")
+                reservations = [item["reserved_active_seconds"]
+                                for item in saved.snapshot()["attempts"]]
+                self.assertEqual(len(reservations), 2)
+                self.assertTrue(all(0 < value <= 2 for value in reservations))
+                self.assertGreaterEqual(saved.remaining_seconds(), 6)
+                self.assertFalse(saved.snapshot()["usage_complete"])
+            finally:
+                release.set()
+            for future in futures:
+                future.result(timeout=2)
+        self.assertTrue(self.ledger.snapshot()["usage_complete"])
 
     def test_each_network_retry_is_a_separate_attempt(self) -> None:
         calls = 0

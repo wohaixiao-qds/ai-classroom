@@ -19,6 +19,7 @@ from app.core.config import settings
 from app.core.job_store import get_binding, incomplete_course_ids
 from app.schemas.learning import CumulativePaper
 from app.services import job_lifecycle
+from app.services.course_reader import list_courses
 from app.services.executor import reconcile_job, start_job
 from app.services.outline_attribution import _load_outline, _outline_path
 from app.services.publication import is_review_draft
@@ -38,16 +39,13 @@ def _existing_courses_index(
     by_title: dict[str, list[str]] = {}
     id_title: dict[str, str] = {}
     all_ids: set[str] = set()
-    pending = incomplete_course_ids()
-    for p in sorted(settings.courses_dir.glob("*.csl.json")):
-        if p.name.removesuffix(".csl.json") in pending:
-            continue
-        try:
-            d = json.loads(p.read_text(encoding="utf-8"))
-        except Exception:  # noqa: BLE001 坏课件不挡列表
-            continue
-        if is_review_draft(d):
-            continue
+    pending: set[str] | None = None
+    for d in list_courses():
+        if not (d.get("meta") or {}).get("harness_task_id"):
+            if pending is None:
+                pending = incomplete_course_ids()
+            if d.get("id") in pending or is_review_draft(d):
+                continue
         if not (d.get("sections") or d.get("pages")):
             continue
         meta = d.get("meta") or {}
@@ -66,14 +64,14 @@ def _existing_courses_index(
 def _outline_linked_ids(topic: str | None = None) -> dict[str, str]:
     """大纲课 id → 已出课件 id(出课时写进 meta.outline_course_id 的精确链)。"""
     out: dict[str, str] = {}
-    pending = incomplete_course_ids()
-    for p in sorted(settings.courses_dir.glob("*.csl.json")):
-        if p.name.removesuffix(".csl.json") in pending:
-            continue
+    pending: set[str] | None = None
+    for d in list_courses():
         try:
-            d = json.loads(p.read_text(encoding="utf-8"))
-            if is_review_draft(d):
-                continue
+            if not (d.get("meta") or {}).get("harness_task_id"):
+                if pending is None:
+                    pending = incomplete_course_ids()
+                if d.get("id") in pending or is_review_draft(d):
+                    continue
             meta = d.get("meta") or {}
             if topic is not None and meta.get("job_kind") == "outline_prep" and not str(
                 meta.get("job_target", "")

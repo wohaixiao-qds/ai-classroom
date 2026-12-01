@@ -24,6 +24,7 @@ from app.core.progress import completion, done_map
 from app.core.trace import read_traces
 from app.schemas.catalog import Catalog, CourseItem, NoteItem, SparkItem, TodoItem
 from app.schemas.csl import parse_course
+from app.services.course_reader import list_courses, load_course
 from app.services.publication import is_review_draft
 
 _EXCLUDE_DIRS = {"99-System"}  # 系统目录,非学习内容
@@ -94,15 +95,18 @@ def _load_courses() -> tuple[list[CourseItem], set[str]]:
     vault_map = _vault_map()
     from app.core.job_store import incomplete_course_ids
 
-    pending = incomplete_course_ids()
-    for p in sorted(settings.courses_dir.glob("*.csl.json")):
-        if p.name.removesuffix(".csl.json") in pending:
-            continue
-        try:
-            raw = p.read_text(encoding="utf-8")
-            if is_review_draft(json.loads(raw)):
+    pending: set[str] | None = None
+    for data in list_courses():
+        is_harness = bool((data.get("meta") or {}).get("harness_task_id"))
+        if not is_harness:
+            if pending is None:
+                pending = incomplete_course_ids()
+            if data.get("id") in pending:
                 continue
-            course = parse_course(raw)
+        try:
+            if not is_harness and is_review_draft(data):
+                continue
+            course = parse_course(json.dumps(data, ensure_ascii=False))
         except Exception:  # noqa: BLE001 单个坏课件不该拖垮整张课表
             continue
         if not (getattr(course, "sections", None) or getattr(course, "pages", None)):
@@ -133,14 +137,10 @@ def student_course_map() -> str:
     passed = passed_checkpoints()
     done = done_map()
     lines: list[str] = []
-    for p in sorted(settings.courses_dir.glob("*.csl.json")):
-        try:
-            d = json.loads(p.read_text(encoding="utf-8"))
-        except Exception:  # noqa: BLE001 单个坏课件不拖垮整张地图
+    for d in list_courses():
+        if not (d.get("meta") or {}).get("harness_task_id") and is_review_draft(d):
             continue
-        if is_review_draft(d):
-            continue
-        cid = str(d.get("id", p.stem))
+        cid = str(d.get("id", ""))
         units = d.get("sections") or d.get("pages") or []
         outline = "/".join(
             str(u.get("heading") or u.get("title") or u.get("eyebrow") or u.get("id", ""))[:16]
@@ -183,14 +183,10 @@ def mastered_concepts(exclude_course_id: str = "") -> list[str]:
     passed = passed_checkpoints()
     done = done_map()
     out: list[str] = []
-    for p in sorted(settings.courses_dir.glob("*.csl.json")):
-        try:
-            d = json.loads(p.read_text(encoding="utf-8"))
-        except Exception:  # noqa: BLE001 同上
+    for d in list_courses():
+        if not (d.get("meta") or {}).get("harness_task_id") and is_review_draft(d):
             continue
-        if is_review_draft(d):
-            continue
-        cid = str(d.get("id", p.stem))
+        cid = str(d.get("id", ""))
         if cid == exclude_course_id:
             continue
         units = d.get("sections") or d.get("pages") or []
@@ -371,9 +367,8 @@ def find_todo_area(title: str) -> str | None:
 
 def course_topic(course_id: str) -> str | None:
     """课件的主题(公开入口:P3 写回等要和课程库同一真相源——文件缺 topic 时实时推导)。"""
-    p = settings.courses_dir / f"{course_id}.csl.json"
     try:
-        course = parse_course(p.read_text(encoding="utf-8"))
+        course = parse_course(json.dumps(load_course(course_id), ensure_ascii=False))
     except Exception:  # noqa: BLE001 坏文件给 None,调用方自行兜底
         return None
     return course.meta.topic or _derive_topic(course.meta.source_notes, _vault_map())

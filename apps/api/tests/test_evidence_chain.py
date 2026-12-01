@@ -371,7 +371,7 @@ class EvidenceChainTests(unittest.TestCase):
             text_reply(bad), text_reply(self.raw),
         ]
         reviewed = {"reviewer": "model:fixture", "items": [
-            {"id": f"g1p{i}", "verdict": "partial", "reason": "待核对适用条件"}
+            {"id": f"g1p{i}", "verdict": "supported", "reason": "固定原文支持"}
             for i in range(1, 25)
         ]}
         with (patch.object(research, "get_llm_client", return_value=client),
@@ -383,7 +383,7 @@ class EvidenceChainTests(unittest.TestCase):
                                     source="test")
         self.assertEqual(client.messages.create.call_args.kwargs["max_tokens"], 32768)
         self.assertEqual(result["evidence_version"], 1)
-        self.assertEqual(result["evidence"][0]["support"], "partial")
+        self.assertEqual(result["evidence"][0]["support"], "supported")
         self.assertEqual(len(result["source_snapshots"]), 6)
         self.assertIn("quote 不在", str(client.messages.create.call_args.kwargs["messages"]))
         self.assertEqual(material_evidence(result)[0]["quote_status"], "matched")

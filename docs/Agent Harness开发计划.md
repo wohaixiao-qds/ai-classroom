@@ -2,6 +2,8 @@
 
 日期：2026-11-27。对应设计：[Agent Harness统一设计](Agent%20Harness统一设计.md)。
 
+> **2026-11-29 当前状态索引：** H5 O1～O6 已在隔离树贯通实际worker，H6明确契约HTTP、人工操作、精确候选预览确认及生成中心已完成隔离机制和桌面/窄屏验收；最终835项回归通过、原保护清单不变。H7 R1～R10 离线 Runtime 故障矩阵与 E1～E12 适用映射已完成，两个强杀恢复窗口、状态回写失败重放与保护守卫均有隔离证据。详见[H5接线记录](Agent%20Harness%20H5接线实施记录-2026-11-29.md)、[H6实施记录](Agent%20Harness%20H6实施记录-2026-11-29.md)、[H7实施记录](Agent%20Harness%20H7实施记录-2026-11-29.md)与[H7覆盖矩阵](Agent%20Harness%20H7覆盖矩阵-2026-11-29.md)。下方2026-11-28状态及续作段落保留为历史记录，不代表当前接线状态。H0正式库历史差异仍未归因；H8真实模型/人工盲审、H9/H10、正式迁移/启用不因H7隔离验收自动完成。
+
 **状态：方案已确认。2026-11-28：H0/H1/H2 实现已完成隔离机制回归；本日修复 H0 基线工具的符号链接输出防护与仓库根相对路径解析，31 项 H0/H1/H2 定向回归、Ruff、严格 mypy、compileall、固定案例校验和 diff check 通过。`.debug/harness-h0-20261128/protected-current.json` 证明本次验证区间保护清单不变，但原始 H0 `classroom.db` 基线差异仍待归因，H0 整体保护验收未通过。H3 已完成共享 Harness 账本、模型/工具 attempt 观测和累计 Deadline 的隔离实现与回归，但尚未接入正式 Research/Prep 运行入口。H4 阶段级 Gate/报告机制现已覆盖 Research 准入、Prep 规划和课程终审/发布：Research 覆盖与证据审查收据绑定输入、提示、规则和模型策略哈希，所有硬 Gate 优先且必须全过；规划报告包含 deadline Gate，发布校验程序 Gate 与报告一致。Research/规划/发布/产物/重开组合 179 项隔离回归通过。H4 阶段报告尚未关联正式 Task/Revision/WorkItem/BudgetRun/Attempt，也未实现全链 owner/版本贯通。H5 已具备只接受显式批准 LearningContract 的领域启动服务，原子创建 Task/Revision/BudgetRun/初始 WorkItem DAG，并可为无旧 action 的新 Harness Task 生成启动计划、绑定 H3 账本并 CAS 认领；39 项启动/runtime/recovery/store 隔离回归通过。此服务没有 HTTP/UI 调用入口，也未启动旧 worker 或独立 Agent 循环；旧 pipeline/job_runner 尚未接线，不能从其自由文本补造契约授权。正式 Research/Prep 入口、各阶段成果/H4 报告落账、course/Trace 全链映射、预览确认切换仍未完成。因本机 API 正持有正式库，未运行后端全量测试、正式恢复或迁移。H6～H10 未实施。** 本计划把三层设计拆成可审查、可回滚、可验证的开发切片。完成范围、未覆盖项及 E1～E12 状态见[H0～H2 实施记录](Agent%20Harness实施记录-H0-H2-2026-11-27.md)、[H3 实施记录](Agent%20Harness实施记录-H3-2026-11-28.md)、[H4 实施记录](Agent%20Harness实施记录-H4-2026-11-28.md)和[H5 实施记录](Agent%20Harness实施记录-H5-2026-11-28.md)。任何切片的真实模型运行、正式数据迁移、课程发布、旧任务清理或自动恢复启用，都必须按本文件的授权边界单独执行。
 
 H5 续作已补强 Attempt 隔离暂存和规划 `review_plan()` audit 来源核验；并完成领域级全链预览 Gate、用户确认/拒绝幂等和独立活动 Revision 指针。预览必须通过完整 WorkItem 图、候选/报告哈希、依赖和确切字节核对；确认才原子切换活动版本，新 Revision 准备期间旧活动版本继续保留。新增独立 `run_claimed_work_item()` 执行适配器，将单个 Agent 循环绑定到 CAS Attempt、H3 账本、Deadline 和 owner 提交栅栏；回调未提交已接受候选时确定性记为 blocked。随后增加单步 DAG 连接器 `run_next_work_item()`，每次只刷新计划、按 WorkItem kind 路由一个独立回调，阻塞任务必须先有显式 continuation plan。启动/runtime/recovery/store/research-admission/report/preview/step-connector 隔离回归现为 72 项通过。该补强仍不代表正式入口、Agent 循环、HTTP/UI、真实课程发布或八次 Eval 已接线。
@@ -261,6 +263,8 @@ README.md               # 授权范围、实际命令、限制、未覆盖分支
 ### 验收
 
 每个场景至少一个正例和一个反例，结果写入 E1～E12（见 H8）对应编号；任何测试不得以平均成功率掩盖关键失败。运行后检查正式 DB、课程、知识库和工作树保护哈希不变。
+
+**实施状态（2026-11-29）：H7 离线 Runtime Eval 已达到隔离通过层级。** R1～R10 每项正反例、实际/协议边界、限制及 E1～E12 映射见[H7覆盖矩阵](Agent%20Harness%20H7覆盖矩阵-2026-11-29.md)；执行快照、真实worker与两种强杀恢复边界、R9状态回写失败重放及回退见[H7实施记录](Agent%20Harness%20H7实施记录-2026-11-29.md)。E11中确定性负向阻塞已验；人工盲审与第二人关键项复核留待H8。R3现有缺口已由实际Prep循环＋Anthropic SDK `MockTransport` 的截断恢复/超限停稿组合补齐，证据见矩阵与实施记录；该场景不另起Prep子进程，进程级故障仍由R4 worker覆盖。H0历史正式库差异未解决，本次保护快照仅证明H7运行窗口未变，不覆盖或解释该差异。
 
 ## 11. H8：八次真实全链 Eval 与人工盲审
 
