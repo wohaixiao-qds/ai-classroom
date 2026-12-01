@@ -375,7 +375,7 @@ def _previous_review_attempt(
            for claim in batch):
         return {}
     ids = {claim["id"] for claim in batch}
-    prior = next((item for item in reversed(previous.get("attempts", []))
+    prior: dict[str, Any] = next((item for item in reversed(previous.get("attempts", []))
                   if item.get("logical_call_id") and ids.issubset(item.get("ids", []))), {})
     if prior and prior.get("category") in {"resource", "transport"}:
         # No new model output exists to repair; preserve the original request identity.
