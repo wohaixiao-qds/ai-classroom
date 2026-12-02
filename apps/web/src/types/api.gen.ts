@@ -2055,6 +2055,8 @@ export interface components {
             logical_calls: number;
             /** Request Attempts */
             request_attempts: number;
+            /** Model Request Attempts */
+            model_request_attempts: number;
             /** Usage Unknown */
             usage_unknown: boolean;
             /** Balance Verified */

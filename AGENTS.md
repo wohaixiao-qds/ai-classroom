@@ -103,7 +103,7 @@
 
 ## 3.2 当前状态（每完成一个任务更新本节）
 
-- ▶️ **追加(2026-12-02)·HARNESS-AUTONOMY-01实施中**：原main=20751a3接手，A0完成；新hy4-autonomy-v1政策、规划/逐节按实际改善的一次续行、原账本留痕和执行/恢复同源已实现，A1～A3待唯一真实验收实证。正常详情新增政策/次数/原因，OpenAPI生成前端类型；相关Ruff、8模块strict mypy、AST和前端构建通过（Store继承E501）。未创建新Task/调用模型，旧Task/账本/unknown/质量Gate保持。任务进度以`docs/自主出课闭环任务清单-2026-12-02.md` A0～A6为准，不建隔离环境或远程推送。
+- ✅ **追加(2026-12-02)·HARNESS-AUTONOMY-01唯一真实自主全链至待预览**：直接main接手20751a3，新hy4-autonomy-v1政策与同源进展/资源决定已提交f49f287；正常HTTP空材料启动唯一Task `f7062bb4e37c4ec69723c3925cf67f2e` / Revision `1e2b1f819b0e4d3d89972941fa259423` / 唯一BudgetRun `9bcb4b7089474a2bbf2d20517454f482`，09:41:32→10:28:10自动ready_to_preview。Research/Plan/7节/终审/预览共11项accepted，52块及course:goals supported、5项程序Gate passed；终审3处问题自动回原作者修正，3变块真实重审、49兼容未变项复用。225/360模型请求全Hy4且finished/usage完整、5144.271561/9000活动秒、墙钟约46分38秒；19工具HTTP中1失败用量unknown保留。运行期源码不变、人工干预0，owner/worker为空；候选只读预览已实际打开，未确认发布或切active版本。软额度自动续行事件0，该触发分支未实证，不以单次成功替代H8/真人学习效果验收。终态后仅修模型计数混入工具HTTP的页面口径，OpenAPI生成类型；相关Ruff/strict mypy/AST、定向oxlint与前端构建通过（此前Store继承E501、构建大chunk警告）。A0～A6和完整阶段/unknown证据见`docs/自主出课闭环任务清单-2026-12-02.md`、`.debug/main-autonomy-20261202-01/final-result.json`；不建隔离环境、不改旧Task/账本/质量Gate、不远程推送。
 
 - 📋 **追加(2026-12-02)·HARNESS-AUTONOMY-01任务已建立，待新会话接手**：用户要求新会话直接在原项目main开发、不要隔离环境，并形成可见task进度。执行依据`docs/自主出课闭环任务清单-2026-12-02.md`，A0～A6覆盖新政策、进展判断、规划/逐节自动续行、执行恢复同源、正常页面和一次完整真实验收。全链9000活动秒/360模型attempt不扩大，Gate/owner/unknown与旧账保留；仅Hy4、不发布或远程推送。协调窗口本轮仅建立任务/派发，执行窗口独占后续代码与进度更新；尚未实施或创建新验收Task。
 

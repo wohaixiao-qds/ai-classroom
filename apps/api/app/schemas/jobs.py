@@ -215,9 +215,10 @@ class HarnessResources(HarnessHTTPModel):
     reserved_active_seconds: float
     logical_calls: int
     request_attempts: int
+    model_request_attempts: int
     usage_unknown: bool
     balance_verified: bool
-    # Global call/attempt/token limits have not been calibrated by H8.
+    # A policy may declare model attempts; global call/usage caps remain uncalibrated.
     call_limit: None = None
     attempt_limit: int | None = None
     budgets: list[HarnessBudgetView]

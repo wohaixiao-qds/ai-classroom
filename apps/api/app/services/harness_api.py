@@ -110,6 +110,7 @@ def _safe_code(value: Any) -> str | None:
 def _resources(task: dict[str, Any], plan: dict[str, Any]) -> dict[str, Any]:
     budgets = store.list_budget_runs(task["task_id"])
     views, logical, requests, reserved, unknown = [], 0, 0, 0.0, False
+    model_requests = 0
     for budget in budgets:
         used = budget["used"]
         views.append({"budget_run_id": budget["budget_run_id"], "ordinal": budget["ordinal"],
@@ -124,6 +125,8 @@ def _resources(task: dict[str, Any], plan: dict[str, Any]) -> dict[str, Any]:
             logical += sum(row.get("operation") != "worker_attempt"
                            for row in ledger.get("logical_calls", []))
             requests += len(ledger.get("attempts", []))
+            model_requests += sum(row.get("kind") == "model"
+                                  for row in ledger.get("attempts", []))
             unknown |= not bool(ledger.get("usage_complete"))
             reserved += sum(float(row.get("reserved_active_seconds") or 0)
                 for key in ("attempts", "tool_actions") for row in ledger.get(key, [])
@@ -135,7 +138,8 @@ def _resources(task: dict[str, Any], plan: dict[str, Any]) -> dict[str, Any]:
         "task_authorized_seconds": sum(row["authorized_seconds"] for row in views),
         "task_used_seconds": float(task["usage"]["active_time_seconds"]),
         "reserved_active_seconds": reserved, "logical_calls": logical,
-        "request_attempts": requests, "usage_unknown": unknown,
+        "request_attempts": requests, "model_request_attempts": model_requests,
+        "usage_unknown": unknown,
         "balance_verified": plan["status"] != "inspect_required" and not unknown,
         "call_limit": None,
         "attempt_limit": (budgets[0]["authorization"].get("resource_policy") or {}).get(
