@@ -103,6 +103,8 @@
 
 ## 3.2 当前状态（每完成一个任务更新本节）
 
+- 📋 **追加(2026-12-02)·HARNESS-AUTONOMY-01任务已建立，待新会话接手**：用户要求新会话直接在原项目main开发、不要隔离环境，并形成可见task进度。执行依据`docs/自主出课闭环任务清单-2026-12-02.md`，A0～A6覆盖新政策、进展判断、规划/逐节自动续行、执行恢复同源、正常页面和一次完整真实验收。全链9000活动秒/360模型attempt不扩大，Gate/owner/unknown与旧账保留；仅Hy4、不发布或远程推送。协调窗口本轮仅建立任务/派发，执行窗口独占后续代码与进度更新；尚未实施或创建新验收Task。
+
 - ✅ **追加(2026-12-01)·TYPE-ANNOTATION-FIX**：为`evidence_review.py`的`prior`补充`dict[str, Any]`类型注解，消除此前`Need type annotation`静态错误，不改变执行表达式或业务行为。该文件mypy严格检查（`--follow-imports=silent`）、Ruff及diff检查均通过；未新增模型调用或隔离测试。
 
 - ✅ **追加(2026-12-01)·POINT-EDIT-FIX局部返修真实闭环通过（仅Research）**：提交`accb120`区分新增与已有要点修改，已有稳定ID可仅传id/text，重新校验并沿用旧heading/url/quote；显式新证据仍严格检查，变文仍须语义重审。错误反馈补旧来源/提交摘录ID/最近有效ID，恢复检查点保留save_failures/save_errors；原子事务、Gate、owner及预算不变。正常项目同HTTP缓存契约/Hy4/hy4-calibration-v1从空材料启动Task`4af27046140a4999a2e931299ac89ea2`，17:11 Research accepted，49点/7源全部supported。作者两批仅id/text实际保存12、5条修改，旧标题/来源/引文及稳定ID不变；真实审查35supported/14partial→44/5→49/0，变动claim均真实重审。主轮18/20、40模型请求均finished/usage完整，活动941.973642秒；13工具HTTP中1失败，共享usage/费用未知仍保留。未补额/隔离测试/自动派Plan/发布，源码运行期间不变，旧Task不改。快速Ruff/AST通过，strict mypy仅继承evidence_review.py:378。说明与证据见`docs/调研原文工具与真实复验.md`及`.debug/main-research-http-cache-edit-20261201-01/point-edit-witness.json`；单例不代表全链或H8稳定性通过。
