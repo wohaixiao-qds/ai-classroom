@@ -137,7 +137,38 @@ def _resources(task: dict[str, Any], plan: dict[str, Any]) -> dict[str, Any]:
         "reserved_active_seconds": reserved, "logical_calls": logical,
         "request_attempts": requests, "usage_unknown": unknown,
         "balance_verified": plan["status"] != "inspect_required" and not unknown,
-        "call_limit": None, "attempt_limit": None, "budgets": views}
+        "call_limit": None,
+        "attempt_limit": (budgets[0]["authorization"].get("resource_policy") or {}).get(
+            "model_attempts") if budgets else None,
+        "budgets": views}
+
+
+def _autonomy_view(snapshot: dict[str, Any]) -> dict[str, Any] | None:
+    policy = snapshot["revision"]["manifest"].get("resource_policy", {})
+    if policy.get("version") != "hy4-autonomy-v1":
+        return None
+    plans = 0
+    sections: dict[str, int] = {}
+    decisions: list[str] = []
+    for work in snapshot["work_items"]:
+        if (work.get("checkpoint") or {}).get("integrity") != "passed":
+            continue
+        latest = store.read_latest_checkpoint(work["work_item_id"])
+        if latest is None:
+            continue
+        runtime = latest["envelope"]["state"].get("runtime", {})
+        autonomy = runtime.get("autonomy", {})
+        if not autonomy:
+            continue
+        plans = max(plans, len(runtime["planning_policy"]["grants"]))
+        for sid, grants in autonomy["section_grants"].items():
+            sections[sid] = max(sections.get(sid, 0), len(grants))
+        decision = autonomy.get("decision", {})
+        if decision:
+            decisions.append(f"{work['kind']}: {decision['reason_code']}")
+    return {"policy_version": policy["version"], "plan_extensions": plans,
+            "section_extensions": sum(sections.values()),
+            "last_decisions": list(dict.fromkeys(decisions)), "reserve_estimated": True}
 
 
 def detail_task(task_id: str) -> dict[str, Any]:
@@ -219,7 +250,8 @@ def detail_task(task_id: str) -> dict[str, Any]:
         "contract": task["contract"], "plan": plan, "work_items": work_views,
         "resources": _resources(task, plan), "capabilities": capabilities,
         "stop_code": stop_code, "next_step": next_step, "preview": preview,
-        "reconcile_attempt": reconcile, "research": _research_view(snapshot["work_items"])}
+        "reconcile_attempt": reconcile, "research": _research_view(snapshot["work_items"]),
+        "autonomy": _autonomy_view(snapshot)}
 
 
 def _plan(task_id: str, request: HarnessPlanRequest | HarnessRevisionRequest) -> dict[str, Any]:

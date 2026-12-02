@@ -50,7 +50,9 @@ class Settings(BaseSettings):
     courses_dir: Path = _API_ROOT / "courses"
     traces_dir: Path = _API_ROOT / "traces"
     data_dir: Path = _API_ROOT / "data"  # SQLite 等运行时数据(gitignore)
-    harness_resource_policy: Literal["legacy-v1", "hy4-calibration-v1"] = "legacy-v1"
+    harness_resource_policy: Literal[
+        "legacy-v1", "hy4-calibration-v1", "hy4-autonomy-v1",
+    ] = "legacy-v1"
 
     @property
     def web_public_courses(self) -> Path:

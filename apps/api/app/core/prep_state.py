@@ -14,6 +14,8 @@ POLICIES = {
     "budget_exhausted": "new_budget_required", "needs_material": "new_material_required",
     "failed_integrity": "inspect_artifacts", "author_failed": "inspect_artifacts",
     "quality_rejected": "inspect_artifacts", "": "continue_checkpoint",
+    "content_no_progress": "inspect_artifacts",
+    "continuation_resources_insufficient": "inspect_artifacts",
 }
 
 

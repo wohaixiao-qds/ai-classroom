@@ -44,11 +44,18 @@ from app.core.call_budget import (
     budgeted,
     call_stage,
     current_budget,
+    current_harness_context,
     protect_budget,
 )
 from app.core.config import settings
 from app.core.deadline import DeadlineExceeded, remaining_seconds
-from app.core.harness_resources import resource_policy
+from app.core.harness_resources import (
+    continuation_decision,
+    downstream_reserve,
+    resource_policy,
+    review_progress,
+    shared_capacity,
+)
 from app.core.job_progress import emit_progress
 from app.core.job_store import material_hash
 from app.core.llm import describe_call_error, get_llm_client
@@ -102,7 +109,7 @@ _RUNTIME_KEYS = ("plan_revision", "plan_review", "plan_errors", "plan_history", 
                  "schema_version", "phase", "stop_code", "resume_policy", "protocol_retries",
                  "allocation_seconds", "planning_lookup_ids", "reserved_time_s",
                  "charged_unknown_time_s", "planning_policy", "prep_seconds",
-                 "section_write_grants")
+                 "section_write_grants", "autonomy")
 
 
 def _transport_failure(failure: dict[str, Any]) -> bool:
@@ -409,16 +416,21 @@ def _allocate_sections(plan: list[dict[str, Any]], available_seconds: float | No
 
 
 def _section_budget(state: dict[str, Any], sid: str) -> dict[str, Any]:
-    return dict(state["section_budgets"].get(sid, {
+    value = dict(state["section_budgets"].get(sid, {
         "complexity": "basic", "writes": MAX_SECTION_WRITES,
         "turns": MAX_SECTION_WRITES + 2, "max_tokens": 16384,
         "seconds": MAX_PREP_SECONDS * 0.75,
     }))
+    for grant in state.get("autonomy", {}).get("section_grants", {}).get(sid, []):
+        value["writes"] += 1
+        value["turns"] += 1
+        value["seconds"] += grant["seconds"]
+    return value
 
 
 def _planning_policy(version: int = 1) -> dict[str, Any]:
     return {"version": version, "base_calls": MAX_PLAN_TURNS,
-            "max_extra_calls": MAX_EXTRA_PLAN_TURNS if version else 0,
+            "max_extra_calls": (None if version == 2 else MAX_EXTRA_PLAN_TURNS if version else 0),
             "grants": [], "reviews": [], "decision": ""}
 
 
@@ -456,7 +468,7 @@ def _plan_call_limit(state: dict[str, Any]) -> int:
 def _record_plan_progress(state: dict[str, Any], sections: list[dict[str, Any]],
                           checked: dict[str, Any]) -> None:
     policy = state["planning_policy"]
-    if (policy["version"] != 1 or checked.get("failure_type") in {
+    if (policy["version"] not in (1, 2) or checked.get("failure_type") in {
             "review_unavailable", "deadline_exhausted", "budget_exhausted"}):
         return
     problems: dict[str, int] = {}
@@ -472,7 +484,8 @@ def _record_plan_progress(state: dict[str, Any], sections: list[dict[str, Any]],
     if history and history[-1]["candidate_hash"] == candidate_hash:
         return
     previous = history[-1]["issues"] if history else {}
-    progress_info = _plan_progress(previous, problems)
+    progress_info = (review_progress(previous, problems, history=history)
+                     if policy["version"] == 2 else _plan_progress(previous, problems))
     history.append({"candidate_hash": candidate_hash, "issues": problems, **progress_info})
     if (len(history) >= 3 and problems
             and all(not review["progress"] for review in history[-2:])):
@@ -501,6 +514,8 @@ def _planning_body_reserve(sections: list[dict[str, Any]],
 def _grant_plan_turn(
     state: dict[str, Any], material: dict[str, Any], *,
     budget: CallBudget | None = None, available_seconds: float | None = None,
+    shared: dict[str, float] | None = None,
+    alternative_evidence: str | None = None,
 ) -> bool:
     policy = state["planning_policy"]
     history, grants = policy["reviews"], policy["grants"]
@@ -510,10 +525,13 @@ def _grant_plan_turn(
         policy["decision"] = reason
         return False
 
-    if policy["version"] != 1 or len(grants) >= policy["max_extra_calls"]:
+    autonomous = policy["version"] == 2 and bool(state.get("autonomy"))
+    if not autonomous and (policy["version"] != 1
+                           or len(grants) >= policy["max_extra_calls"]):
         return deny("规划内容调用额度已用完,不再追加")
-    if (state["halt_reason"] or not draft or not history or not history[-1]["progress"]
-            or not history[-1]["issues"]
+    alternative = autonomous and alternative_evidence is not None
+    if (state["halt_reason"] or not draft or not history
+            or (not alternative and (not history[-1]["progress"] or not history[-1]["issues"]))
             or _content_calls(state, "plan") != _plan_call_limit(state)
             or history[-1]["candidate_hash"] != draft["candidate_hash"]
             or grants and grants[-1]["review_hash"] == draft["candidate_hash"]):
@@ -547,6 +565,37 @@ def _grant_plan_turn(
         + sum(len(json.dumps(claim, ensure_ascii=False).encode()) for claim in claims)
         + review_calls * (32768 + prompt_bytes),
     }
+    if autonomous:
+        context = current_harness_context()
+        ledger = context.ledger.data if context is not None else None
+        shared = shared or (shared_capacity(ledger) if ledger else None)
+        if shared is None:
+            return deny("autonomy_shared_resources_unavailable")
+        protected = downstream_reserve(len(draft["sections"]),
+            pending_sections=len(draft["sections"]), block_count=0, ledger=ledger)
+        available.update(seconds=min(shared["seconds"], available_seconds
+            if available_seconds is not None else remaining_seconds(state["deadline"])),
+            model_attempts=shared["model_attempts"])
+        # Available above already subtracts the legacy body/final reservation.
+        # Compare once against the larger, explicitly estimated whole remainder.
+        for key in ("logical_calls", "attempts", "token_units"):
+            available[key] += reserve[key]
+        required.update(seconds=PLAN_EXTENSION_SECONDS,
+                        model_attempts=required["attempts"])
+        decision = continuation_decision(history, available=available,
+            required=required, reserve=protected,
+            alternative_evidence=alternative_evidence)
+        state["autonomy"]["decision"] = decision
+        if not decision["allowed"]:
+            return deny(str(decision["reason_code"]))
+        grants.append({"after_calls": _content_calls(state, "plan"),
+            "review_hash": draft["candidate_hash"], "elapsed_s": state["elapsed_s"],
+            "reserve": reserve, "body_seconds": body_seconds,
+            "required": required, "available": available,
+            "authorization_hash": digest(state["autonomy"]["policy"]),
+            "autonomy_decision": decision})
+        policy["decision"] = "自主续行:候选变化且净改善,保留后续工作后追加一次规划调用"
+        return True
     if any(available[key] < value for key, value in required.items()):
         return deny("保留正文与终审后资源不足以追加修订和复审")
     seconds = (remaining_seconds(state["deadline"])
@@ -597,20 +646,31 @@ def _restore_runtime(state: dict[str, Any], saved: dict[str, Any]) -> None:
         if type(value) is not type(state[key]):
             raise ValueError("恢复规划的修订预算损坏")
         state[key] = value
+    if "autonomy" not in runtime:
+        state["autonomy"] = {}
+    autonomy = state["autonomy"]
+    if autonomy and (autonomy.get("policy") != _RESOURCES
+                     or autonomy["policy"].get("version") != "hy4-autonomy-v1"
+                     or not isinstance(autonomy.get("section_reviews"), dict)
+                     or not isinstance(autonomy.get("section_grants"), dict)):
+        raise ValueError("自主政策或进展账本与新任务授权不匹配")
     if "planning_policy" not in runtime:
         state["planning_policy"] = _planning_policy(version=0)
     policy = state["planning_policy"]
+    if (policy["version"] == 2) != bool(autonomy):
+        raise ValueError("自主规划政策与任务授权不匹配")
     if (set(policy) != set(_planning_policy()) or type(policy["version"]) is not int
-            or policy["version"] not in (0, 1) or policy["base_calls"] != MAX_PLAN_TURNS
+            or policy["version"] not in (0, 1, 2) or policy["base_calls"] != MAX_PLAN_TURNS
             or not isinstance(policy["grants"], list) or not isinstance(policy["reviews"], list)
             or not isinstance(policy["decision"], str)
             or policy["max_extra_calls"] != (max(MAX_EXTRA_PLAN_TURNS, len(policy["grants"]))
-                                             if policy["version"] else 0)
+                if policy["version"] == 1 else None if policy["version"] == 2 else 0)
             or any(not isinstance(grant, dict)
                    or not isinstance(grant.get("authorization_hash"), str)
                    or not re.fullmatch(r"[0-9a-f]{64}", grant["authorization_hash"])
                    for grant in policy["grants"][MAX_EXTRA_PLAN_TURNS:])
-            or len(policy["grants"]) > policy["max_extra_calls"]):
+            or (policy["version"] != 2
+                and len(policy["grants"]) > policy["max_extra_calls"])):
         raise ValueError("恢复规划的追加额度策略损坏")
     for index, grant in enumerate(policy["grants"]):
         if (not isinstance(grant, dict) or grant.get("after_calls") != MAX_PLAN_TURNS + index
@@ -632,7 +692,9 @@ def _restore_runtime(state: dict[str, Any], saved: dict[str, Any]) -> None:
         raise ValueError("恢复规划的复审进展记录损坏")
     for index, review in enumerate(policy["reviews"]):
         previous = policy["reviews"][index - 1]["issues"] if index else {}
-        progress_info = _plan_progress(previous, review["issues"])
+        progress_info = (review_progress(previous, review["issues"],
+            history=policy["reviews"][:index]) if policy["version"] == 2
+            else _plan_progress(previous, review["issues"]))
         # Older checkpoints only stored the boolean. Preserve those records;
         # new checkpoints carry the full classification and must match it.
         if (review["progress"] != progress_info["progress"]
@@ -692,6 +754,17 @@ def _restore_runtime(state: dict[str, Any], saved: dict[str, Any]) -> None:
                                      if state["section_budgets"] else [])
     expected = _allocate_sections(
         plan, state["allocation_seconds"], state["section_write_grants"])
+    if autonomy:
+        for sid, grants in autonomy["section_grants"].items():
+            if (sid not in expected or not isinstance(grants, list)
+                    or len({grant["candidate_hash"] for grant in grants}) != len(grants)
+                    or any(grant["authorization_hash"] != digest(autonomy["policy"])
+                        or not grant["decision"]["allowed"]
+                        or not math.isfinite(grant["seconds"]) or grant["seconds"] < 0
+                        or grant["after_writes"] > state["write_attempts"].get(sid, 0)
+                        or grant["after_calls"] > _content_calls(state, f"section:{sid}")
+                        for grant in grants)):
+                raise ValueError("自主小节追加记录与授权或历史消耗不匹配")
     if "section_budgets" in runtime:
         actual = state["section_budgets"]
         if (actual.keys() != expected.keys() or any(
@@ -707,7 +780,8 @@ def _restore_runtime(state: dict[str, Any], saved: dict[str, Any]) -> None:
         runtime.get("historical_attempts_unknown", not runtime))
     state["plan_revision"] = max(1, state["plan_revision"]) if plan else 0
     for sid, count in state["write_attempts"].items():
-        if count >= _section_budget(state, sid)["writes"] and sid in state["feedback"]:
+        if (count >= _section_budget(state, sid)["writes"] and sid in state["feedback"]
+                and not state["autonomy"]):
             state["section_stops"][sid] = "本节写入额度已用完"
             if state["halt_reason"].startswith(f"{sid}:"):
                 state["halt_reason"] = ""
@@ -1141,7 +1215,12 @@ def _make_tools(
         "allocation_seconds": float(MAX_PREP_SECONDS * 0.75),
         "prep_seconds": float(MAX_PREP_SECONDS),
         "planning_lookup_ids": [],
-        "planning_policy": _planning_policy(),
+        "planning_policy": _planning_policy(version=2 if _RESOURCES and
+            _RESOURCES["version"] == "hy4-autonomy-v1" and on_checkpoint is not None else 1),
+        "autonomy": ({"policy": dict(_RESOURCES), "section_reviews": {},
+                      "section_grants": {}, "decision": {}}
+                     if _RESOURCES and _RESOURCES["version"] == "hy4-autonomy-v1"
+                     and on_checkpoint is not None else {}),
         "frozen_evidence_ids": [item["id"] for item in evidence_items or []],
     }
 
@@ -1161,6 +1240,14 @@ def _make_tools(
                 if section_course is not None:
                     snapshot["candidate_section"] = state.get("candidate_section")
                 on_checkpoint(copy.deepcopy(snapshot))
+                budget = current_budget()
+                if state["autonomy"] and budget is not None:
+                    records = [{"stage": "plan", "grant": grant}
+                               for grant in state["planning_policy"]["grants"]]
+                    records.extend({"stage": f"section:{sid}", "grant": grant}
+                        for sid, grants in state["autonomy"]["section_grants"].items()
+                        for grant in grants)
+                    budget.record_continuations(state["autonomy"]["policy"], records)
             except CheckpointCommitError:
                 raise
             except Exception as error:
@@ -2289,6 +2376,7 @@ def project_harness_author_request(
     section_context: dict[str, Any] | None = None,
     budget: CallBudget | None = None,
     shared_remaining_seconds: float | None = None,
+    shared_resources: dict[str, float] | None = None,
 ) -> dict[str, Any]:
     """Read-only projection of the next Harness author request, not a loop dry run."""
     tools, _dispatch, state = _make_tools(
@@ -2296,7 +2384,8 @@ def project_harness_author_request(
         material_topic=str(material.get("topic") or ""),
         material_groups=[str(group.get("heading", "")) for group in material.get("groups", [])],
         evidence_items=material_evidence(material), learning_goal=learning_goal, material=material,
-        section_course=section_context["course"] if section_context is not None else None)
+        section_course=section_context["course"] if section_context is not None else None,
+        on_checkpoint=lambda _state: None)
     if checkpoint is not None:
         _restore_runtime(state, copy.deepcopy(checkpoint))
     position, planning_prompt = _prep_prompts(material, learning_goal)
@@ -2313,7 +2402,8 @@ def project_harness_author_request(
                           - FINALIZE_RESERVE_SECONDS)
             if shared_remaining_seconds is not None:
                 seconds = min(seconds, shared_remaining_seconds)
-            if not _grant_plan_turn(state, material, budget=budget, available_seconds=seconds):
+            if not _grant_plan_turn(state, material, budget=budget, available_seconds=seconds,
+                                    shared=shared_resources):
                 raise ValueError("Plan author allowance exhausted: "
                                  + state["planning_policy"]["decision"])
         if len(state["call_failures"].get(stage, [])) >= MAX_CALL_FAILURES:
@@ -2326,6 +2416,8 @@ def project_harness_author_request(
         section_budget = _section_budget(state, sid)
         stage, names = f"section:{sid}", {"write_section"}
         tokens = int(section_budget["max_tokens"])
+        if state["halt_reason"]:
+            raise ValueError(state["stop_code"] + ":" + state["halt_reason"])
         if (state.get("candidate_section") or sid in state["section_stops"] or state["halt_reason"]
                 or state["write_attempts"].get(sid, 0) >= section_budget["writes"]
                 or _content_calls(state, stage) >= section_budget["turns"]):
@@ -2548,7 +2640,8 @@ def run_prep(
             return can_retry
 
         if len(failures) >= MAX_CALL_FAILURES:
-            stop(state, "budget_exhausted", f"{stage}:模型调用失败额度已用完,保留草稿和缺口")
+            stop(state, "author_failed" if state["autonomy"] else "budget_exhausted",
+                 f"{stage}:模型调用失败额度已用完,保留草稿和缺口")
             persist()
             return
         while not done() and not state["halt_reason"]:
@@ -2835,7 +2928,8 @@ def run_prep(
                           current=_content_calls(state, "plan"), total=_plan_call_limit(state))
         if not plan_ready():
             if not state["halt_reason"]:
-                stop(state, "budget_exhausted", "规划额度耗尽,保留规划缺口;"
+                stop(state, "quality_rejected" if state["autonomy"] else "budget_exhausted",
+                     "规划停止,保留规划缺口;"
                      + state["planning_policy"]["decision"])
     if planning_only:
         ok = plan_ready() and not state["halt_reason"]
@@ -2944,6 +3038,9 @@ def run_prep(
                 break
     if section_context is not None:
         candidate = state.get("candidate_section")
+        if not candidate and state["autonomy"] and not state["stop_code"]:
+            reason = state["section_stops"].get(section_context["section_id"], "作者未保存有效候选")
+            stop(state, "author_failed", reason)
         state["phase"] = "section_candidate" if candidate else "stopped"
         persist()
         return {"ok": bool(candidate), "candidate_section": copy.deepcopy(candidate),

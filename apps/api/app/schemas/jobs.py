@@ -219,7 +219,7 @@ class HarnessResources(HarnessHTTPModel):
     balance_verified: bool
     # Global call/attempt/token limits have not been calibrated by H8.
     call_limit: None = None
-    attempt_limit: None = None
+    attempt_limit: int | None = None
     budgets: list[HarnessBudgetView]
 
 
@@ -256,6 +256,14 @@ class HarnessResearchView(HarnessHTTPModel):
     last_read: HarnessResearchRead | None
 
 
+class HarnessAutonomyView(HarnessHTTPModel):
+    policy_version: str
+    plan_extensions: int
+    section_extensions: int
+    last_decisions: list[str]
+    reserve_estimated: bool = True
+
+
 class HarnessTaskDetail(HarnessHTTPModel):
     task: HarnessTaskSummary
     contract: LearningContract
@@ -270,6 +278,7 @@ class HarnessTaskDetail(HarnessHTTPModel):
     preview: HarnessPreviewView | None
     reconcile_attempt: HarnessReconcileRequest | None
     research: HarnessResearchView | None = None
+    autonomy: HarnessAutonomyView | None = None
 
 
 class HarnessOperationResult(HarnessHTTPModel):

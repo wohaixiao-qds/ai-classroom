@@ -478,9 +478,9 @@ def _revision_manifest(contract: LearningContract, contract_hash: str, *,
     if research_format_policy is not None:
         manifest["research_format_policy"] = research_format_policy
     if resource_policy is not None:
-        from app.core.harness_resources import HY4_CALIBRATION
+        from app.core.harness_resources import HY4_AUTONOMY, HY4_CALIBRATION
 
-        if resource_policy != HY4_CALIBRATION:
+        if resource_policy not in (HY4_CALIBRATION, HY4_AUTONOMY):
             raise ValueError("unknown Harness resource policy")
         manifest["resource_policy"] = resource_policy
     return manifest
@@ -554,9 +554,9 @@ def create_task(
         (idempotency_key, "idempotency_key"),
     ):
         _require_nonempty(value, label)
-    from app.core.harness_resources import HY4_CALIBRATION
+    from app.core.harness_resources import HY4_AUTONOMY, HY4_CALIBRATION
 
-    if (resource_policy is not None and resource_policy != HY4_CALIBRATION
+    if (resource_policy is not None and resource_policy not in (HY4_CALIBRATION, HY4_AUTONOMY)
             or active_time_limit_seconds != (
                 resource_policy["active_seconds"] if resource_policy else 2700)):
         raise HarnessValidationError(

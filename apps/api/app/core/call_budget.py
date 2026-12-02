@@ -985,6 +985,28 @@ class CallBudget:
             self.save()
             return identity
 
+    def record_continuations(self, policy: dict[str, Any],
+                             records: list[dict[str, Any]]) -> None:
+        """Record owner-committed soft grants without changing limits or used counters."""
+        if self.data.get("resource_policy") != policy:
+            raise ValueError("Continuation policy differs from the original budget authorization")
+        with self.lock:
+            events = self.data.setdefault("continuations", [])
+            known = {digest(row) for row in events}
+            additions = [row for row in records if digest(row) not in known]
+            if additions:
+                events.extend(copy.deepcopy(additions))
+                self.save()
+        context = current_harness_context()
+        if context is not None:
+            with context.ledger.lock:
+                events = context.ledger.data.setdefault("continuations", [])
+                known = {digest(row) for row in events}
+                additions = [row for row in records if digest(row) not in known]
+                if additions:
+                    events.extend(copy.deepcopy(additions))
+                    context.ledger.save()
+
     def review_admission(self, request: dict[str, Any], *,
                          previous_id: str | None = None,
                          final: bool | None = None,

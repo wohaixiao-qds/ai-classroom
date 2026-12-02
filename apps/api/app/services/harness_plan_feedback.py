@@ -77,13 +77,31 @@ def return_plan_to_author(execution: Any, inputs: dict[str, Any],
         "candidate_hash": digest(old_sections), "baseline": old_sections,
         "issues": normalized, "lookup_evidence_ids": []}
     runtime["plan_errors"] = [str(item.get("reason", "")) for item in issues]
-    from app.agent.prep import _content_calls, _plan_call_limit, _planning_body_reserve
+    from app.agent.prep import (
+        _content_calls,
+        _grant_plan_turn,
+        _plan_call_limit,
+        _planning_body_reserve,
+    )
 
     # A new independently evidenced upstream error may use an existing spare
     # extension slot; it never resets calls or creates an unbounded repair pool.
     author_state = {**runtime, "planning_draft": runtime["planning_draft"]}
     policy = runtime["planning_policy"]
-    if (_content_calls(author_state, "plan") == _plan_call_limit(author_state)
+    if (runtime.get("autonomy")
+            and _content_calls(author_state, "plan") == _plan_call_limit(author_state)):
+        from app.core.call_budget import CallBudget, prep_local_budget_path
+        from app.core.harness_resources import shared_capacity
+
+        scope = (execution.identity.task_id, execution.identity.revision_id)
+        budget = CallBudget(prep_local_budget_path(scope), harness_scope=scope,
+            review_policy=snapshot["revision"]["manifest"].get("prep_review_retry_policy"))
+        capacity = shared_capacity(execution.ledger.data)
+        if not _grant_plan_turn(author_state, inputs["material"], budget=budget,
+                available_seconds=capacity["seconds"], shared=capacity,
+                alternative_evidence=feedback_hash):
+            raise ValueError("upstream_plan_continuation_denied:" + policy["decision"])
+    elif (_content_calls(author_state, "plan") == _plan_call_limit(author_state)
             and len(policy["grants"]) < policy["max_extra_calls"]):
         reserve, body_seconds = _planning_body_reserve(old_sections, inputs["material"])
         policy["grants"].append({"after_calls": _content_calls(author_state, "plan"),

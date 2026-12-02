@@ -687,6 +687,8 @@ def plan_policy_hash() -> str:
                                  "services/evidence.py", "services/evidence_review.py",
                                  "services/harness_plan_checkpoint.py", "core/llm.py",
                                  "services/harness_section_review.py", "core/call_budget.py",
+                                 "core/harness_resources.py",
+                                 "services/harness_plan_feedback.py",
                                  "schemas/harness_reports.py", "services/harness_reports.py")},
         "model": settings.llm_model,
         "review_model": settings.evidence_review_model or settings.llm_model,
@@ -821,6 +823,14 @@ def _require_monotonic(
     grants = old["planning_policy"]["grants"]
     if new["planning_policy"]["grants"][:len(grants)] != grants:
         raise ValueError(f"{kind.title()} checkpoint local resource grants changed")
+    old_autonomy, new_autonomy = old.get("autonomy", {}), new.get("autonomy", {})
+    if old_autonomy:
+        if old_autonomy["policy"] != new_autonomy.get("policy"):
+            raise ValueError("Autonomous authorization cannot change on recovery")
+        for key in ("section_reviews", "section_grants"):
+            for sid, records in old_autonomy[key].items():
+                if new_autonomy[key].get(sid, [])[:len(records)] != records:
+                    raise ValueError("Autonomous history or grants cannot decrease")
     if kind == "section":
         if old.get("section_write_grants", {}) != new.get("section_write_grants", {}):
             raise ValueError("Section checkpoint explicit write grants changed")

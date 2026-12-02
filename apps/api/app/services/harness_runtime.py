@@ -32,7 +32,7 @@ from app.core.call_budget import (
     prep_local_budget_path,
 )
 from app.core.config import settings
-from app.core.harness_resources import resource_policy
+from app.core.harness_resources import resource_policy, shared_capacity
 from app.core.trace import digest
 from app.schemas.harness import LearningContract, contract_digest, require_approved_contract
 from app.services.harness_plan_checkpoint import (
@@ -825,7 +825,12 @@ def run_section_work_item(
     execution: HarnessExecution, owner_token: str, *, source: str = "harness",
 ) -> WorkItemResult:
     """Produce or review one section under its immutable accepted Plan."""
-    from app.agent.prep import FINALIZE_RESERVE_SECONDS, MAX_PREP_SECONDS, run_prep
+    from app.agent.prep import (
+        FINALIZE_RESERVE_SECONDS,
+        MAX_PREP_SECONDS,
+        _section_budget,
+        run_prep,
+    )
     from app.core.artifacts import atomic_json
     from app.services.harness_section_review import (
         _gate_inputs,
@@ -861,7 +866,10 @@ def run_section_work_item(
         revision=inputs["snapshot"]["revision"], initial_state=inputs["initial_state"])
     if saved is None:
         raise RecoveryPlanError("Section has no checkpoint or accepted Plan state")
-    budget = saved["runtime"]["section_budgets"][sid]
+    if execution.work_plan["decision"] == "revise":
+        saved = section_revision_checkpoint(
+            saved, inputs, {**inputs["work"], "task_id": identity.task_id})
+    budget = _section_budget(saved["runtime"], sid)
     spent = sum(float(item.get("active_time_seconds") or 0)
                 for item in inputs["snapshot"]["attempts"]
                 if item["work_item_id"] == identity.work_item_id)
@@ -1704,7 +1712,8 @@ def _local_prep_requirements(
         spent = sum(float(item.get("active_time_seconds") or 0)
                     for item in snapshot["attempts"]
                     if item["work_item_id"] == work["work_item_id"])
-        if float(allocation["seconds"]) <= spent:
+        if (float(allocation["seconds"]) <= spent
+                and not section_state["runtime"].get("autonomy")):
             return empty, "local_section_time_exhausted"
     if kind == "final_review" and has_budget:
         inputs = _frozen_prep_inputs(snapshot, work["work_item_id"])
@@ -1773,8 +1782,17 @@ def _local_prep_requirements(
             checkpoint, inputs, {**work, "task_id": snapshot["task"]["task_id"]})
     try:
         shared = snapshot["task"]["active_budget_run"]
+        shared_ledger, shared_error = _load_ledger_snapshot(
+            settings.data_dir / "harness-ledgers", snapshot["task"]["task_id"],
+            shared["budget_run_id"],
+            active_time_limit_seconds=shared["active_time_limit_seconds"])
+        if shared_error:
+            return empty, shared_error
+        capacity = shared_capacity(shared_ledger) if (shared_ledger is not None
+            and shared_ledger.get("resource_policy")) else None
         projection = project_harness_author_request(
             material, goal, checkpoint=checkpoint, section_context=context, budget=budget,
+            shared_resources=capacity,
             shared_remaining_seconds=max(0.0, float(shared["active_time_limit_seconds"])
                 - float(shared.get("used", {}).get("active_time_seconds", 0))))
     except ValueError as exc:
@@ -2368,6 +2386,24 @@ class HarnessExecution:
             and any(item["kind"] == "plan" and item["status"] == "needs_revision"
                     for item in harness_store.get_runtime_snapshot(
                         self.identity.task_id)["work_items"]))
+        if (snapshot.get("resource_policy", {}).get("version") == "hy4-autonomy-v1"
+                and (local_revision or final_handback or plan_handback)):
+            pending = enrich_plan_snapshot(enrich_research_snapshot(
+                harness_store.get_runtime_snapshot(self.identity.task_id)))
+            # The current span is closed but not settled in SQLite yet. Use its
+            # measured charge in this private projection, never write usage twice.
+            for row in pending["attempts"]:
+                if row["attempt_id"] == attempt_id:
+                    row["active_time_seconds"] = active_seconds
+            _local_prep_resources(pending)
+            choices = _work_item_decisions(pending["work_items"], inspection_reason=None)
+            if not any(row["decision"] in {"revise", "review_only"} for row in choices):
+                local_revision = final_handback = plan_handback = False
+                reason = next((row["reason_code"] for row in choices
+                    if row["work_item_id"] == self.identity.work_item_id), "") or ""
+                terminal = {**(terminal or {}), "reason_code": "autonomy_no_dispatchable_work",
+                            "stop_code": ("continuation_resources_insufficient"
+                                if "insufficient_" in reason else "content_no_progress")}
         return harness_store.finish_attempt(
             attempt_id=attempt_id,
             owner_token=self._owner_token,

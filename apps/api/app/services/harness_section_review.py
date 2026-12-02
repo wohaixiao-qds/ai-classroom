@@ -166,7 +166,7 @@ def section_revision_checkpoint(
         if (rejected is None or hashlib.sha256(raw).hexdigest() != work["candidate_hash"]
                 or json.loads(raw) != rejected):
             raise ValueError("Rejected section has no exact registered draft or feedback")
-        return state
+        return _section_autonomy(state, inputs, work)
     if gate_failed:
         _gates, errors, _claims, _planned = _gate_inputs(
             inputs["course"], rejected, inputs["material"], inputs["plan"],
@@ -194,6 +194,99 @@ def section_revision_checkpoint(
                     "issues": receipt.get("review", {}).get("items", [])}
     state["candidate_section"] = None
     state["runtime"]["feedback"][rejected["id"]] = {**feedback, "rejected_section": rejected}
+    return _section_autonomy(state, inputs, work)
+
+
+def _section_autonomy(state: dict[str, Any], inputs: dict[str, Any],
+                      work: dict[str, Any]) -> dict[str, Any]:
+    """Project one authorized extension; the normal owner checkpoint commits it later."""
+    from app.agent.prep import _content_calls, _section_budget
+    from app.core.call_budget import CallBudget, current_harness_context, prep_local_budget_path
+    from app.core.harness_resources import (
+        continuation_decision,
+        downstream_reserve,
+        shared_capacity,
+    )
+    from app.core.prep_state import stop
+    from app.services.harness_runtime import _load_ledger_snapshot
+
+    runtime = state["runtime"]
+    autonomy = runtime.get("autonomy")
+    if not autonomy:
+        return state
+    sid = inputs["planned"]["id"]
+    feedback = runtime["feedback"].get(sid, {})
+    rejected = feedback.get("rejected_section")
+    if rejected is None:
+        return state
+    issues = feedback.get("issues", [])
+    # A failed/incomplete reviewer is not evidence of content improvement.
+    if feedback.get("failure_type") != "content" or any(
+            item.get("verdict") not in {"supported", "partial", "unsupported", "uncertain"}
+            for item in issues):
+        return state
+    ranks = {"partial": 1, "uncertain": 2, "unsupported": 3}
+    problems = {str(item["id"]): ranks[item["verdict"]] for item in issues
+                if item.get("verdict") in ranks}
+    history = autonomy["section_reviews"].setdefault(sid, [])
+    candidate_hash = digest(rejected)
+    if not history or history[-1]["candidate_hash"] != candidate_hash:
+        history.append({"candidate_hash": candidate_hash, "issues": problems})
+    allocation = _section_budget(runtime, sid)
+    spent = sum(float(item.get("active_time_seconds") or 0)
+                for item in inputs["snapshot"]["attempts"]
+                if item["work_item_id"] == work["work_item_id"])
+    at_limit = (runtime["write_attempts"].get(sid, 0) >= allocation["writes"]
+                or _content_calls(runtime, f"section:{sid}") >= allocation["turns"]
+                or spent >= allocation["seconds"])
+    if not at_limit:
+        return state
+    task = inputs["snapshot"]["task"]
+    budget_run = task["active_budget_run"]
+    context = current_harness_context()
+    ledger: dict[str, Any] | None
+    if context is not None:
+        ledger = context.ledger.data
+    else:
+        ledger, error = _load_ledger_snapshot(settings.data_dir / "harness-ledgers",
+            task["task_id"], budget_run["budget_run_id"],
+            active_time_limit_seconds=budget_run["active_time_limit_seconds"])
+        if error or ledger is None:
+            raise ValueError("Autonomous continuation requires the original shared ledger")
+    scope = (task["task_id"], inputs["snapshot"]["revision"]["revision_id"])
+    budget = CallBudget(prep_local_budget_path(scope), harness_scope=scope,
+        review_policy=inputs["snapshot"]["revision"]["manifest"].get("prep_review_retry_policy"))
+    available = {**budget.remaining(), **shared_capacity(ledger)}
+    available["seconds"] = min(available["seconds"],
+        runtime["prep_seconds"] - runtime["elapsed_s"])
+    plan = inputs["plan"]
+    pending = sum(item["kind"] == "section" and item["status"] != "accepted"
+                  and item["work_item_id"] != work["work_item_id"]
+                  for item in inputs["snapshot"]["work_items"])
+    blocks = len(rejected["blocks"])
+    reserve = downstream_reserve(len(plan), pending_sections=pending,
+        block_count=blocks * len(plan), ledger=ledger)
+    calls = 1 + blocks
+    required = {"logical_calls": calls, "attempts": calls + 1,
+                "model_attempts": calls + 1, "token_units": calls * 49152,
+                "seconds": max(240, 90 + 30 * blocks)}
+    decision = continuation_decision(history, available=available,
+        required=required, reserve=reserve)
+    autonomy["decision"] = decision
+    grants = autonomy["section_grants"].setdefault(sid, [])
+    if grants and grants[-1]["candidate_hash"] == candidate_hash:
+        decision = {**decision, "allowed": False, "reason_code": "candidate_unchanged"}
+    if not decision["allowed"]:
+        code = ("continuation_resources_insufficient"
+                if str(decision["reason_code"]).startswith("insufficient_")
+                else "content_no_progress")
+        stop(runtime, code, str(decision["reason_code"]))
+        return state
+    grants.append({"candidate_hash": candidate_hash,
+        "after_writes": runtime["write_attempts"].get(sid, 0),
+        "after_calls": _content_calls(runtime, f"section:{sid}"),
+        "seconds": max(0.0, spent - allocation["seconds"]) + required["seconds"],
+        "authorization_hash": digest(autonomy["policy"]), "decision": decision})
     return state
 
 

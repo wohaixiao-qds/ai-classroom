@@ -1802,6 +1802,22 @@ export interface components {
             /** Detail */
             detail?: components["schemas"]["ValidationError"][];
         };
+        /** HarnessAutonomyView */
+        HarnessAutonomyView: {
+            /** Policy Version */
+            policy_version: string;
+            /** Plan Extensions */
+            plan_extensions: number;
+            /** Section Extensions */
+            section_extensions: number;
+            /** Last Decisions */
+            last_decisions: string[];
+            /**
+             * Reserve Estimated
+             * @default true
+             */
+            reserve_estimated: boolean;
+        };
         /** HarnessBudgetRequest */
         HarnessBudgetRequest: {
             plan: components["schemas"]["HarnessRecoveryPlan"];
@@ -2046,7 +2062,7 @@ export interface components {
             /** Call Limit */
             call_limit?: null;
             /** Attempt Limit */
-            attempt_limit?: null;
+            attempt_limit?: number | null;
             /** Budgets */
             budgets: components["schemas"]["HarnessBudgetView"][];
         };
@@ -2104,6 +2120,7 @@ export interface components {
             preview: components["schemas"]["HarnessPreviewView"] | null;
             reconcile_attempt: components["schemas"]["HarnessReconcileRequest"] | null;
             research?: components["schemas"]["HarnessResearchView"] | null;
+            autonomy?: components["schemas"]["HarnessAutonomyView"] | null;
         };
         /** HarnessTaskSummary */
         HarnessTaskSummary: {

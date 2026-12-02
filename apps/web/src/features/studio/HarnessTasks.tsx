@@ -143,6 +143,14 @@ function TaskDetail({ taskId, onChanged }: { taskId: string; onChanged: () => vo
       return <li key={stage.label} className="min-w-0 rounded-lg border border-border p-3"><p className="text-sm font-medium">{stage.label}</p><p className="mt-1 text-sm text-muted-foreground">{items.length ? `${accepted}/${items.length} 已接受` : "待上游规划"}</p>{items.some((item) => item.status === "running") && <p className="mt-1 text-xs text-primary">执行中</p>}</li>;
     })}</ol></section>
 
+    {detail.autonomy && <section aria-label="自主续行政策" className="space-y-2 rounded-xl border border-border p-4 text-sm">
+      <h4 className="font-medium">自主续行 · {detail.autonomy.policy_version}</h4>
+      <p>活动时间硬上限 {seconds(resources.current_authorized_seconds)} · 模型请求 {resources.request_attempts}/{resources.attempt_limit ?? "未声明"}</p>
+      <p>已在原账本内调剂：规划 {detail.autonomy.plan_extensions} 次，逐节 {detail.autonomy.section_extensions} 次。每次须有真实候选改善，并为剩余正文与终审保留资源。</p>
+      {detail.autonomy.reserve_estimated && <p className="text-muted-foreground">后续工作保留含保守估计，结合实际节数、块数与已观察耗时；预算单位不是计费 token 或现金费用。</p>}
+      {detail.autonomy.last_decisions.map((decision) => <p key={decision} className="break-all text-muted-foreground">{decision}</p>)}
+    </section>}
+
     {detail.research && <section aria-label="调研原文与材料缺口" className="min-w-0 space-y-3 rounded-xl border border-border p-4">
       <h4 className="text-sm font-medium">调研原文与材料缺口</h4>
       <p className="text-sm text-muted-foreground">已保存 {detail.research.sources.length} 个来源、{detail.research.points} 条要点。长文保存在本地，单次仅分段返回；快照读完不代表原始文档完整。</p>
