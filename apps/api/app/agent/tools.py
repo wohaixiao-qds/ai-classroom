@@ -18,6 +18,7 @@ from typing import Any
 from app.core.call_budget import observed_tool, run_tool_action, run_tool_attempt
 from app.core.config import settings
 from app.core.deadline import DeadlineExceeded
+from app.core.harness_sources import fixed_fetch, fixed_search
 from app.services.evidence import normalized_body, snapshot_window
 
 
@@ -213,7 +214,8 @@ def _web_search(query: str, recency: str | None = None) -> str:
 
 def web_search(query: str, recency: str | None = None) -> str:
     with observed_tool("web_search", stage="research", request={"recency": recency}):
-        return _web_search(query, recency)
+        fixed = fixed_search()
+        return fixed if fixed is not None else _web_search(query, recency)
 
 
 def _web_search_multi(query: str, recency: str | None = None) -> str:
@@ -254,7 +256,8 @@ def _web_search_multi(query: str, recency: str | None = None) -> str:
 
 def web_search_multi(query: str, recency: str | None = None) -> str:
     with observed_tool("web_search_multi", stage="research", request={"recency": recency}):
-        return _web_search_multi(query, recency)
+        fixed = fixed_search()
+        return fixed if fixed is not None else _web_search_multi(query, recency)
 
 
 def _read_notes(keyword: str) -> str:
@@ -407,7 +410,8 @@ def fetch_page(
     url: str, *, full: bool = False, capture: dict[str, Any] | None = None,
 ) -> str:
     with observed_tool("fetch_page", stage="research", request={}):
-        return _fetch_page(url, full=full, capture=capture)
+        fixed = fixed_fetch(url, full=full, capture=capture)
+        return fixed if fixed is not None else _fetch_page(url, full=full, capture=capture)
 
 
 # 暴露给 LLM 的工具 schema(Anthropic tools 格式)

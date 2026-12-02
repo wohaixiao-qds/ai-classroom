@@ -23,6 +23,7 @@ from typing import Any, Literal, cast
 from app.core.config import settings
 from app.core.trace import digest
 from app.schemas.harness import (
+    HarnessExecutionPolicy,
     LearningContract,
     contract_digest,
     require_approved_contract,
@@ -457,7 +458,8 @@ def _contract_payload(contract: LearningContract) -> dict[str, Any]:
 def _revision_manifest(contract: LearningContract, contract_hash: str, *,
                        review_policy: str | None = None,
                        research_format_policy: str | None = None,
-                       resource_policy: dict[str, Any] | None = None) -> dict[str, Any]:
+                       resource_policy: dict[str, Any] | None = None,
+                       execution_policy: dict[str, Any] | None = None) -> dict[str, Any]:
     from app.core.call_budget import PREP_REVIEW_RETRY_POLICY, RESEARCH_FORMAT_POLICY
 
     if review_policy not in (None, PREP_REVIEW_RETRY_POLICY):
@@ -483,6 +485,9 @@ def _revision_manifest(contract: LearningContract, contract_hash: str, *,
         if resource_policy not in (HY4_CALIBRATION, HY4_AUTONOMY):
             raise ValueError("unknown Harness resource policy")
         manifest["resource_policy"] = resource_policy
+    if execution_policy is not None:
+        manifest["execution_policy"] = HarnessExecutionPolicy.model_validate(
+            execution_policy).model_dump(mode="json")
     return manifest
 
 
@@ -544,6 +549,7 @@ def create_task(
     initial_work_items: list[dict[str, Any]] | None = None,
     research_format_policy: str | None = None,
     resource_policy: dict[str, Any] | None = None,
+    execution_policy: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Create Task, first Revision and explicitly authorized BudgetRun atomically."""
     require_approved_contract(contract)
@@ -593,6 +599,9 @@ def create_task(
         request["research_format_policy"] = research_format_policy
     if resource_policy is not None:
         request["resource_policy"] = resource_policy
+    if execution_policy is not None:
+        request["execution_policy"] = HarnessExecutionPolicy.model_validate(
+            execution_policy).model_dump(mode="json")
     request_hash = digest(request)
     now = _now()
     with _Transaction() as connection:
@@ -615,7 +624,7 @@ def create_task(
 
         manifest = _revision_manifest(contract, contract_hash,
             review_policy=PREP_REVIEW_RETRY_POLICY, research_format_policy=research_format_policy,
-            resource_policy=resource_policy)
+            resource_policy=resource_policy, execution_policy=execution_policy)
         manifest_json = _json(manifest)
         authorization: dict[str, Any] = {
             "authorized_by": authorized_by,
@@ -918,7 +927,8 @@ def create_revision(
         revision_id = uuid.uuid4().hex
         from app.core.call_budget import PREP_REVIEW_RETRY_POLICY
 
-        manifest = _revision_manifest(contract, new_hash, review_policy=PREP_REVIEW_RETRY_POLICY)
+        manifest = _revision_manifest(contract, new_hash, review_policy=PREP_REVIEW_RETRY_POLICY,
+            execution_policy=json.loads(current["manifest_json"]).get("execution_policy"))
         manifest_json = _json(manifest)
         connection.execute(
             "UPDATE harness_revisions SET status='superseded' "
@@ -2596,6 +2606,30 @@ def _finish_attempt_in_transaction(
         task_status = "blocked"
     elif outcome == "succeeded":
         _verify_work_item_artifact(work)
+        revision = _revision_record(connection, str(work["revision_id"]))
+        controls = revision["manifest"].get("execution_policy") or {}
+        paused_before = any(
+            (json.loads(row["terminal_json"]) or {}).get("stop_code")
+            == "first_section_accepted_pause"
+            for row in connection.execute(
+                "SELECT terminal_json FROM harness_attempts "
+                "WHERE revision_id=? AND terminal_json IS NOT NULL",
+                (work["revision_id"],)).fetchall())
+        if (work["kind"] == "section"
+                and controls.get("pause_after_first_accepted_section") is True
+                and not paused_before):
+            # Acceptance is durable, the root span has closed, and no next
+            # Attempt can claim before this transaction releases the owner.
+            task_status = "awaiting_user"
+            terminal = {**(terminal or {}), "stop_code": "first_section_accepted_pause",
+                "pause": {"work_item_id": work["work_item_id"],
+                    "accepted_hash": work["accepted_hash"],
+                    "gate_report_hash": work["gate_report_hash"],
+                    "review_report_hash": work["review_report_hash"],
+                    "execution_policy_hash": digest(controls),
+                    "budget_run_id": attempt["budget_run_id"],
+                    "ledger_position": (usage or {}).get("ledger_position"),
+                    "paused_at": now}}
         if work["kind"] == "publication_preview":
             # The worker still owns the Attempt while this transaction is
             # finishing.  Only promote the Task when the complete graph
@@ -3049,7 +3083,8 @@ def _read_active_preview_candidate(
                 or manifest != _revision_manifest(contract, contract_hash,
                     review_policy=manifest.get("prep_review_retry_policy"),
                     research_format_policy=manifest.get("research_format_policy"),
-                    resource_policy=manifest.get("resource_policy"))
+                    resource_policy=manifest.get("resource_policy"),
+                    execution_policy=manifest.get("execution_policy"))
                 or contract.contract_id != task["contract_id"]
                 or revision["status"] not in ("current", "superseded")):
             raise ValueError("active Revision manifest changed")

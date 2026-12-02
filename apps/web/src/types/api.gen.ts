@@ -1863,6 +1863,34 @@ export interface components {
             /** Contract Hash */
             contract_hash: string;
         };
+        /** HarnessExecutionPolicy */
+        HarnessExecutionPolicy: {
+            /**
+             * Version
+             * @default task-controls-v1
+             * @constant
+             */
+            version: "task-controls-v1";
+            sources?: components["schemas"]["HarnessFixedSources"] | null;
+            /**
+             * Pause After First Accepted Section
+             * @default false
+             */
+            pause_after_first_accepted_section: boolean;
+        };
+        /** HarnessFixedSources */
+        HarnessFixedSources: {
+            /**
+             * Mode
+             * @default fixed_local
+             * @constant
+             */
+            mode: "fixed_local";
+            /** Bundle Ref */
+            bundle_ref: string;
+            /** Bundle Sha256 */
+            bundle_sha256: string;
+        };
         /** HarnessOperationResult */
         HarnessOperationResult: {
             /**
@@ -2104,6 +2132,7 @@ export interface components {
             idempotency_key: string;
             /** Project Key */
             project_key: string;
+            execution_policy?: components["schemas"]["HarnessExecutionPolicy"] | null;
         };
         /** HarnessTaskDetail */
         HarnessTaskDetail: {
@@ -2123,6 +2152,7 @@ export interface components {
             reconcile_attempt: components["schemas"]["HarnessReconcileRequest"] | null;
             research?: components["schemas"]["HarnessResearchView"] | null;
             autonomy?: components["schemas"]["HarnessAutonomyView"] | null;
+            execution_policy?: components["schemas"]["HarnessExecutionPolicy"] | null;
         };
         /** HarnessTaskSummary */
         HarnessTaskSummary: {

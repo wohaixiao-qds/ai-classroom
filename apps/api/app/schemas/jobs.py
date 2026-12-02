@@ -5,7 +5,7 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.schemas.harness import LearningContract
+from app.schemas.harness import HarnessExecutionPolicy, LearningContract
 
 Kind = Literal["request_prep", "request_research", "outline_prep"]
 
@@ -136,6 +136,7 @@ class HarnessConfirmation(HarnessHTTPModel):
 
 class HarnessTaskCreate(HarnessConfirmation):
     project_key: HarnessKey
+    execution_policy: HarnessExecutionPolicy | None = None
 
 
 class HarnessPlanRequest(HarnessHTTPModel):
@@ -280,6 +281,7 @@ class HarnessTaskDetail(HarnessHTTPModel):
     reconcile_attempt: HarnessReconcileRequest | None
     research: HarnessResearchView | None = None
     autonomy: HarnessAutonomyView | None = None
+    execution_policy: HarnessExecutionPolicy | None = None
 
 
 class HarnessOperationResult(HarnessHTTPModel):

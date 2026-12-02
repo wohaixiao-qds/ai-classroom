@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import unicodedata
 from datetime import datetime
 from typing import Literal
@@ -11,6 +12,26 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 class HarnessSchema(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, str_strip_whitespace=True)
+
+
+class HarnessFixedSources(HarnessSchema):
+    mode: Literal["fixed_local"] = "fixed_local"
+    bundle_ref: str = Field(min_length=1, max_length=250)
+    bundle_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+    @field_validator("bundle_ref")
+    @classmethod
+    def relative_bundle(cls, value: str) -> str:
+        if (not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_./-]*\.json", value)
+                or any(part in {"", ".", ".."} for part in value.split("/"))):
+            raise ValueError("source bundle must be a relative JSON path under harness-inputs")
+        return value
+
+
+class HarnessExecutionPolicy(HarnessSchema):
+    version: Literal["task-controls-v1"] = "task-controls-v1"
+    sources: HarnessFixedSources | None = None
+    pause_after_first_accepted_section: bool = Field(default=False, strict=True)
 
 
 class LearningScope(HarnessSchema):

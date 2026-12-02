@@ -453,7 +453,9 @@ def _main() -> int:
 
                 task = get_task(_HARNESS_PAYLOAD["plan"]["task_id"])
                 print("HARNESS_RUN: " + str(task["status"]))
-                return 0 if task["status"] == "ready_to_preview" else 1
+                paused = ((settled.get("terminal") or {}).get("stop_code")
+                          == "first_section_accepted_pause")
+                return 0 if task["status"] == "ready_to_preview" or paused else 1
             print("HARNESS_STEP: " + str(settled["status"]))
             return 0 if settled["status"] == "succeeded" else 1
         except Exception as error:  # noqa: BLE001 worker diagnostics must omit pipe capabilities

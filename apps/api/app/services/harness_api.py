@@ -11,6 +11,7 @@ from typing import Any
 
 from app.core import harness_store as store
 from app.core.config import settings
+from app.core.harness_sources import FixedSourcesError
 from app.schemas.harness import LearningContract, approve_contract, contract_digest
 from app.schemas.jobs import (
     HarnessBudgetRequest,
@@ -96,9 +97,14 @@ def _result(task_id: str, result: dict[str, Any], note: str) -> dict[str, Any]:
 
 
 def create_task(request: HarnessTaskCreate) -> dict[str, Any]:
-    result = runtime.start_approved_harness_task(project_key=request.project_key,
-        contract=_confirmed_contract(request), authorized_by=request.confirmed_by,
-        authorization_reason=request.reason, idempotency_key=request.idempotency_key)
+    try:
+        result = runtime.start_approved_harness_task(project_key=request.project_key,
+            contract=_confirmed_contract(request), authorized_by=request.confirmed_by,
+            authorization_reason=request.reason, idempotency_key=request.idempotency_key,
+            execution_policy=(request.execution_policy.model_dump(mode="json")
+                              if request.execution_policy else None))
+    except FixedSourcesError as error:
+        raise HarnessAPIError(str(error), "冻结原文不可读或哈希不符，未创建任务。") from error
     return _result(result["task_id"], result, "已保存完整契约并创建任务；可明确开始执行。")
 
 
@@ -247,7 +253,10 @@ def detail_task(task_id: str) -> dict[str, Any]:
         stop_code = None
         next_step = "候选已通过门槛；预览并明确确认后才切换活动版本，也可拒绝。"
     elif "continue" in capabilities:
-        next_step = "可使用当前 BudgetRun 剩余额度继续；已接受成果复核后继承。"
+        next_step = ("已按启动约定在首个合格小节提交后暂停；owner已释放，"
+                     "可沿当前BudgetRun继续，已接受小节复核后继承。"
+                     if terminal_code == "first_section_accepted_pause" else
+                     "可使用当前 BudgetRun 剩余额度继续；已接受成果复核后继承。")
     else:
         next_step = "工作项受阻；核对停止原因及契约，补证或建立新版本，不能自动唤醒。"
     return {"task": _summary(task, snapshot["revision"]["revision_no"]),
@@ -255,7 +264,8 @@ def detail_task(task_id: str) -> dict[str, Any]:
         "resources": _resources(task, plan), "capabilities": capabilities,
         "stop_code": stop_code, "next_step": next_step, "preview": preview,
         "reconcile_attempt": reconcile, "research": _research_view(snapshot["work_items"]),
-        "autonomy": _autonomy_view(snapshot)}
+        "autonomy": _autonomy_view(snapshot),
+        "execution_policy": snapshot["revision"]["manifest"].get("execution_policy")}
 
 
 def _plan(task_id: str, request: HarnessPlanRequest | HarnessRevisionRequest) -> dict[str, Any]:

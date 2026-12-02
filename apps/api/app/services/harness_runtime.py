@@ -33,6 +33,7 @@ from app.core.call_budget import (
 )
 from app.core.config import settings
 from app.core.harness_resources import resource_policy, shared_capacity
+from app.core.harness_sources import FixedSourcesError, source_access, validate_execution_policy
 from app.core.trace import digest
 from app.schemas.harness import LearningContract, contract_digest, require_approved_contract
 from app.services.harness_plan_checkpoint import (
@@ -349,9 +350,11 @@ def start_approved_harness_task(
     idempotency_key: str,
     legacy_refs: list[dict[str, str]] | None = None,
     research_format_policy: str | None = None,
+    execution_policy: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Atomically scaffold a new Task from a user-approved contract; never launch a worker."""
     resources = resource_policy()
+    controls = validate_execution_policy(execution_policy)
     try:
         require_approved_contract(contract)
     except ValueError as error:
@@ -366,6 +369,7 @@ def start_approved_harness_task(
         initial_work_items=_initial_work_items(contract),
         research_format_policy=research_format_policy,
         resource_policy=resources,
+        execution_policy=controls.model_dump(mode="json") if controls else None,
         active_time_limit_seconds=int(resources["active_seconds"]) if resources else 2700,
     )
     snapshot = harness_store.get_runtime_snapshot(str(task["task_id"]))
@@ -1601,6 +1605,8 @@ def _contract_is_valid(task: dict[str, Any], revision: dict[str, Any]) -> bool:
         require_approved_contract(contract)
         contract_hash = contract_digest(contract)
         manifest = revision.get("manifest")
+        if isinstance(manifest, dict):
+            validate_execution_policy(manifest.get("execution_policy"))
         return (
             contract.contract_id == task.get("contract_id")
             and contract.version == task.get("contract_version")
@@ -2000,6 +2006,10 @@ def build_recovery_plan(
         db_used_value = 0.0
     budget_limit_value = float(budget_limit) if isinstance(budget_limit, int) else 0.0
     ledger_reason: str | None = ledger_error
+    try:
+        validate_execution_policy(revision.get("manifest", {}).get("execution_policy"))
+    except FixedSourcesError as error:
+        ledger_reason = ledger_reason or str(error)
 
     if not task_id or not revision_id or type(epoch) is not int or epoch < 0:
         ledger_reason = ledger_reason or "runtime_identity_incomplete"
@@ -2265,6 +2275,8 @@ class HarnessExecution:
                 harness_budget_context(self.ledger, identity=self.identity,
                     prep_review_policy=revision["manifest"].get("prep_review_retry_policy"))
             )
+            self._stack.enter_context(source_access(
+                validate_execution_policy(revision["manifest"].get("execution_policy"))))
             self._stack.enter_context(active_span(
                 stage=str(self.attempt.get("work_item_kind", "runtime")),
                 operation="worker_attempt",
@@ -2355,6 +2367,11 @@ class HarnessExecution:
             "request_attempts": len(attempts),
             "model_request_attempts": len(model_attempts),
             "tool_request_attempts": sum(item.get("kind") != "model" for item in attempts),
+            "ledger_position": {"sha256": self.ledger.fingerprint,
+                "model_request_attempts": sum(
+                    item.get("kind") == "model" for item in snapshot["attempts"]),
+                "request_attempts": len(snapshot["attempts"]),
+                "active_time_seconds": snapshot["active_time_seconds"]},
         })
         active_seconds = max(
             0.0,

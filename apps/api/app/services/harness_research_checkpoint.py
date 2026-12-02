@@ -33,6 +33,7 @@ _POLICY_SOURCES = (
     "agent/research.py", "agent/tools.py", "services/research_progress.py",
     "services/evidence.py", "services/evidence_review.py", "core/llm.py",
     "core/prompts.py", "services/harness_research_checkpoint.py",
+    "core/harness_sources.py",
 )
 
 

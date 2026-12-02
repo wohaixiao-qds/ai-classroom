@@ -22,7 +22,7 @@ type Confirmation = Omit<components["schemas"]["HarnessTaskCreate"], "project_ke
 
 const STATUS: Record<string, string> = {
   ready: "待开始", running: "执行中", blocked: "等待处理", awaiting_contract: "待确认契约",
-  awaiting_user: "候选已拒绝，待决定", ready_to_preview: "候选待预览", delivered: "已确认交付", cancelled: "已取消", failed: "已停止",
+  awaiting_user: "等待用户处理", ready_to_preview: "候选待预览", delivered: "已确认交付", cancelled: "已取消", failed: "已停止",
 };
 const WORK: Record<string, string> = { research: "调研与材料", plan: "课程规划", section: "小节正文", review: "审查", final_review: "整课终审", publication_preview: "候选预览" };
 const WORK_STATUS: Record<string, string> = { pending: "待执行", running: "执行中", candidate_saved: "候选已保存", awaiting_review: "候选待审", accepted: "成果已接受", needs_revision: "候选需修订", retry_wait: "等待接续", blocked: "阻塞", invalidated: "已失效" };
@@ -129,11 +129,12 @@ function TaskDetail({ taskId, onChanged }: { taskId: string; onChanged: () => vo
   if (loading) return <div role="status" className="border-t border-border p-4 text-sm text-muted-foreground">正在读取运行详情与恢复计划…</div>;
   if (!detail) return <div className="space-y-3 border-t border-border p-4"><p role="alert" className="text-sm text-destructive [overflow-wrap:anywhere]">{loadError}</p><Button variant="outline" className="min-h-11" onClick={() => void load()}>重试详情</Button></div>;
   const { task, resources } = detail;
+  const controlledPause = task.status === "awaiting_user" && detail.stop_code === "first_section_accepted_pause";
   const has = (capability: Detail["capabilities"][number]) => detail.capabilities.includes(capability);
   const budgetValid = Number.isSafeInteger(Number(increment)) && Number(increment) > 0 && authorizedBy.trim() && reason.trim() && confirmed;
   return <div className="min-w-0 space-y-5 border-t border-border p-4 sm:p-5" aria-label="契约任务运行详情">
     <div className="grid min-w-0 gap-3 sm:grid-cols-2">
-      <div className="min-w-0 space-y-2 rounded-xl border border-border p-4"><h4 className="text-sm font-medium">工作版本 {task.revision_no}</h4><p className="text-sm text-muted-foreground">契约版本 {task.contract_version} · {task.active_revision_id === task.revision_id ? "此工作版本已确认并成为当前课程" : task.status === "awaiting_user" ? "此候选已被拒绝；可重新预览决定或建立新版本" : detail.preview ? "已有通过门槛的确切候选，等待用户决定" : "候选准备进度见下方阶段"}</p>{has("preview") && detail.preview && <Button className="min-h-11" disabled={busy !== null} onClick={() => setPreview(detail.preview)}><FileCheck2 size={16} />预览候选</Button>}</div>
+      <div className="min-w-0 space-y-2 rounded-xl border border-border p-4"><h4 className="text-sm font-medium">工作版本 {task.revision_no}</h4><p className="text-sm text-muted-foreground">契约版本 {task.contract_version} · {task.active_revision_id === task.revision_id ? "此工作版本已确认并成为当前课程" : controlledPause ? "首个合格小节已提交；按启动约定暂停，等待同预算继续" : task.status === "awaiting_user" ? "此候选已被拒绝；可重新预览决定或建立新版本" : detail.preview ? "已有通过门槛的确切候选，等待用户决定" : "候选准备进度见下方阶段"}</p>{has("preview") && detail.preview && <Button className="min-h-11" disabled={busy !== null} onClick={() => setPreview(detail.preview)}><FileCheck2 size={16} />预览候选</Button>}</div>
       <div className="min-w-0 space-y-2 rounded-xl border border-border p-4"><h4 className="text-sm font-medium">当前确认版</h4>{task.active_revision_id ? <><p className="text-sm text-muted-foreground">{task.active_revision_id === task.revision_id ? "当前工作版本已由用户确认" : "新版本准备或拒绝期间，原确认版持续可读"}</p><Button variant="outline" className="min-h-11" asChild><Link to={`/read/${encodeURIComponent(task.active_revision_id)}`}><BookOpen size={16} />阅读已确认课程</Link></Button></> : <p className="text-sm text-muted-foreground">尚无已确认课程；保存或接受候选不会自动发布。</p>}</div>
     </div>
 
@@ -142,6 +143,16 @@ function TaskDetail({ taskId, onChanged }: { taskId: string; onChanged: () => vo
       const accepted = items.filter((item) => item.status === "accepted").length;
       return <li key={stage.label} className="min-w-0 rounded-lg border border-border p-3"><p className="text-sm font-medium">{stage.label}</p><p className="mt-1 text-sm text-muted-foreground">{items.length ? `${accepted}/${items.length} 已接受` : "待上游规划"}</p>{items.some((item) => item.status === "running") && <p className="mt-1 text-xs text-primary">执行中</p>}</li>;
     })}</ol></section>
+
+    {detail.execution_policy && <section aria-label="任务执行边界" className="min-w-0 space-y-2 rounded-xl border border-border p-4 text-sm [overflow-wrap:anywhere]">
+      <h4 className="font-medium">任务执行边界 · {detail.execution_policy.version}</h4>
+      {detail.execution_policy.sources && <>
+        <p>来源限冻结本地原文；搜索仅列本任务来源目录，禁止实时搜索及联网补源，继续时重验原文哈希。</p>
+        <p className="font-mono text-xs">{detail.execution_policy.sources.bundle_ref}</p>
+        <p className="font-mono text-xs text-muted-foreground">SHA-256：{detail.execution_policy.sources.bundle_sha256}</p>
+      </>}
+      {detail.execution_policy.pause_after_first_accepted_section && <p>{controlledPause ? "首节提交边界暂停已触发，owner已释放，可按原预算继续。" : "启动约定：首个小节通过并提交后、下一次模型请求前暂停一次。"}</p>}
+    </section>}
 
     {detail.autonomy && <section aria-label="自主续行政策" className="space-y-2 rounded-xl border border-border p-4 text-sm">
       <h4 className="font-medium">自主续行 · {detail.autonomy.policy_version}</h4>
