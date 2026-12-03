@@ -17,6 +17,7 @@ export function StudioPage() {
   const { cat, err } = useCatalog();
   const [notePickerOpen, setNotePickerOpen] = useState(false);
   const [focusJob, setFocusJob] = useState<StudioJobFocus | null>(null);
+  const [outlineTaskId, setOutlineTaskId] = useState<string | null>(null);
   const noteTrigger = useRef<HTMLButtonElement>(null);
 
   if (err && !cat) return <PageError message={`加载失败:${err}`} />;
@@ -33,12 +34,12 @@ export function StudioPage() {
 
       <section className="rounded-2xl border border-border bg-card p-4 shadow-(--shadow-1) sm:p-6">
         <SectionHeader icon={Sprout} title="新建系统课程大纲" hint="先通过对话整理学习定位，再明确确认本次调研。" />
-        <OutlineIntentChat />
+        <OutlineIntentChat onTask={setOutlineTaskId} />
         {err && <p role="alert" className="mt-3 text-sm text-destructive">{err}</p>}
         <Button ref={noteTrigger} variant="ghost" className="mt-3 min-h-11 text-muted-foreground" onClick={() => setNotePickerOpen(true)}><SquarePen size={16} aria-hidden="true" />从已有笔记生成</Button>
       </section>
 
-      <GenerationTasks refreshKey="" focusJob={focusJob} />
+      <GenerationTasks refreshKey="" focusJob={focusJob} outlineTaskId={outlineTaskId} />
       <OutlinePanel />
       <WishlistPanel refreshKey={0} onFocusJob={(job) => setFocusJob({ ...job })} />
       {notePickerOpen && <NotePicker open onOpenChange={setNotePickerOpen} notes={cat.notes} returnFocus={() => noteTrigger.current?.focus()} onFocusJob={(job) => setFocusJob({ ...job })} />}

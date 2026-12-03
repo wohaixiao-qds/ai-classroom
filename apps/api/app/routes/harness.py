@@ -24,6 +24,7 @@ from app.schemas.jobs import (
 )
 from app.schemas.outline_harness import (
     CurriculumSnapshotView,
+    OutlineChatConfirm,
     OutlineChatSend,
     OutlineChatSession,
     OutlineChatSessionCreate,
@@ -47,6 +48,11 @@ def outline_chat_create(request: OutlineChatSessionCreate) -> object:
 @router.get("/outlines/chats/{session_id}", response_model=OutlineChatSession)
 def outline_chat_read(session_id: str) -> object:
     return _call(lambda: outline_intent.get_session(session_id))
+
+
+@router.post("/outlines/chats/{session_id}/confirm", response_model=OutlineChatSession)
+def outline_chat_confirm(session_id: str, request: OutlineChatConfirm) -> object:
+    return _call(lambda: outline_intent.confirm_session(session_id, request))
 
 
 @router.post("/outlines/chats/{session_id}/messages", response_model=OutlineChatSession)

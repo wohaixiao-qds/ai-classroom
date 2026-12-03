@@ -10,14 +10,18 @@ from pydantic import ValidationError
 
 from app.core import outline_intent_store as store
 from app.core.call_budget import model_usage_complete
+from app.core.harness_resources import HY4_AUTONOMY
 from app.core.llm import describe_call_error, get_llm_client
 from app.core.trace import digest
 from app.schemas.outline_harness import (
+    OutlineChatConfirm,
+    OutlineChatConfirmation,
     OutlineChatPolicy,
     OutlineChatReply,
     OutlineChatSession,
     OutlineChatUsage,
     OutlineIntent,
+    OutlineModelPolicy,
 )
 
 _POLICY = OutlineChatPolicy()
@@ -53,13 +57,74 @@ def _missing(draft: dict[str, Any]) -> list[str]:
 def get_session(session_id: str) -> OutlineChatSession:
     data = store.read(session_id)
     missing = _missing(data["draft"])
+    ready = bool(data["ready"] and not missing and not data["pending"])
+    confirmation = data["confirmation"]
     return OutlineChatSession.model_validate({
         **{key: data[key] for key in ("session_id", "version", "draft", "draft_hash",
                                       "sources", "question")}, "missing": missing,
         "messages": [{key: m[key] for key in ("request_id", "sequence", "text", "reply",
                                               "status", "error", "attempts")}
                      for m in data["messages"]],
-        "ready": bool(data["ready"] and not missing and not data["pending"])})
+        "ready": ready, "can_start": ready and not confirmation,
+        "confirmation": ({key: confirmation[key] for key in OutlineChatConfirmation.model_fields}
+                         if confirmation else None),
+        "unavailable_reason": ("定位已确认；执行结果和合法下一步见同一任务。"
+            if confirmation and confirmation["task_id"] else
+            "定位确认已记录；创建尚未完成，请核对错误并沿原确认处理。" if confirmation else
+            "确认将创建同一大纲任务并立即启动系统调研；最终大纲需另行审阅。" if ready else
+            "请先明确学习目标与范围；未确认时不会创建或启动调研。"),
+        "task_resource_policy": HY4_AUTONOMY})
+
+
+def confirm_session(session_id: str, request: OutlineChatConfirm) -> OutlineChatSession:
+    from app.core import harness_store
+    from app.schemas.jobs import HarnessPlanRequest, HarnessRecoveryPlan
+    from app.schemas.outline_harness import OutlineTaskCreate
+    from app.services import harness_api, harness_runtime
+
+    data = store.read(session_id)
+    if _missing(data["draft"]):
+        raise harness_api.HarnessAPIError("outline_draft_incomplete", "定位尚不完整，请先补充。")
+    intent = OutlineIntent.model_validate({k: v for k, v in data["draft"].items() if v is not None})
+    confirmation = store.confirm(session_id, request.idempotency_key, request.expected_version,
+        request.expected_draft_hash, {"draft": data["draft"], "sources": data["sources"],
+            "intent": intent.model_dump(mode="json"), "resource_policy": HY4_AUTONOMY,
+            "model_policy": OutlineModelPolicy().model_dump(mode="json")})
+    if not confirmation["task_id"]:
+        try:
+            created = harness_api.create_outline_task(OutlineTaskCreate(
+                intent=intent, expected_intent_hash=digest(intent.model_dump(mode="json")),
+                confirmed=True, confirmed_by="Studio用户明确确认定位并开始调研",
+                idempotency_key=f"outline-chat:{session_id}"))
+            task = harness_store.get_task(created["task_id"])
+            store.task_created(session_id, task["task_id"], task["current_revision_id"],
+                               task["active_budget_run"]["budget_run_id"])
+        except (ValueError, OSError, harness_store.HarnessStoreError,
+                harness_runtime.RecoveryPlanError) as exc:
+            store.creation_error(session_id, f"{type(exc).__name__}: {exc}")
+            return get_session(session_id)
+    # A replay can finish Task creation, but never obtains a second dispatch right.
+    if store.claim_dispatch(session_id):
+        task_id = store.read(session_id)["confirmation"]["task_id"]
+        try:
+            plan = harness_runtime.preview_recovery_plan(task_id)
+            work = harness_runtime.next_dispatchable_work_item(plan)
+            snapshot = harness_store.get_runtime_snapshot(task_id)
+            selected = next(w for w in snapshot["work_items"]
+                            if w["work_item_id"] == work["work_item_id"])
+            if selected["work_key"] != "curriculum_research":
+                raise harness_runtime.RecoveryPlanError("only curriculum_research is authorized")
+            harness_api.continue_task(task_id, HarnessPlanRequest(
+                plan=HarnessRecoveryPlan.model_validate(plan),
+                idempotency_key=f"outline-chat-start:{session_id}"))
+            snapshot = harness_store.get_runtime_snapshot(task_id)
+            attempt = next(row for row in snapshot["attempts"]
+                           if row["work_item_id"] == work["work_item_id"])
+            store.dispatch_result(session_id, attempt_id=attempt["attempt_id"], pid=attempt["pid"])
+        except (ValueError, OSError, harness_store.HarnessStoreError,
+                harness_runtime.RecoveryPlanError) as exc:
+            store.dispatch_result(session_id, error=f"{type(exc).__name__}: {exc}")
+    return get_session(session_id)
 
 
 def _usage(response: Any) -> dict[str, int | None]:

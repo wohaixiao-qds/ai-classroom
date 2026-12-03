@@ -177,9 +177,10 @@ function JobProgress({ job, onChanged }: { job: Job; onChanged: () => void }) {
   </div>;
 }
 
-export function GenerationTasks({ refreshKey, focusJob }: {
+export function GenerationTasks({ refreshKey, focusJob, outlineTaskId }: {
   refreshKey?: string;
   focusJob?: Pick<Job, "kind" | "target"> | null;
+  outlineTaskId?: string | null;
 }) {
   const [jobs, setJobs] = useState<Job[]>([]);
   const [selected, setSelected] = useState<string | null | undefined>(undefined);
@@ -242,7 +243,7 @@ export function GenerationTasks({ refreshKey, focusJob }: {
       {open && <div id={`generation-${job.id}`}><JobProgress job={job} onChanged={() => void load()} /></div>}
     </article>;
   };
-  return <div className="space-y-8"><HarnessTasks /><section ref={region} aria-label="生成任务" className="space-y-3">
+  return <div className="space-y-8"><HarnessTasks focusTaskId={outlineTaskId} /><section ref={region} aria-label="生成任务" className="space-y-3">
     <SectionHeader icon={ListChecks} title="生成任务" count={jobs.length} hint="查看真实节点与验收依据；进行中的任务优先展示。" />
     {error && <div role="alert" className="flex flex-wrap items-center gap-2 text-sm text-destructive">{error}<Button variant="outline" size="sm" onClick={() => void load()}>重新加载</Button></div>}
     {loading && <p role="status" className="text-sm text-muted-foreground">正在读取任务…</p>}

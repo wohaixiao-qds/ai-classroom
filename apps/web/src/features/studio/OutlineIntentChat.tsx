@@ -1,14 +1,15 @@
 import { LoaderCircle, Send, Square } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
 
 import { Button } from "../../components/ui/button";
 import { Textarea } from "../../components/ui/textarea";
 import type { components } from "../../types/api.gen";
-import { harnessErrorMessage, harnessRequest, jsonRequest } from "./harnessRequest";
+import { harnessErrorMessage, HarnessRequestError, harnessRequest, jsonRequest } from "./harnessRequest";
 
 type Session = components["schemas"]["OutlineChatSession"];
 type SendRequest = components["schemas"]["OutlineChatSend"];
+type ConfirmRequest = components["schemas"]["OutlineChatConfirm"];
 const STORAGE = "outline-intent-chat-v1";
 const BASE = "/api/v1/harness/outlines/chats";
 const labels: Record<string, string> = {
@@ -19,7 +20,7 @@ const labels: Record<string, string> = {
 };
 const origins = { user_statement: "用户陈述", assistant_suggestion: "助手建议", unknown: "未确定" };
 
-function stored(): { sessionId?: string; createKey?: string; pending?: SendRequest } {
+function stored(): { sessionId?: string; createKey?: string; pending?: SendRequest; confirmation?: ConfirmRequest } {
   try { return JSON.parse(localStorage.getItem(STORAGE) ?? "{}"); } catch { return {}; }
 }
 
@@ -36,33 +37,42 @@ function describe(value: unknown): string {
   return ({ basic: "基础", intermediate: "中等", advanced: "深入", unknown: "未知", confirmed: "用户已确认掌握" } as Record<string, string>)[String(value)] ?? String(value);
 }
 
-export function OutlineIntentChat() {
+export function OutlineIntentChat({ onTask }: { onTask: (taskId: string) => void }) {
   const [session, setSession] = useState<Session | null>(null);
   const [text, setText] = useState("");
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(Boolean(stored().sessionId));
   const [sending, setSending] = useState(false);
   const [uncertain, setUncertain] = useState(Boolean(stored().pending));
+  const [confirming, setConfirming] = useState(false);
+  const [confirmUncertain, setConfirmUncertain] = useState(Boolean(stored().confirmation));
   const lock = useRef(false);
   const active = session?.messages.find((m) => m.status === "running" || m.status === "correcting");
   const sessionId = session?.session_id;
   const activeRequestId = active?.request_id;
   const unsettled = session?.messages.some((m) => m.attempts.some((a) => a.status === "started"));
-  const busy = Boolean(active) || sending;
+  const busy = Boolean(active) || sending || confirming;
+  const frozen = Boolean(session?.confirmation) || confirmUncertain;
   const attempts = session?.messages.flatMap((m) => m.attempts) ?? [];
   const unknown = attempts.filter((a) => !a.usage_complete).length;
   const known = (key: keyof components["schemas"]["OutlineChatUsage"]) =>
     attempts.reduce((sum, a) => sum + (a.usage[key] ?? 0), 0).toLocaleString("zh-CN");
 
-  function accept(next: Session) {
+  const accept = useCallback((next: Session) => {
     setSession(next);
     const state = stored();
+    if (next.confirmation) {
+      delete state.confirmation;
+      remember(state);
+      setConfirmUncertain(false);
+      if (next.confirmation.task_id) onTask(next.confirmation.task_id);
+    }
     if (state.pending && next.messages.some((m) => m.request_id === state.pending?.request_id)) {
       delete state.pending;
       remember(state);
       setUncertain(false);
     }
-  }
+  }, [onTask]);
 
   useEffect(() => {
     const id = stored().sessionId;
@@ -73,7 +83,7 @@ export function OutlineIntentChat() {
     }).catch((cause) => { if (!cancelled) setError(harnessErrorMessage(cause)); })
       .finally(() => { if (!cancelled) setLoading(false); });
     return () => { cancelled = true; };
-  }, []);
+  }, [accept]);
 
   useEffect(() => {
     if (!sessionId || (!activeRequestId && !unsettled)) return;
@@ -84,7 +94,7 @@ export function OutlineIntentChat() {
       }).catch((cause) => { if (!cancelled) setError(harnessErrorMessage(cause)); });
     }, 1500);
     return () => { cancelled = true; clearInterval(timer); };
-  }, [sessionId, activeRequestId, unsettled]);
+  }, [sessionId, activeRequestId, unsettled, accept]);
 
   async function send(replay = false) {
     if (lock.current || busy || (!replay && (!text.trim() || uncertain))) return;
@@ -128,6 +138,32 @@ export function OutlineIntentChat() {
     finally { setSending(false); }
   }
 
+  async function confirm(replay = false) {
+    if (!session || lock.current || busy) return;
+    const receipt = session.confirmation;
+    const request: ConfirmRequest | undefined = replay ? stored().confirmation ?? (receipt ? {
+      expected_version: receipt.version, expected_draft_hash: receipt.draft_hash,
+      idempotency_key: receipt.idempotency_key, confirmed: true,
+    } : undefined) : {
+      expected_version: session.version, expected_draft_hash: session.draft_hash,
+      idempotency_key: crypto.randomUUID(), confirmed: true,
+    };
+    if (!request) return;
+    lock.current = true; setConfirming(true); setError("");
+    remember({ ...stored(), confirmation: request }); setConfirmUncertain(true);
+    try {
+      accept(await harnessRequest<Session>(`${BASE}/${session.session_id}/confirm`, jsonRequest(request)));
+    } catch (cause) {
+      setError(harnessErrorMessage(cause));
+      // Keep the exact confirmation identity even if its HTTP response was lost.
+      try { accept(await harnessRequest<Session>(`${BASE}/${session.session_id}`)); } catch { /* Explicit replay remains available. */ }
+      if (cause instanceof HarnessRequestError && cause.status < 500) {
+        const state = stored(); delete state.confirmation; remember(state);
+        setConfirmUncertain(false);
+      }
+    } finally { lock.current = false; setConfirming(false); }
+  }
+
   return <div className="mt-4 min-w-0 space-y-4">
     <p className="max-w-3xl text-sm leading-relaxed text-muted-foreground">
       先聊想学什么、为什么学。回复会整理定位；你可以随时修改范围。聊天不会创建调研任务。
@@ -154,11 +190,11 @@ export function OutlineIntentChat() {
     </div>
     <form onSubmit={(event) => { event.preventDefault(); void send(); }} className="grid max-w-3xl gap-2">
       <label htmlFor="outline-intent-message" className="text-sm font-medium">学习需求或范围修改</label>
-      <Textarea id="outline-intent-message" value={text} maxLength={6000} readOnly={busy || loading}
+      <Textarea id="outline-intent-message" value={text} maxLength={6000} readOnly={busy || loading || frozen}
         onChange={(event) => setText(event.target.value)} className="min-h-24 text-base"
         placeholder="例如：我想系统理解 RAG，重点是后端检索与效果判断，暂不讲前端。" />
       <div className="flex flex-wrap gap-2">
-        <Button type="submit" className="min-h-11" disabled={!text.trim() || busy || loading || uncertain}><Send aria-hidden="true" />发送并整理定位</Button>
+        <Button type="submit" className="min-h-11" disabled={!text.trim() || busy || loading || uncertain || frozen}><Send aria-hidden="true" />发送并整理定位</Button>
         {active && <Button type="button" variant="outline" className="min-h-11" disabled={sending} onClick={() => void stop()}><Square aria-hidden="true" />停止本轮</Button>}
         {uncertain && !busy && <Button type="button" variant="outline" className="min-h-11" onClick={() => void send(true)}>核对并重放原发送</Button>}
       </div>
@@ -184,7 +220,22 @@ export function OutlineIntentChat() {
       {!session.draft.audience_background && <p className="mt-3 text-sm text-muted-foreground">已有基础：未知，不自动假定零基础。</p>}
       {session.missing.length > 0 && <p className="mt-3 text-sm text-muted-foreground">待明确：{session.missing.join("、")}</p>}
       <p className="mt-3 text-sm text-muted-foreground">{session.unavailable_reason}</p>
-      <Button type="button" disabled className="mt-3 min-h-11">确认定位并开始调研</Button>
+      <p className="mt-3 break-words text-sm text-muted-foreground">任务模型：{session.task_model_policy?.model ?? session.policy?.model}；参数沿 provider defaults，SDK 重试 0、应用备用与跨渠道 fallback 关闭。共享政策 {String(session.task_resource_policy.version)}：全任务 {String(session.task_resource_policy.active_seconds)} 活动秒 / {String(session.task_resource_policy.model_attempts)} 次模型尝试，系统调研作者最多 {String(session.task_resource_policy.research_author_turns)} 轮；聊天用量单列。本片只开放系统调研，后续编排尚未实现。</p>
+      {!session.confirmation && <Button type="button" disabled={!session.can_start || busy || loading || uncertain || confirmUncertain} onClick={() => void confirm()} className="mt-3 min-h-11">{confirming ? "正在确认并启动…" : "确认定位并开始调研"}</Button>}
+      {confirmUncertain && !busy && !session.confirmation && <Button type="button" variant="outline" className="mt-3 min-h-11" onClick={() => void confirm(true)}>核对并重放原确认</Button>}
+      {session.confirmation && <div role="status" className="mt-3 space-y-2 break-words text-sm">
+        <p>定位版本 {session.confirmation.version} 已确认，原对话保留；修改目标需沿任务版本边界。</p>
+        <p>首次启动：{session.confirmation.status === "creating" && session.confirmation.error ? "创建未完成，原确认和错误已保留" : ({ creating: "创建中，可重放原确认核对", created: "已创建，尚未完成派发", dispatching: "启动结果待核对，请查看同一任务", started: "已派发，当前状态见任务", failed: "启动失败，Task 与批准已保留" })[session.confirmation.status]}</p>
+        {session.confirmation.task_id && <p>Task：<a href="#harness-tasks" className="break-all text-primary underline underline-offset-4" onClick={() => onTask(session.confirmation!.task_id!)}>{session.confirmation.task_id} · 查看调研进度与合法下一步</a></p>}
+        {["creating", "created"].includes(session.confirmation.status) && <Button type="button" variant="outline" disabled={busy} className="min-h-11" onClick={() => void confirm(true)}>沿原确认核对创建与启动</Button>}
+        {session.confirmation.error && <p role="alert" className="text-destructive">{session.confirmation.error}</p>}
+        <details className="text-muted-foreground"><summary className="min-h-11 cursor-pointer content-center">确认与首次执行身份</summary>
+          <p className="break-all">草案 hash：{session.confirmation.draft_hash}</p>
+          <p className="break-all">Revision：{session.confirmation.revision_id ?? "尚未关联"}</p>
+          <p className="break-all">BudgetRun：{session.confirmation.budget_run_id ?? "尚未关联"}</p>
+          <p className="break-all">首次 Attempt：{session.confirmation.attempt_id ?? "尚未登记"}；PID：{session.confirmation.pid ?? "尚未登记"}（首次派发记录，当前状态以任务为准）</p>
+        </details>
+      </div>}
     </details>}
     {attempts.length > 0 && <p className="max-w-4xl break-words text-sm leading-relaxed text-muted-foreground">
       定位聊天用量：{session?.messages.length} 条用户消息 / {attempts.length} 次应用尝试（格式纠正 {attempts.filter((a) => a.kind === "format_correction").length} 次）；已知输入 {known("input_tokens")} / 输出 {known("output_tokens")} / 缓存读 {known("cache_read_input_tokens")} / 缓存写 {known("cache_creation_input_tokens")} tokens；活动 {attempts.reduce((sum, a) => sum + a.active_seconds, 0).toFixed(1)} 秒；{unknown} 次用量未完整结算。费用未知。

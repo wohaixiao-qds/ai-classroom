@@ -147,6 +147,27 @@ class OutlineChatSend(HarnessSchema):
     text: str = Field(min_length=1, max_length=6000)
 
 
+class OutlineChatConfirm(HarnessSchema):
+    expected_version: int = Field(ge=1)
+    expected_draft_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
+    idempotency_key: str = Field(min_length=1, max_length=128)
+    confirmed: Literal[True]
+
+
+class OutlineChatConfirmation(HarnessSchema):
+    idempotency_key: str
+    version: int
+    draft_hash: str
+    confirmed_at: str
+    task_id: str | None = None
+    revision_id: str | None = None
+    budget_run_id: str | None = None
+    attempt_id: str | None = None
+    pid: int | None = None
+    status: Literal["creating", "created", "dispatching", "started", "failed"]
+    error: str | None = None
+
+
 class OutlineChatPolicy(HarnessSchema):
     version: Literal["outline-intent-chat-v1"] = "outline-intent-chat-v1"
     model: Literal["workbuddy/hy4flash-free"] = "workbuddy/hy4flash-free"
@@ -201,8 +222,11 @@ class OutlineChatSession(HarnessSchema):
     question: str | None
     missing: list[str]
     ready: bool
-    can_start: Literal[False] = False
-    unavailable_reason: str = "独立系统调研与一次确认启动尚未接通，当前仅整理定位。"
+    can_start: bool = False
+    unavailable_reason: str
+    confirmation: OutlineChatConfirmation | None = None
+    task_resource_policy: dict[str, Any]
+    task_model_policy: OutlineModelPolicy = Field(default_factory=OutlineModelPolicy)
     policy: OutlineChatPolicy = Field(default_factory=OutlineChatPolicy)
     messages: list[OutlineChatMessage]
 

@@ -757,6 +757,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/harness/outlines/chats/{session_id}/confirm": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Outline Chat Confirm */
+        post: operations["outline_chat_confirm_api_v1_harness_outlines_chats__session_id__confirm_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/harness/outlines/chats/{session_id}/messages": {
         parameters: {
             query?: never;
@@ -3018,6 +3035,48 @@ export interface components {
             response_text?: string | null;
             policy?: components["schemas"]["OutlineChatPolicy"];
         };
+        /** OutlineChatConfirm */
+        OutlineChatConfirm: {
+            /** Expected Version */
+            expected_version: number;
+            /** Expected Draft Hash */
+            expected_draft_hash: string;
+            /** Idempotency Key */
+            idempotency_key: string;
+            /**
+             * Confirmed
+             * @constant
+             */
+            confirmed: true;
+        };
+        /** OutlineChatConfirmation */
+        OutlineChatConfirmation: {
+            /** Idempotency Key */
+            idempotency_key: string;
+            /** Version */
+            version: number;
+            /** Draft Hash */
+            draft_hash: string;
+            /** Confirmed At */
+            confirmed_at: string;
+            /** Task Id */
+            task_id?: string | null;
+            /** Revision Id */
+            revision_id?: string | null;
+            /** Budget Run Id */
+            budget_run_id?: string | null;
+            /** Attempt Id */
+            attempt_id?: string | null;
+            /** Pid */
+            pid?: number | null;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "creating" | "created" | "dispatching" | "started" | "failed";
+            /** Error */
+            error?: string | null;
+        };
         /** OutlineChatMessage */
         OutlineChatMessage: {
             /** Request Id */
@@ -3132,14 +3191,16 @@ export interface components {
             /**
              * Can Start
              * @default false
-             * @constant
              */
-            can_start: false;
-            /**
-             * Unavailable Reason
-             * @default 独立系统调研与一次确认启动尚未接通，当前仅整理定位。
-             */
+            can_start: boolean;
+            /** Unavailable Reason */
             unavailable_reason: string;
+            confirmation?: components["schemas"]["OutlineChatConfirmation"] | null;
+            /** Task Resource Policy */
+            task_resource_policy: {
+                [key: string]: unknown;
+            };
+            task_model_policy?: components["schemas"]["OutlineModelPolicy"];
             policy?: components["schemas"]["OutlineChatPolicy"];
             /** Messages */
             messages: components["schemas"]["OutlineChatMessage"][];
@@ -5469,6 +5530,41 @@ export interface operations {
             cookie?: never;
         };
         requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OutlineChatSession"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    outline_chat_confirm_api_v1_harness_outlines_chats__session_id__confirm_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["OutlineChatConfirm"];
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {

@@ -33,6 +33,14 @@ CREATE TABLE IF NOT EXISTS outline_intent_attempts (
  payload TEXT NOT NULL, PRIMARY KEY(request_id, number),
  FOREIGN KEY(request_id) REFERENCES outline_intent_messages(request_id)
 );
+CREATE TABLE IF NOT EXISTS outline_intent_confirmations (
+ session_id TEXT PRIMARY KEY REFERENCES outline_intent_sessions(session_id),
+ idempotency_key TEXT UNIQUE NOT NULL, version INTEGER NOT NULL,
+ draft_hash TEXT NOT NULL, snapshot TEXT NOT NULL,
+ confirmed_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+ task_id TEXT UNIQUE, revision_id TEXT, budget_run_id TEXT,
+ attempt_id TEXT, pid INTEGER, status TEXT NOT NULL, error TEXT
+);
 """
 
 
@@ -76,6 +84,9 @@ def read(session_id: str) -> dict[str, Any]:
         result["draft"] = json.loads(result["draft"])
         result["sources"] = json.loads(result["sources"])
         result["draft_hash"] = digest(result["draft"])
+        confirmation = c.execute("SELECT * FROM outline_intent_confirmations WHERE session_id=?",
+                                 (session_id,)).fetchone()
+        result["confirmation"] = dict(confirmation) if confirmation else None
         result["messages"] = []
         for message in c.execute("SELECT * FROM outline_intent_messages WHERE session_id=? "
                                  "ORDER BY sequence", (session_id,)).fetchall():
@@ -103,6 +114,9 @@ def begin(session_id: str, request_id: str, version: int, text: str) -> bool:
             raise HarnessNotFound("intent session not found")
         if row["version"] != version or row["pending"]:
             raise HarnessConflict("draft version changed or another message is running")
+        if c.execute("SELECT 1 FROM outline_intent_confirmations WHERE session_id=?",
+                     (session_id,)).fetchone():
+            raise HarnessConflict("confirmed intent is frozen; use the Task revision boundary")
         seq = c.execute("SELECT count(*)+1 FROM outline_intent_messages WHERE session_id=?",
                         (session_id,)).fetchone()[0]
         c.execute("INSERT INTO outline_intent_messages "
@@ -168,3 +182,59 @@ def cancel(session_id: str, request_id: str) -> None:
                       "WHERE request_id=?", (request_id,))
             c.execute("UPDATE outline_intent_sessions SET pending=NULL WHERE session_id=?",
                       (session_id,))
+
+
+def confirm(session_id: str, key: str, version: int, draft_hash: str,
+            snapshot: dict[str, Any]) -> dict[str, Any]:
+    """Freeze one exact server draft before creating a Task, without holding its lock."""
+    with _connection() as c:
+        c.execute("BEGIN IMMEDIATE")
+        row = c.execute("SELECT * FROM outline_intent_sessions WHERE session_id=?",
+                        (session_id,)).fetchone()
+        if not row:
+            raise HarnessNotFound("intent session not found")
+        if (row["version"] != version or row["pending"] or not row["ready"]
+                or digest(json.loads(row["draft"])) != draft_hash):
+            raise HarnessConflict("draft version/hash changed or draft is not ready")
+        prior = c.execute("SELECT * FROM outline_intent_confirmations "
+                          "WHERE session_id=? OR idempotency_key=?", (session_id, key)).fetchall()
+        if prior:
+            if any((r["session_id"], r["version"], r["draft_hash"]) != (
+                    session_id, version, draft_hash) for r in prior):
+                raise HarnessConflict("confirmation identity reused with different draft")
+            return dict(prior[0])
+        c.execute("INSERT INTO outline_intent_confirmations "
+                  "(session_id,idempotency_key,version,draft_hash,snapshot,status) "
+                  "VALUES(?,?,?,?,?,'creating')", (session_id, key, version, draft_hash,
+                    json.dumps(snapshot, ensure_ascii=False)))
+        result = c.execute("SELECT * FROM outline_intent_confirmations WHERE session_id=?",
+                           (session_id,)).fetchone()
+        assert result
+        return dict(result)
+
+
+def task_created(session_id: str, task_id: str, revision_id: str, budget_run_id: str) -> None:
+    with _connection() as c:
+        c.execute("UPDATE outline_intent_confirmations SET task_id=?,revision_id=?,budget_run_id=?,"
+                  "status='created',error=NULL WHERE session_id=? AND task_id IS NULL",
+                  (task_id, revision_id, budget_run_id, session_id))
+
+
+def creation_error(session_id: str, error: str) -> None:
+    with _connection() as c:
+        c.execute("UPDATE outline_intent_confirmations SET error=? "
+                  "WHERE session_id=? AND task_id IS NULL", (error, session_id))
+
+
+def claim_dispatch(session_id: str) -> bool:
+    with _connection() as c:
+        return c.execute("UPDATE outline_intent_confirmations SET status='dispatching',error=NULL "
+                         "WHERE session_id=? AND status='created'", (session_id,)).rowcount == 1
+
+
+def dispatch_result(session_id: str, *, error: str | None = None,
+                    attempt_id: str | None = None, pid: int | None = None) -> None:
+    with _connection() as c:
+        c.execute("UPDATE outline_intent_confirmations SET status=?,error=?,attempt_id=?,pid=? "
+                  "WHERE session_id=? AND status='dispatching'",
+                  ("failed" if error else "started", error, attempt_id, pid, session_id))

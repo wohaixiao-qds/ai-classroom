@@ -223,7 +223,7 @@ function TaskDetail({ taskId, onChanged }: { taskId: string; onChanged: () => vo
   </div>;
 }
 
-export function HarnessTasks() {
+export function HarnessTasks({ focusTaskId }: { focusTaskId?: string | null }) {
   const [tasks, setTasks] = useState<Summary[]>([]);
   const [selected, setSelected] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -244,12 +244,22 @@ export function HarnessTasks() {
     const timer = window.setInterval(() => void load(controller.signal), 5000);
     return () => { controller.abort(); window.clearInterval(timer); };
   }, [load]);
+  useEffect(() => {
+    if (!focusTaskId) return;
+    const controller = new AbortController();
+    queueMicrotask(() => {
+      if (controller.signal.aborted) return;
+      setSelected(focusTaskId);
+      void load(controller.signal);
+    });
+    return () => controller.abort();
+  }, [focusTaskId, load]);
   async function create(confirmation: Confirmation, projectKey: string) {
     const request: components["schemas"]["HarnessTaskCreate"] = { ...confirmation, project_key: projectKey };
     const result = await harnessRequest<Result>("/api/v1/harness/tasks", jsonRequest(request));
     setNotice(result.note); setSelected(result.task_id); setCreateOpen(false); await load();
   }
-  return <section aria-label="契约生成任务" className="min-w-0 space-y-3">
+  return <section id="harness-tasks" aria-label="契约生成任务" className="min-w-0 space-y-3">
     <div className="flex flex-wrap items-start justify-between gap-3"><SectionHeader icon={ListChecks} title="契约与大纲任务" count={tasks.length} hint="课程契约任务与系统课程大纲共用 Task、Revision、WorkItem 和资源账本；两类产物保持独立。" className="mb-0 min-w-0 flex-1" /><Button className="min-h-11" onClick={() => setCreateOpen(true)}><Plus size={16} />新建课程契约任务</Button></div>
     {notice && <p role="status" className="text-sm text-primary [overflow-wrap:anywhere]">{notice}</p>}
     {loading && <p role="status" className="text-sm text-muted-foreground">正在读取契约任务…</p>}
