@@ -31,7 +31,7 @@ from app.schemas.harness import (
 
 _DB = settings.data_dir / "classroom.db"
 _ARTIFACT_ROOT = settings.data_dir / "harness-artifacts"
-_SCHEMA_VERSION = 3
+_SCHEMA_VERSION = 4
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
 _ACTIVE_TASK_STATUSES = (
     "awaiting_contract",
@@ -449,6 +449,30 @@ def initialize() -> None:
                 connection.execute(
                     "INSERT INTO harness_schema_migrations(version,applied_at) VALUES(?,?)",
                     (3, _now()),
+                )
+            if 4 not in applied:
+                connection.execute(
+                    """CREATE TABLE harness_outline_preview_decisions (
+                        decision_id TEXT PRIMARY KEY,
+                        task_id TEXT NOT NULL REFERENCES harness_tasks(task_id),
+                        revision_id TEXT NOT NULL REFERENCES harness_revisions(revision_id),
+                        work_item_id TEXT NOT NULL REFERENCES harness_work_items(work_item_id),
+                        preview_hash TEXT NOT NULL,
+                        preview_json TEXT NOT NULL,
+                        decision TEXT NOT NULL CHECK(decision IN ('confirmed','rejected')),
+                        idempotency_key TEXT NOT NULL,
+                        request_hash TEXT NOT NULL,
+                        decided_by TEXT NOT NULL,
+                        reason TEXT NOT NULL,
+                        feedback_json TEXT,
+                        created_at TEXT NOT NULL,
+                        UNIQUE(task_id, idempotency_key),
+                        UNIQUE(task_id, revision_id, preview_hash)
+                    )"""
+                )
+                connection.execute(
+                    "INSERT INTO harness_schema_migrations(version,applied_at) VALUES(?,?)",
+                    (4, _now()),
                 )
             connection.commit()
         except BaseException:
@@ -1328,6 +1352,21 @@ def claim_attempt(
         ).fetchone()
         if work is None or work["revision_id"] != task["current_revision_id"]:
             raise HarnessConflict("WorkItem does not belong to the Task's current Revision")
+        # A system-outline preview is a persisted identity used by the
+        # read-only preview/decision protocol. It is never a worker stage;
+        # reject direct claims here as a second line of defence behind the
+        # recovery planner/UI.
+        revision = connection.execute(
+            "SELECT manifest_json FROM harness_revisions WHERE revision_id=?",
+            (work["revision_id"],),
+        ).fetchone()
+        if revision is None:
+            raise HarnessConflict("WorkItem Revision is missing")
+        if (json.loads(revision["manifest_json"]).get("artifact_type") == "system_outline"
+                and work["work_key"] == "outline_preview"):
+            raise HarnessConflict(
+                "system outline preview requires an explicit user decision; it cannot be claimed"
+            )
         if work["status"] not in (
             "pending", "retry_wait", "needs_revision", "candidate_saved", "awaiting_review",
         ):
@@ -2682,6 +2721,14 @@ def _finish_attempt_in_transaction(
         _verify_work_item_artifact(work)
         revision = _revision_record(connection, str(work["revision_id"]))
         controls = revision["manifest"].get("execution_policy") or {}
+        if (revision["manifest"].get("artifact_type") == "system_outline"
+                and work["work_key"] == "outline_review"
+                and work["status"] == "accepted"):
+            # Independent review is the last executable outline stage.  Keep
+            # the Task at a human decision boundary; outline_preview remains
+            # a persisted identity for the dedicated preview protocol and is
+            # never dispatched as a worker Attempt.
+            task_status = "awaiting_user"
         paused_before = any(
             (json.loads(row["terminal_json"]) or {}).get("stop_code")
             == "first_section_accepted_pause"
@@ -3286,6 +3333,492 @@ def get_attempt(attempt_id: str) -> dict[str, Any]:
         return _attempt_record(row)
 
 
+def _outline_decision_record(row: sqlite3.Row) -> dict[str, Any]:
+    preview = json.loads(row["preview_json"])
+    return {
+        "decision_id": row["decision_id"],
+        "status": row["decision"],
+        "revision_id": row["revision_id"],
+        "preview_hash": row["preview_hash"],
+        "candidate_hash": preview["candidate_hash"],
+        "decided_at": row["created_at"],
+        "feedback": json.loads(row["feedback_json"]) if row["feedback_json"] else None,
+    }
+
+
+def _current_outline_decision(
+    connection: sqlite3.Connection, task_id: str, revision_id: str,
+) -> dict[str, Any] | None:
+    from app.services.system_outline_contracts import mapping_rules_hash
+
+    row = connection.execute(
+        "SELECT d.* FROM harness_outline_preview_decisions d "
+        "WHERE d.task_id=? AND d.revision_id=? ORDER BY d.rowid DESC LIMIT 1",
+        (task_id, revision_id),
+    ).fetchone()
+    if row is None:
+        return None
+    works = {row["work_key"]: row for row in connection.execute(
+        "SELECT work_key,candidate_hash,accepted_hash FROM harness_work_items "
+        "WHERE revision_id=? AND work_key IN ('outline_compose','outline_review')",
+        (revision_id,),
+    ).fetchall()}
+    preview = json.loads(row["preview_json"])
+    result = _outline_decision_record(row)
+    compose, review = works.get("outline_compose"), works.get("outline_review")
+    if (compose is None or compose["candidate_hash"] != result["candidate_hash"]
+            or preview.get("_mapping_rules_hash") != mapping_rules_hash()
+            or result["status"] == "confirmed" and (
+                review is None or review["accepted_hash"] != preview["review_report_hash"]
+            )):
+        return None
+    return result
+
+
+def _outline_repair_handoff(
+    connection: sqlite3.Connection, *, task_id: str, revision: dict[str, Any],
+    preview: dict[str, Any], decision_id: str, request_hash: str, feedback: dict[str, Any],
+) -> dict[str, Any]:
+    """Bind a real rejection to existing immutable author/reviewer checkpoints."""
+    from app.services.system_outline import policy_hash
+
+    budget = _active_budget(connection, task_id)
+    if budget is None:
+        raise HarnessConflict("outline repair requires the Task's active BudgetRun")
+    checkpoints: dict[str, Any] = {}
+    works = {row["work_key"]: row for row in connection.execute(
+        "SELECT * FROM harness_work_items WHERE revision_id=? "
+        "AND work_key IN ('outline_compose','outline_review')",
+        (revision["revision_id"],),
+    ).fetchall()}
+    for role in ("outline_compose", "outline_review"):
+        work = works.get(role)
+        checkpoint = connection.execute(
+            "SELECT * FROM harness_checkpoints WHERE work_item_id=? "
+            "ORDER BY checkpoint_id DESC LIMIT 1",
+            (work["work_item_id"],),
+        ).fetchone() if work is not None else None
+        if work is None or checkpoint is None:
+            raise HarnessConflict(f"{role} has no existing checkpoint for user repair")
+        envelope = _verified_checkpoint(connection, checkpoint, work)
+        binding = envelope["binding"]
+        if (binding["budget_run_id"] != budget["budget_run_id"]
+                or envelope["state"].get("outline_hash") != preview["outline_hash"]):
+            raise HarnessValidationError("outline rejection checkpoint source changed")
+        checkpoints[role] = {
+            "work_item_id": work["work_item_id"],
+            "input_fingerprint": work["input_fingerprint"],
+            "checkpoint_id": checkpoint["checkpoint_id"],
+            "artifact_ref": checkpoint["artifact_ref"],
+            "artifact_hash": checkpoint["artifact_hash"],
+            "from_policy_hash": binding["policy_hash"],
+            "state_hash": digest(envelope["state"]),
+            "context_hash": digest(envelope["context"]),
+        }
+    return {
+        "schema_version": 1, "kind": "system_outline_user_feedback_repair",
+        "task_id": task_id, "revision_id": revision["revision_id"],
+        "budget_run_id": budget["budget_run_id"], "manifest_hash": revision["manifest_hash"],
+        "decision_id": decision_id, "request_hash": request_hash,
+        "feedback_hash": digest(feedback), "preview_hash": preview["preview_hash"],
+        "candidate_hash": preview["candidate_hash"],
+        "candidate_ref": works["outline_compose"]["accepted_ref"],
+        "review_report_hash": preview["review_report_hash"],
+        "review_report_ref": works["outline_review"]["accepted_ref"],
+        "to_policy_hash": policy_hash(), "checkpoints": checkpoints,
+    }
+
+
+def read_system_outline_repair_handoff(
+    task_id: str, work_item_id: str, *, decision_id: str | None = None,
+) -> dict[str, Any] | None:
+    """Verify a rejection root independently of mutable candidates or later acceptance."""
+    with _read_connection() as connection:
+        connection.execute("BEGIN")
+        task = _record_task(connection, task_id)
+        parameters: tuple[Any, ...] = (task_id, task["current_revision_id"])
+        query = (
+            "SELECT * FROM harness_outline_preview_decisions WHERE task_id=? "
+            "AND revision_id=? AND decision='rejected'"
+        )
+        if decision_id is not None:
+            query += " AND decision_id=?"
+            parameters += (decision_id,)
+        row = connection.execute(query + " ORDER BY rowid DESC LIMIT 1", parameters).fetchone()
+        if row is None:
+            return None
+        preview = json.loads(row["preview_json"])
+        receipt = preview.get("_repair_handoff")
+        if receipt is None:
+            return None
+        revision = _revision_record(connection, str(task["current_revision_id"]))
+        budget = task["active_budget_run"]
+        feedback = json.loads(row["feedback_json"]) if row["feedback_json"] else None
+        if not isinstance(receipt, dict) or not isinstance(feedback, dict):
+            raise HarnessValidationError("outline user repair receipt is incomplete")
+        expected = {
+            "schema_version": 1, "kind": "system_outline_user_feedback_repair",
+            "task_id": task_id, "revision_id": revision["revision_id"],
+            "manifest_hash": revision["manifest_hash"], "decision_id": row["decision_id"],
+            "request_hash": row["request_hash"], "feedback_hash": digest(feedback),
+            "preview_hash": row["preview_hash"], "candidate_hash": preview["candidate_hash"],
+            "review_report_hash": preview["review_report_hash"],
+        }
+        request = {
+            "revision_id": row["revision_id"], "owner_epoch": preview["owner_epoch"],
+            "preview_hash": row["preview_hash"], "decision": "rejected",
+            "decided_by": row["decided_by"], "reason": row["reason"], "feedback": feedback,
+        }
+        if (revision["manifest"].get("artifact_type") != "system_outline"
+                or digest(revision["manifest"]) != revision["manifest_hash"]
+                or budget is None or receipt.get("budget_run_id") != budget["budget_run_id"]
+                or any(receipt.get(key) != value for key, value in expected.items())
+                or digest(request) != row["request_hash"]
+                or not _is_sha256(receipt.get("to_policy_hash"))):
+            raise HarnessValidationError("outline user repair receipt identity changed")
+        work = connection.execute(
+            "SELECT * FROM harness_work_items WHERE work_item_id=? AND revision_id=?",
+            (work_item_id, revision["revision_id"]),
+        ).fetchone()
+        if work is None or work["work_key"] not in {"outline_compose", "outline_review"}:
+            raise HarnessValidationError("outline user repair WorkItem is not a repair role")
+        roots = receipt.get("checkpoints")
+        root = roots.get(work["work_key"]) if isinstance(roots, dict) else None
+        if not isinstance(root, dict):
+            raise HarnessValidationError("outline user repair checkpoint binding is missing")
+        checkpoint = connection.execute(
+            "SELECT * FROM harness_checkpoints WHERE checkpoint_id=? AND work_item_id=?",
+            (root.get("checkpoint_id"), work_item_id),
+        ).fetchone()
+        if (checkpoint is None or root.get("work_item_id") != work_item_id
+                or root.get("input_fingerprint") != work["input_fingerprint"]
+                or any(root.get(key) != checkpoint[key]
+                       for key in ("artifact_ref", "artifact_hash", "input_fingerprint"))):
+            raise HarnessValidationError("outline user repair root checkpoint identity changed")
+        envelope = _verified_checkpoint(connection, checkpoint, work)
+        binding, context, state = (envelope[key] for key in ("binding", "context", "state"))
+        candidate = json.loads(_verify_artifact(
+            receipt["candidate_ref"], receipt["candidate_hash"],
+        ))
+        report = json.loads(_verify_artifact(
+            receipt["review_report_ref"], receipt["review_report_hash"],
+        ))
+        from app.services.harness_outline_research import requirements
+
+        _validate_outline_user_feedback(
+            feedback, candidate["outline"], requirements(revision["manifest"]["outline_intent"]),
+        )
+        preview_work = connection.execute(
+            "SELECT * FROM harness_work_items WHERE work_item_id=? AND revision_id=? "
+            "AND work_key='outline_preview'", (row["work_item_id"], revision["revision_id"]),
+        ).fetchone()
+        preview_identity = {
+            "task_id": task_id, "revision_id": revision["revision_id"],
+            "work_item_id": row["work_item_id"],
+            "input_fingerprint": preview_work["input_fingerprint"] if preview_work else None,
+            "intent_hash": digest(revision["manifest"]["outline_intent"]),
+            "candidate_hash": preview["candidate_hash"], "outline_hash": preview["outline_hash"],
+            "review_report_hash": preview["review_report_hash"],
+            "contract_mapping_hash": preview["contract_mapping_hash"],
+        }
+        if (preview_work is None or digest(preview_identity) != row["preview_hash"]
+                or binding["budget_run_id"] != receipt["budget_run_id"]
+                or binding["policy_hash"] != root.get("from_policy_hash")
+                or digest(state) != root.get("state_hash")
+                or digest(context) != root.get("context_hash")
+                or state.get("outline_hash") != preview["outline_hash"]
+                or digest(candidate["outline"]) != preview["outline_hash"]
+                or candidate["inputs"] != context["inputs"]
+                or report.get("candidate_hash") != receipt["candidate_hash"]
+                or report.get("input_hash") != digest(candidate["inputs"])):
+            raise HarnessValidationError("outline user repair original bytes or input changed")
+        return {
+            "task_id": task_id, "revision_id": revision["revision_id"],
+            "work_item_id": work_item_id, "budget_run_id": receipt["budget_run_id"],
+            "input_fingerprint": work["input_fingerprint"],
+            "manifest_hash": receipt["manifest_hash"],
+            "from_checkpoint": {key: root[key] for key in (
+                "checkpoint_id", "artifact_ref", "artifact_hash",
+            )},
+            "from_policy_hash": root["from_policy_hash"],
+            "to_policy_hash": receipt["to_policy_hash"],
+            "state_hash": root["state_hash"], "context_hash": root["context_hash"],
+            "decision_id": row["decision_id"], "receipt_hash": digest(dict(row)),
+            "candidate_hash": receipt["candidate_hash"], "preview_hash": row["preview_hash"],
+        }
+
+
+def read_system_outline_feedback(task_id: str) -> dict[str, Any] | None:
+    """Read named user feedback without creating model findings or checkpoints."""
+    with _read_connection() as connection:
+        task = _record_task(connection, task_id)
+        row = connection.execute(
+            "SELECT * FROM harness_outline_preview_decisions WHERE task_id=? "
+            "AND revision_id=? ORDER BY rowid DESC LIMIT 1",
+            (task_id, task["current_revision_id"]),
+        ).fetchone()
+        if row is None or row["decision"] != "rejected":
+            return None
+        compose = connection.execute(
+            "SELECT status,candidate_hash FROM harness_work_items "
+            "WHERE revision_id=? AND work_key='outline_compose'",
+            (task["current_revision_id"],),
+        ).fetchone()
+        preview = json.loads(row["preview_json"])
+        if compose is None or (compose["status"] == "accepted"
+                               and compose["candidate_hash"] != preview["candidate_hash"]):
+            return None
+        return _outline_decision_record(row) | {
+            "preview": {key: value for key, value in preview.items() if not key.startswith("_")},
+            "reason": row["reason"], "decided_by": row["decided_by"],
+        }
+
+
+def _system_outline_preview_identity(
+    connection: sqlite3.Connection, task: sqlite3.Row,
+) -> dict[str, Any]:
+    from app.services.system_outline_contracts import project
+
+    revision_id = str(task["current_revision_id"])
+    revision = _revision_record(connection, revision_id)
+    if revision["manifest"].get("artifact_type") != "system_outline":
+        raise HarnessValidationError("system outline preview requires a system_outline Task")
+    if task["owner_attempt_id"] is not None:
+        raise HarnessConflict("an active Attempt must finish before outline preview")
+    if task["status"] in _TERMINAL_TASK_STATUSES:
+        raise HarnessConflict("terminal Task cannot decide an outline preview")
+    mapping = project(str(task["task_id"]))
+    if mapping is None or mapping["status"] != "complete":
+        raise HarnessConflict("all outline course contracts must pass before preview")
+    rows = connection.execute(
+        "SELECT * FROM harness_work_items WHERE revision_id=?", (revision_id,),
+    ).fetchall()
+    works = {str(row["work_key"]): row for row in rows}
+    if set(works) != {
+        "curriculum_research", "outline_compose", "outline_review", "outline_preview",
+    }:
+        raise HarnessValidationError("system outline preview requires its exact four-node graph")
+    for key in ("curriculum_research", "outline_compose", "outline_review"):
+        work = works[key]
+        if (work["status"] != "accepted" or work["gate_passed"] != 1
+                or work["semantic_verdict"] != "supported"):
+            raise HarnessConflict(f"{key} is not accepted for outline preview")
+        _verify_work_item_artifact(work)
+        _verify_work_item_dependencies(connection, work)
+    preview = works["outline_preview"]
+    if preview["kind"] != "publication_preview" or preview["status"] not in ("pending", "accepted"):
+        raise HarnessConflict("outline preview WorkItem is not waiting for a user decision")
+    if set(json.loads(preview["dependencies_json"])) != {works["outline_review"]["work_item_id"]}:
+        raise HarnessValidationError("outline preview dependency identity changed")
+    compose = works["outline_compose"]
+    if (mapping["revision_id"] != revision_id
+            or mapping["compose_candidate_hash"] != compose["accepted_hash"]
+            or mapping["review_candidate_hash"] != works["outline_review"]["accepted_hash"]
+            or mapping["research_candidate_hash"] != works["curriculum_research"]["accepted_hash"]):
+        raise HarnessConflict("outline mapping changed while the preview was read; refresh")
+    artifact = json.loads(_verify_artifact(compose["accepted_ref"], compose["accepted_hash"]))
+    identity = {
+        "task_id": task["task_id"], "revision_id": revision_id,
+        "work_item_id": preview["work_item_id"],
+        "input_fingerprint": preview["input_fingerprint"],
+        "intent_hash": mapping["intent_hash"],
+        "candidate_hash": compose["accepted_hash"],
+        "outline_hash": mapping["outline_hash"],
+        "review_report_hash": works["outline_review"]["accepted_hash"],
+        "contract_mapping_hash": digest(mapping),
+    }
+    return {
+        "task_id": task["task_id"], "revision_id": revision_id,
+        "owner_epoch": int(task["owner_epoch"]), "work_item_id": preview["work_item_id"],
+        "candidate_hash": identity["candidate_hash"], "outline_hash": identity["outline_hash"],
+        "review_report_hash": identity["review_report_hash"],
+        "contract_mapping_hash": identity["contract_mapping_hash"],
+        "preview_hash": digest(identity), "title": artifact["outline"]["title"],
+        "status": "ready", "decided_at": None, "decided_by": None, "decision_reason": None,
+    }
+
+
+def read_system_outline_preview(task_id: str) -> dict[str, Any]:
+    """Build a read-only preview identity, or display the last rejected exact version."""
+    with _read_connection() as connection:
+        connection.execute("BEGIN")
+        task = connection.execute(
+            "SELECT * FROM harness_tasks WHERE task_id=?", (task_id,),
+        ).fetchone()
+        if task is None:
+            raise HarnessNotFound("Harness Task not found")
+        try:
+            preview = _system_outline_preview_identity(connection, task)
+        except HarnessConflict:
+            row = connection.execute(
+                "SELECT * FROM harness_outline_preview_decisions WHERE task_id=? "
+                "AND revision_id=? ORDER BY rowid DESC LIMIT 1",
+                (task_id, task["current_revision_id"]),
+            ).fetchone()
+            if row is None or row["decision"] != "rejected":
+                raise
+            preview = {key: value for key, value in json.loads(row["preview_json"]).items()
+                       if not key.startswith("_")}
+            preview["owner_epoch"] = int(task["owner_epoch"])
+            return preview | {"status": "rejected", "decided_at": row["created_at"],
+                              "decided_by": row["decided_by"], "decision_reason": row["reason"]}
+        row = connection.execute(
+            "SELECT * FROM harness_outline_preview_decisions WHERE task_id=? "
+            "AND revision_id=? AND preview_hash=?",
+            (task_id, task["current_revision_id"], preview["preview_hash"]),
+        ).fetchone()
+        if row is not None:
+            preview.update(status=row["decision"], decided_at=row["created_at"],
+                           decided_by=row["decided_by"], decision_reason=row["reason"])
+        return preview
+
+
+def _validate_outline_user_feedback(
+    feedback: dict[str, Any], outline: dict[str, Any], requirements: dict[str, Any],
+) -> None:
+    fields = {"node_id", "requirement_id", "field", "responsible_work_key", "instruction"}
+    if set(feedback) != fields or feedback["responsible_work_key"] != "outline_compose":
+        raise HarnessValidationError(
+            "outline feedback must name the outline_compose responsibility"
+        )
+    for key in ("field", "instruction"):
+        if not isinstance(feedback[key], str) or not feedback[key].strip():
+            raise HarnessValidationError(f"outline feedback {key} must not be empty")
+    nodes = {node["id"]: node for node in outline["nodes"]}
+    node_id, requirement_id, field = (
+        feedback["node_id"], feedback["requirement_id"], feedback["field"],
+    )
+    if node_id is not None and (not isinstance(node_id, str) or node_id not in nodes):
+        raise HarnessValidationError("outline feedback node_id does not belong to this preview")
+    if requirement_id is not None and (
+        not isinstance(requirement_id, str) or requirement_id not in requirements
+    ):
+        raise HarnessValidationError(
+            "outline feedback requirement_id does not belong to this intent"
+        )
+    if node_id is not None and requirement_id is not None:
+        if requirement_id not in nodes[node_id]["requirement_ids"]:
+            raise HarnessValidationError("outline feedback node does not carry this requirement")
+    target = nodes[node_id] if node_id is not None else outline
+    if field not in target or field in ("id", "nodes"):
+        raise HarnessValidationError("outline feedback field does not belong to its named target")
+
+
+def decide_system_outline_preview(
+    *, task_id: str, expected_revision_id: str, expected_owner_epoch: int,
+    expected_preview_hash: str, decision: Literal["confirmed", "rejected"],
+    decided_by: str, reason: str, idempotency_key: str,
+    feedback: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Persist a user decision with precise CAS; never publish or activate a course."""
+    from app.services.harness_outline_research import requirements
+    from app.services.system_outline_contracts import mapping_rules_hash
+
+    for value, name in ((task_id, "task_id"), (expected_revision_id, "revision_id"),
+                        (decided_by, "decided_by"), (reason, "reason"),
+                        (idempotency_key, "idempotency_key")):
+        _require_nonempty(value, name)
+    _require_sha256(expected_preview_hash, "preview_hash")
+    if decision not in ("confirmed", "rejected"):
+        raise HarnessValidationError("unsupported outline preview decision")
+    if (decision == "rejected") != (feedback is not None):
+        raise HarnessValidationError("only rejected outline previews require named feedback")
+    request_hash = digest({
+        "revision_id": expected_revision_id, "owner_epoch": expected_owner_epoch,
+        "preview_hash": expected_preview_hash, "decision": decision,
+        "decided_by": decided_by, "reason": reason, "feedback": feedback,
+    })
+    with _Transaction() as connection:
+        row = connection.execute(
+            "SELECT * FROM harness_outline_preview_decisions WHERE task_id=? AND idempotency_key=?",
+            (task_id, idempotency_key),
+        ).fetchone()
+        if row is not None:
+            if row["request_hash"] != request_hash:
+                raise HarnessConflict(
+                    "outline decision idempotency key was used for another request"
+                )
+            return _outline_decision_result(row, created=False)
+        task = connection.execute(
+            "SELECT * FROM harness_tasks WHERE task_id=?", (task_id,),
+        ).fetchone()
+        if task is None:
+            raise HarnessNotFound("Harness Task not found")
+        if (task["current_revision_id"] != expected_revision_id
+                or int(task["owner_epoch"]) != expected_owner_epoch
+                or task["owner_attempt_id"] is not None):
+            raise HarnessConflict("outline Revision or owner epoch changed; refresh the preview")
+        preview = _system_outline_preview_identity(connection, task)
+        if preview["preview_hash"] != expected_preview_hash:
+            raise HarnessConflict("outline preview hash changed; refresh before deciding")
+        revision = _revision_record(connection, expected_revision_id)
+        if feedback is not None:
+            compose = connection.execute(
+                "SELECT * FROM harness_work_items WHERE revision_id=? "
+                "AND work_key='outline_compose'",
+                (expected_revision_id,),
+            ).fetchone()
+            assert compose is not None
+            artifact = json.loads(_verify_artifact(
+                compose["accepted_ref"], compose["accepted_hash"],
+            ))
+            _validate_outline_user_feedback(
+                feedback, artifact["outline"], requirements(revision["manifest"]["outline_intent"]),
+            )
+        now, decision_id = _now(), uuid.uuid4().hex
+        stored_preview = preview | {"_mapping_rules_hash": mapping_rules_hash()}
+        if feedback is not None:
+            stored_preview["_repair_handoff"] = _outline_repair_handoff(
+                connection, task_id=task_id, revision=revision, preview=preview,
+                decision_id=decision_id, request_hash=request_hash, feedback=feedback,
+            )
+        connection.execute(
+            "INSERT INTO harness_outline_preview_decisions("
+            "decision_id,task_id,revision_id,work_item_id,preview_hash,preview_json,decision,"
+            "idempotency_key,request_hash,decided_by,reason,feedback_json,created_at) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (decision_id, task_id, expected_revision_id, preview["work_item_id"],
+             expected_preview_hash, _json(stored_preview),
+             decision, idempotency_key, request_hash,
+             decided_by, reason, _json(feedback) if feedback is not None else None, now),
+        )
+        if decision == "rejected":
+            for work_key, status in (("outline_compose", "needs_revision"),
+                                     ("outline_review", "retry_wait"),
+                                     ("outline_preview", "pending")):
+                connection.execute(
+                    "UPDATE harness_work_items SET status=?,accepted_ref=NULL,accepted_hash=NULL,"
+                    "gate_report_hash=NULL,gate_passed=NULL,review_report_hash=NULL,"
+                    "semantic_verdict=NULL,block_reason=?,updated_at=? "
+                    "WHERE revision_id=? AND work_key=?",
+                    (status, "user_outline_feedback:" + decision_id, now,
+                     expected_revision_id, work_key),
+                )
+        updated = connection.execute(
+            "UPDATE harness_tasks SET status=?,owner_epoch=owner_epoch+1,updated_at=? "
+            "WHERE task_id=? AND current_revision_id=? AND owner_epoch=? "
+            "AND owner_attempt_id IS NULL",
+            ("running" if decision == "rejected" else "awaiting_user", now,
+             task_id, expected_revision_id, expected_owner_epoch),
+        )
+        if updated.rowcount != 1:
+            raise HarnessConflict("Task changed while deciding outline preview")
+        row = connection.execute(
+            "SELECT * FROM harness_outline_preview_decisions WHERE decision_id=?", (decision_id,),
+        ).fetchone()
+        assert row is not None
+        return _outline_decision_result(row, created=True)
+
+
+def _outline_decision_result(row: sqlite3.Row, *, created: bool) -> dict[str, Any]:
+    return {
+        "ok": True, "created": created, "task_id": row["task_id"],
+        "revision_id": row["revision_id"], "status": row["decision"],
+        "decision_id": row["decision_id"], "preview_hash": row["preview_hash"],
+        "active_revision_id": None, "decided_at": row["created_at"],
+    }
+
+
 def get_runtime_snapshot(task_id: str) -> dict[str, Any]:
     """Read one consistent, read-only snapshot for deterministic recovery planning."""
     with _read_connection() as connection:
@@ -3354,6 +3887,9 @@ def get_runtime_snapshot(task_id: str) -> dict[str, Any]:
             "attempts": [_attempt_record(row) for row in attempt_rows],
             "legacy_action_ids": action_ids,
             "legacy_binding_ids": binding_ids,
+            "system_outline_decision": _current_outline_decision(
+                connection, task_id, str(revision["revision_id"]),
+            ) if revision["manifest"].get("artifact_type") == "system_outline" else None,
         }
 
 

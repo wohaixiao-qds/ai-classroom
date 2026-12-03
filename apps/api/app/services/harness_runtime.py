@@ -2131,7 +2131,13 @@ def _work_item_decisions(
         else:
             decision, reason = "inspect", "work_item_status_unknown"
         if item.get("domain_unavailable"):
-            decision, reason = "blocked", "curriculum_stage_not_implemented"
+            decision, reason = "blocked", str(
+                item.get("domain_block_reason") or "curriculum_stage_not_implemented"
+            )
+        if item.get("work_key") == "outline_preview":
+            # The stable outline preview node represents a human decision,
+            # never a model-dispatchable publication stage.
+            decision, reason = "blocked", "awaiting_user_confirmation"
         local = item.get("local_resources")
         if (decision in {"revise", "review_only"} and isinstance(local, dict)
                 and local.get("blocking_reason")):
@@ -2278,6 +2284,30 @@ def build_recovery_plan(
     )
     remaining = min(db_remaining, ledger_remaining)
     task_status = str(task.get("status", "unknown"))
+    artifact_type = str(revision.get("manifest", {}).get("artifact_type", "course"))
+    outline_decision = snapshot.get("system_outline_decision")
+    if artifact_type == "system_outline" and isinstance(outline_decision, dict):
+        for item in work_decisions:
+            if item.get("work_key_hash") == digest("outline_preview"):
+                item["reason_code"] = (
+                    "outline_confirmed_handoff_not_implemented"
+                    if outline_decision.get("status") == "confirmed"
+                    else "outline_requires_revision"
+                )
+    outline_preview_waiting = (
+        artifact_type == "system_outline"
+        and task.get("owner_attempt_id") is None
+        and any(
+            item.get("work_key") == "outline_review" and item.get("status") == "accepted"
+            for item in work_items
+        )
+        and any(
+            item.get("work_key_hash") == digest("outline_preview")
+            and item.get("decision") == "blocked"
+            and item.get("reason_code") == "awaiting_user_confirmation"
+            for item in work_decisions
+        )
+    )
     allowed_work = [
         item for item in work_decisions
         if item["decision"] in {"revise", "review_only"}
@@ -2291,7 +2321,16 @@ def build_recovery_plan(
         ]
     elif ledger_reason is not None:
         status, next_action, reason = "inspect_required", "inspect", ledger_reason
+    elif (artifact_type == "system_outline" and isinstance(outline_decision, dict)
+            and outline_decision.get("status") == "confirmed"):
+        status, next_action, reason = (
+            "blocked", "inspect", "outline_confirmed_handoff_not_implemented"
+        )
     elif task_status in {"ready_to_preview", "awaiting_user"}:
+        status, next_action, reason = "awaiting_user", "await_user_confirmation", None
+    elif outline_preview_waiting:
+        # The final-review graph is complete. The remaining outline preview
+        # is a human-only decision boundary, never a generic continuation.
         status, next_action, reason = "awaiting_user", "await_user_confirmation", None
     elif remaining <= 0:
         status, next_action, reason = "budget_exhausted", "new_budget_required", "budget_exhausted"
@@ -2360,6 +2399,7 @@ def build_recovery_plan(
                 "status": revision.get("status"),
             },
             "active_revision_id": task.get("active_revision_id"),
+            "system_outline_decision": outline_decision,
             "work_items": work_decisions,
             "budget_run_id": budget_id,
             "budget_status": active_budget.get("status") if active_budget else None,
@@ -2853,6 +2893,9 @@ def _archive_curriculum_success(execution: HarnessExecution, outcome: str | None
 
 
 def _run_outline_stage(execution: HarnessExecution) -> WorkItemResult:
+    work = harness_store.get_work_item(execution.identity.work_item_id)
+    if work["work_key"] not in {"outline_compose", "outline_review"}:
+        raise RecoveryPlanError("system outline preview requires an explicit user decision")
     from app.agent.system_outline import compose, review
     from app.core import harness_outline_store
     from app.core.artifacts import atomic_json
@@ -2861,7 +2904,6 @@ def _run_outline_stage(execution: HarnessExecution) -> WorkItemResult:
     from app.services.curriculum_learning import finish
     from app.services.system_outline import OutlineCheckpoint
 
-    work = harness_store.get_work_item(execution.identity.work_item_id)
     if work["work_key"] == "outline_compose" and work["status"] == "candidate_saved":
         receipt = harness_outline_store.deliver(attempt_id=execution.identity.attempt_id,
                                                 owner_token=execution.owner_token)

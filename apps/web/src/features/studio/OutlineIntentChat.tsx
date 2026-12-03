@@ -195,7 +195,7 @@ export function OutlineIntentChat({ onTask }: { onTask: (taskId: string) => void
         {uncertain && !busy && <Button type="button" variant="outline" className="min-h-11" onClick={() => void send(true)}>核对并重放原发送</Button>}
       </div>
       {uncertain && <p className="text-sm text-muted-foreground">原发送身份已保留；重放沿同一请求，不重复消耗已登记的模型尝试。</p>}
-      {frozen && <p className="text-sm leading-relaxed text-muted-foreground">定位已确认，原对话保留。大纲调整意见的提交入口尚未开放；当前目录与进度会随真实任务更新。</p>}
+      {frozen && <p className="text-sm leading-relaxed text-muted-foreground">定位已确认，原对话保留。大纲通过验收后，可在下方用户审阅入口确认或提交具名调整意见；当前目录与进度会随真实任务更新。</p>}
     </form>
     {error && <p role="alert" className="break-words text-sm text-destructive">{error}</p>}
     {session && <details open={!frozen} className="studio-intent-brief">
@@ -217,7 +217,7 @@ export function OutlineIntentChat({ onTask }: { onTask: (taskId: string) => void
       {!session.draft.audience_background && <p className="mt-3 text-sm text-muted-foreground">已有基础：未知，不自动假定零基础。</p>}
       {session.missing.length > 0 && <p className="mt-3 text-sm text-muted-foreground">待明确：{session.missing.join("、")}</p>}
       <p className="mt-3 text-sm text-muted-foreground">{session.unavailable_reason}</p>
-      <details className="mt-3 text-sm text-muted-foreground"><summary className="min-h-11 cursor-pointer content-center">调研任务的模型与资源边界</summary><p className="break-words leading-7">任务模型：{session.task_model_policy?.model ?? session.policy?.model}；参数沿 provider defaults，SDK 重试 0、应用备用与跨渠道 fallback 关闭。共享政策 {String(session.task_resource_policy.version)}：全任务 {String(session.task_resource_policy.active_seconds)} 活动秒 / {String(session.task_resource_policy.model_attempts)} 次模型尝试，系统调研作者最多 {String(session.task_resource_policy.research_author_turns)} 轮；聊天用量单列。大纲按实际调研、编排、独立验收阶段推进；单课契约映射、最终确认和章节生成尚未开放。</p></details>
+      <details className="mt-3 text-sm text-muted-foreground"><summary className="min-h-11 cursor-pointer content-center">调研任务的模型与资源边界</summary><p className="break-words leading-7">任务模型：{session.task_model_policy?.model ?? session.policy?.model}；参数沿 provider defaults，SDK 重试 0、应用备用与跨渠道 fallback 关闭。共享政策 {String(session.task_resource_policy.version)}：全任务 {String(session.task_resource_policy.active_seconds)} 活动秒 / {String(session.task_resource_policy.model_attempts)} 次模型尝试，系统调研作者最多 {String(session.task_resource_policy.research_author_turns)} 轮；聊天用量单列。大纲按实际调研、编排、独立验收阶段推进；通过验收后可查看单课契约草案并由你确认，章节生成尚未开放。</p></details>
       {!session.confirmation && <Button type="button" disabled={!session.can_start || busy || loading || uncertain || confirmUncertain} onClick={() => void confirm()} className="mt-3 min-h-11">{confirming ? "正在确认并启动…" : "确认定位并开始调研"}</Button>}
       {confirmUncertain && !busy && !session.confirmation && <Button type="button" variant="outline" className="mt-3 min-h-11" onClick={() => void confirm(true)}>核对并重放原确认</Button>}
       {session.confirmation && <div role="status" className="mt-3 space-y-2 break-words text-sm">

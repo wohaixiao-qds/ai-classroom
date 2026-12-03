@@ -35,6 +35,7 @@ from app.schemas.jobs import (
     HarnessReconcileRequest,
     HarnessRevisionRequest,
     HarnessTaskCreate,
+    SystemOutlinePreviewDecision,
 )
 from app.schemas.outline_harness import (
     OutlineIntent,
@@ -169,6 +170,41 @@ def _require_course_task(task_id: str) -> None:
     if _artifact_type(task_id) != "course":
         raise HarnessAPIError("outline_action_not_available",
                               "系统课程大纲使用独立阶段入口；当前通用课程操作不可用。")
+
+
+def _require_system_outline_task(task_id: str) -> None:
+    if _artifact_type(task_id) != "system_outline":
+        raise HarnessAPIError("system_outline_required", "该操作仅适用于系统课程大纲。")
+
+
+def system_outline_preview(task_id: str) -> dict[str, Any]:
+    """Read the exact accepted outline and contract mapping prepared for review."""
+    _require_system_outline_task(task_id)
+    try:
+        return store.read_system_outline_preview(task_id)
+    except (store.HarnessConflict, store.HarnessValidationError) as error:
+        raise HarnessAPIError("outline_preview_unavailable", str(error)) from error
+
+
+def decide_system_outline_preview(
+    task_id: str, request: SystemOutlinePreviewDecision,
+) -> dict[str, Any]:
+    """Persist a human decision without publishing a course revision."""
+    _require_system_outline_task(task_id)
+    try:
+        return store.decide_system_outline_preview(
+            task_id=task_id,
+            expected_revision_id=request.expected_revision_id,
+            expected_owner_epoch=request.expected_owner_epoch,
+            expected_preview_hash=request.expected_preview_hash,
+            decision=request.decision,
+            decided_by=request.decided_by,
+            reason=request.reason,
+            idempotency_key=request.idempotency_key,
+            feedback=request.feedback.model_dump() if request.feedback is not None else None,
+        )
+    except (store.HarnessConflict, store.HarnessValidationError) as error:
+        raise HarnessAPIError("outline_preview_decision_conflict", str(error)) from error
 
 
 def _research_view(work_items: list[dict[str, Any]]) -> dict[str, Any] | None:
@@ -327,6 +363,7 @@ def detail_task(task_id: str) -> dict[str, Any]:
     if task["status"] not in {"cancelled", "delivered", "failed"}:
         capabilities.append("cancel")
     preview = None
+    system_outline_preview_view = None
     if artifact_type == "course" and task["status"] in {
             "ready_to_preview", "awaiting_user", "delivered"}:
         try:
@@ -336,6 +373,15 @@ def detail_task(task_id: str) -> dict[str, Any]:
         else:
             preview = identity | {"url": f"/api/v1/harness/tasks/{task_id}/preview"}
             capabilities.append("preview")
+    if artifact_type == "system_outline":
+        try:
+            system_outline_preview_view = system_outline_preview(task_id)
+        except (HarnessAPIError, store.HarnessConflict, store.HarnessValidationError):
+            system_outline_preview_view = None
+        if system_outline_preview_view is not None:
+            capabilities.append("outline_preview")
+            if system_outline_preview_view.get("status") == "ready":
+                capabilities.append("outline_decision")
     reconcile = None
     owner = next((row for row in snapshot["attempts"]
                   if row["attempt_id"] == task["owner_attempt_id"]), None)
@@ -366,9 +412,19 @@ def detail_task(task_id: str) -> dict[str, Any]:
             next_step = "系统课程大纲正在执行；已保存目录可读，查看实际阶段与具名反馈。"
         elif any(w["work_key"] == "outline_review" and w["status"] == "accepted"
                  for w in snapshot["work_items"]):
-            stop_code = "outline_contract_mapping_ready"
-            next_step = ("目录独立审查与单课契约映射已完成；可阅读交接摘要，"
-                         "下一片进行用户审阅确认，本片不确认或生成正文。")
+            if (system_outline_preview_view is not None
+                    and system_outline_preview_view["status"] == "confirmed"):
+                stop_code = "outline_confirmed_handoff_not_implemented"
+                next_step = ("用户已确认此精确大纲版本；决定已持久保存。"
+                             "逐课创建尚未开放，不会自动派发、生成正文或发布课程。")
+            elif system_outline_preview_view is not None:
+                stop_code = "outline_preview_ready"
+                next_step = ("目录独立审查与单课契约映射已完成；可阅读精确版本摘要，"
+                             "由用户决定确认或拒绝，本片不生成正文、不发布课程。")
+            else:
+                stop_code = "outline_contract_mapping_ready"
+                next_step = ("目录独立审查与单课契约映射已完成；可阅读交接摘要，"
+                             "审阅确认入口尚未就绪。")
         elif "continue" in capabilities:
             stop_code = None
             next_step = "可沿原报告、Task与共享预算继续大纲编排/独立审查/具名返修。"
@@ -427,6 +483,7 @@ def detail_task(task_id: str) -> dict[str, Any]:
         "curriculum_research_error": curriculum_error,
         "outline_candidate": outline_candidate, "outline_candidate_error": outline_error,
         "outline_contract_mapping": outline_contract_mapping,
+        "system_outline_preview": system_outline_preview_view,
         "autonomy": _autonomy_view(snapshot),
         "execution_policy": snapshot["revision"]["manifest"].get("execution_policy"),
         "artifact_type": artifact_type,

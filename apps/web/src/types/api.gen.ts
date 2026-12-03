@@ -1047,6 +1047,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/harness/tasks/{task_id}/outline-preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** System Outline Preview */
+        get: operations["system_outline_preview_api_v1_harness_tasks__task_id__outline_preview_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/harness/tasks/{task_id}/outline-preview-decision": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** System Outline Preview Decision */
+        post: operations["system_outline_preview_decision_api_v1_harness_tasks__task_id__outline_preview_decision_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/jobs/trust": {
         parameters: {
             query?: never;
@@ -2583,7 +2617,7 @@ export interface components {
             work_items: components["schemas"]["HarnessWorkView"][];
             resources: components["schemas"]["HarnessResources"];
             /** Capabilities */
-            capabilities: ("continue" | "new_budget" | "new_revision" | "cancel" | "reconcile" | "preview")[];
+            capabilities: ("continue" | "new_budget" | "new_revision" | "cancel" | "reconcile" | "preview" | "outline_preview" | "outline_decision")[];
             /** Stop Code */
             stop_code: string | null;
             /** Next Step */
@@ -2607,6 +2641,7 @@ export interface components {
             /** Outline Candidate Error */
             outline_candidate_error?: string | null;
             outline_contract_mapping?: components["schemas"]["SystemOutlineContractMappingView"] | null;
+            system_outline_preview?: components["schemas"]["SystemOutlinePreviewView"] | null;
         };
         /** HarnessTaskSummary */
         HarnessTaskSummary: {
@@ -4146,6 +4181,105 @@ export interface components {
             provenance: components["schemas"]["SystemOutlineContractProvenance"];
             /** Field Errors */
             field_errors?: string[];
+        };
+        /** SystemOutlinePreviewDecision */
+        SystemOutlinePreviewDecision: {
+            /** Expected Revision Id */
+            expected_revision_id: string;
+            /** Expected Owner Epoch */
+            expected_owner_epoch: number;
+            /** Expected Preview Hash */
+            expected_preview_hash: string;
+            /** Decided By */
+            decided_by: string;
+            /** Idempotency Key */
+            idempotency_key: string;
+            /**
+             * Decision
+             * @enum {string}
+             */
+            decision: "confirmed" | "rejected";
+            /** Reason */
+            reason: string;
+            feedback?: components["schemas"]["SystemOutlineUserFeedback"] | null;
+        };
+        /** SystemOutlinePreviewDecisionResult */
+        SystemOutlinePreviewDecisionResult: {
+            /**
+             * Ok
+             * @default true
+             * @constant
+             */
+            ok: true;
+            /** Created */
+            created: boolean;
+            /** Task Id */
+            task_id: string;
+            /** Revision Id */
+            revision_id: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "confirmed" | "rejected";
+            /** Decision Id */
+            decision_id: string;
+            /** Preview Hash */
+            preview_hash: string;
+            /** Active Revision Id */
+            active_revision_id: string | null;
+            /** Decided At */
+            decided_at: string;
+        };
+        /** SystemOutlinePreviewView */
+        SystemOutlinePreviewView: {
+            /** Task Id */
+            task_id: string;
+            /** Revision Id */
+            revision_id: string;
+            /** Owner Epoch */
+            owner_epoch: number;
+            /** Work Item Id */
+            work_item_id: string;
+            /** Candidate Hash */
+            candidate_hash: string;
+            /** Outline Hash */
+            outline_hash: string;
+            /** Review Report Hash */
+            review_report_hash: string;
+            /** Contract Mapping Hash */
+            contract_mapping_hash: string;
+            /** Preview Hash */
+            preview_hash: string;
+            /** Title */
+            title: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "ready" | "confirmed" | "rejected";
+            /** Decided At */
+            decided_at?: string | null;
+            /** Decided By */
+            decided_by?: string | null;
+            /** Decision Reason */
+            decision_reason?: string | null;
+        };
+        /** SystemOutlineUserFeedback */
+        SystemOutlineUserFeedback: {
+            /** Node Id */
+            node_id: string | null;
+            /** Requirement Id */
+            requirement_id: string | null;
+            /** Field */
+            field: string;
+            /**
+             * Responsible Work Key
+             * @constant
+             */
+            responsible_work_key: "outline_compose";
+            /** Instruction */
+            instruction: string;
         };
         /** TableBlock */
         TableBlock: {
@@ -6458,6 +6592,72 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HarnessOperationResult"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    system_outline_preview_api_v1_harness_tasks__task_id__outline_preview_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                task_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SystemOutlinePreviewView"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    system_outline_preview_decision_api_v1_harness_tasks__task_id__outline_preview_decision_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                task_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SystemOutlinePreviewDecision"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SystemOutlinePreviewDecisionResult"];
                 };
             };
             /** @description Validation Error */

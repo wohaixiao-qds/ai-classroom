@@ -5,9 +5,10 @@ type View = components["schemas"]["OutlineCandidateView"];
 type Node = components["schemas"]["OutlineNode"];
 type ContractMapping = components["schemas"]["SystemOutlineContractMappingView"];
 
-export function SystemOutline({ view, contractMapping }: {
+export function SystemOutline({ view, contractMapping, decisionStatus }: {
   view: View;
   contractMapping?: ContractMapping | null;
+  decisionStatus?: "ready" | "confirmed" | "rejected";
 }) {
   const outline = view.outline;
   const nodes = new Map(outline?.nodes.map((node) => [node.id, node]) ?? []);
@@ -95,7 +96,7 @@ export function SystemOutline({ view, contractMapping }: {
   }
 
   return <section aria-label="学习大纲候选" className="studio-system-outline min-w-0 space-y-4">
-    <div className="space-y-2"><h3 className="text-xl font-semibold">{outline?.title ?? "正在准备学习目录"}</h3><p role="status" className="text-sm text-muted-foreground">{contractMapping?.status === "complete" ? "目录独立审查通过 · 单课契约草案已生成 · 用户确认待审阅" : view.status_text}</p></div>
+    <div className="space-y-2"><h3 className="text-xl font-semibold">{outline?.title ?? "正在准备学习目录"}</h3><p role="status" className="text-sm text-muted-foreground">{decisionStatus === "confirmed" ? "用户已确认此版本 · 单课契约草案可读" : decisionStatus === "rejected" ? "用户已拒绝旧版本 · 等待具名返修与重新审查" : contractMapping?.status === "complete" ? "目录独立审查通过 · 单课契约草案已生成 · 等待用户审阅" : view.status_text}</p></div>
     {outline ? <>
       <details className="text-sm leading-7"><summary className="min-h-11 cursor-pointer font-medium">编排说明与整体范围</summary><p className="whitespace-pre-wrap">{outline.overview}</p></details>
       <p className="text-sm text-muted-foreground">{outline.reading_order.length} 节 · 按学习顺序展开查看。目录保存、独立审查通过和用户确认分别记录。</p>
@@ -108,7 +109,7 @@ export function SystemOutline({ view, contractMapping }: {
       })}</ol>
       <p className="text-sm leading-7">版本与条件：{outline.version_conditions.join("；")}</p>
       {outline.known_gaps.length > 0 && <p className="text-sm text-warning">已知缺口：{outline.known_gaps.join("；")}</p>}
-      <p className="text-sm text-muted-foreground">用户尚未确认 · 正文尚未生成。单课契约草案仅用于交接阅读，不会自动创建课程或写入学习记录。</p>
+      <p className="text-sm text-muted-foreground">{decisionStatus === "confirmed" ? "用户已确认此版本" : decisionStatus === "rejected" ? "旧版本已拒绝，修订版须重新审查和确认" : "用户尚未确认"} · 正文尚未生成。单课契约草案仅用于交接阅读，不会自动创建课程或写入学习记录。</p>
     </> : <p className="text-sm text-muted-foreground">尚无已保存目录；真实候选保存后会在此显示。刷新、展开与轮询只读取现有成果。</p>}
     {view.findings.length > 0 && <div className="space-y-2"><h5 className="text-sm font-medium">需修订的具体问题</h5>{view.findings.map((finding, index) => <details key={String(finding.issue_id ?? index)} className="rounded-lg border border-warning/30 p-3 text-sm leading-7">
       <summary className="cursor-pointer font-medium">{finding.node_id ? name(String(finding.node_id)) : "整体目标"} · {String(finding.field)} · {finding.responsible_work_key === "curriculum_research" ? "回系统调研" : "回大纲编排"}</summary><p>原断言：{String(finding.assertion)}</p><p>缺陷：{String(finding.defect)}</p><p>需要的证据：{String(finding.evidence_target)}</p><p>修复方向：{String(finding.repair_action)}</p><p>定位：{String(finding.repair_target)}</p>

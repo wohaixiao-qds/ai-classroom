@@ -174,6 +174,54 @@ class HarnessPreviewDecision(HarnessCancelRequest):
     reason: HarnessText
 
 
+class SystemOutlinePreviewView(HarnessHTTPModel):
+    task_id: str
+    revision_id: str
+    owner_epoch: int
+    work_item_id: str
+    candidate_hash: HarnessHash
+    outline_hash: HarnessHash
+    review_report_hash: HarnessHash
+    contract_mapping_hash: HarnessHash
+    preview_hash: HarnessHash
+    title: str
+    status: Literal["ready", "confirmed", "rejected"]
+    decided_at: str | None = None
+    decided_by: str | None = None
+    decision_reason: str | None = None
+
+
+class SystemOutlineUserFeedback(HarnessHTTPModel):
+    node_id: HarnessKey | None
+    requirement_id: HarnessKey | None
+    field: HarnessKey
+    responsible_work_key: Literal["outline_compose"]
+    instruction: HarnessText
+
+
+class SystemOutlinePreviewDecision(HarnessHTTPModel):
+    expected_revision_id: HarnessKey
+    expected_owner_epoch: int = Field(strict=True, ge=0)
+    expected_preview_hash: HarnessHash
+    decided_by: HarnessText
+    idempotency_key: HarnessKey
+    decision: Literal["confirmed", "rejected"]
+    reason: HarnessText
+    feedback: SystemOutlineUserFeedback | None = None
+
+
+class SystemOutlinePreviewDecisionResult(HarnessHTTPModel):
+    ok: Literal[True] = True
+    created: bool
+    task_id: str
+    revision_id: str
+    status: Literal["confirmed", "rejected"]
+    decision_id: str
+    preview_hash: HarnessHash
+    active_revision_id: str | None
+    decided_at: str
+
+
 class HarnessTaskSummary(HarnessHTTPModel):
     task_id: str
     project_key: str
@@ -277,6 +325,7 @@ class HarnessTaskDetail(HarnessHTTPModel):
     resources: HarnessResources
     capabilities: list[Literal[
         "continue", "new_budget", "new_revision", "cancel", "reconcile", "preview",
+        "outline_preview", "outline_decision",
     ]]
     stop_code: str | None
     next_step: str
@@ -292,6 +341,7 @@ class HarnessTaskDetail(HarnessHTTPModel):
     outline_candidate: OutlineCandidateView | None = None
     outline_candidate_error: str | None = None
     outline_contract_mapping: SystemOutlineContractMappingView | None = None
+    system_outline_preview: SystemOutlinePreviewView | None = None
 
 
 class SystemOutlineContractProvenance(HarnessHTTPModel):

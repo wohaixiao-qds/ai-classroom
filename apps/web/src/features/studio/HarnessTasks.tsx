@@ -1,4 +1,4 @@
-import { ArrowUpRight, BookOpen, FileCheck2, ListChecks, Play, Plus, RefreshCw } from "lucide-react";
+import { ArrowUpRight, BookOpen, FileCheck2, ListChecks, Play, Plus, RefreshCw, ShieldCheck } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
@@ -21,6 +21,7 @@ type Summary = components["schemas"]["HarnessTaskSummary"];
 type Detail = components["schemas"]["HarnessTaskDetail"];
 type Result = components["schemas"]["HarnessOperationResult"];
 type Preview = components["schemas"]["HarnessPreviewView"];
+type OutlinePreview = components["schemas"]["SystemOutlinePreviewView"];
 type Plan = components["schemas"]["HarnessRecoveryPlan"];
 type Confirmation = Omit<components["schemas"]["HarnessTaskCreate"], "project_key">;
 
@@ -38,6 +39,14 @@ const STAGES = [
 ];
 const seconds = (value: number) => `${value.toLocaleString("zh-CN", { maximumFractionDigits: 1 })} 秒`;
 const requestPath = (taskId: string, suffix = "") => `/api/v1/harness/tasks/${encodeURIComponent(taskId)}${suffix}`;
+const OUTLINE_FIELDS: Record<string, string> = {
+  title: "标题", overview: "整体说明", reading_order: "阅读顺序", version_conditions: "版本与条件",
+  known_gaps: "已知缺口", role: "节点角色", parent_id: "所属篇章", goal: "学习目标", why: "编排理由",
+  requirement_ids: "全局目标承接", scope: "学习范围", prerequisite_ids: "先修课程", concepts: "概念安排",
+  methods: "方法安排", experiences: "经验安排", source_ids: "研究依据", operations: "学习操作",
+  pass_criteria: "验收标准", depth: "学习深度", prerequisites: "基础要求", evidence_requirements: "证据要求",
+  applicability: "适用条件",
+};
 
 function TaskResult({ children }: { children: ReactNode }) {
   return <section id="studio-current-task" tabIndex={-1} className="studio-result-panel" aria-label="当前任务的目录与进度">{children}</section>;
@@ -52,6 +61,15 @@ function TaskDetail({ taskId, onChanged }: { taskId: string; onChanged: () => vo
   const [busy, setBusy] = useState<string | null>(null);
   const [retry, setRetry] = useState<{ suffix: string; body: unknown } | null>(null);
   const [preview, setPreview] = useState<Preview | null>(null);
+  const [outlineDecision, setOutlineDecision] = useState<OutlinePreview | null>(null);
+  const [outlineDecisionType, setOutlineDecisionType] = useState<"confirmed" | "rejected">("confirmed");
+  const [outlineDecidedBy, setOutlineDecidedBy] = useState("");
+  const [outlineDecisionReason, setOutlineDecisionReason] = useState("");
+  const [outlineFeedbackNode, setOutlineFeedbackNode] = useState("");
+  const [outlineFeedbackRequirement, setOutlineFeedbackRequirement] = useState("");
+  const [outlineFeedbackField, setOutlineFeedbackField] = useState("overview");
+  const [outlineFeedbackInstruction, setOutlineFeedbackInstruction] = useState("");
+  const [outlineDecisionError, setOutlineDecisionError] = useState("");
   const [revisionPlan, setRevisionPlan] = useState<Plan | null>(null);
   const [operation, setOperation] = useState<{ kind: "new_budget" | "cancel" | "reconcile"; snapshot: Detail } | null>(null);
   const [operationError, setOperationError] = useState("");
@@ -140,12 +158,58 @@ function TaskDetail({ taskId, onChanged }: { taskId: string; onChanged: () => vo
   const controlledPause = task.status === "awaiting_user" && detail.stop_code === "first_section_accepted_pause";
   const has = (capability: Detail["capabilities"][number]) => detail.capabilities.includes(capability);
   const budgetValid = Number.isSafeInteger(Number(increment)) && Number(increment) > 0 && authorizedBy.trim() && reason.trim() && confirmed;
+  const outlinePreview = detail.system_outline_preview;
+  const feedbackOutline = detail.outline_candidate?.outline;
+  const feedbackTarget = outlineFeedbackNode
+    ? feedbackOutline?.nodes.find((node) => node.id === outlineFeedbackNode) : feedbackOutline;
+  const feedbackFields = Object.keys(feedbackTarget ?? {}).filter((field) => field !== "id" && field !== "nodes");
+  const feedbackRequirements = outlineFeedbackNode && feedbackTarget && "requirement_ids" in feedbackTarget
+    ? feedbackTarget.requirement_ids : [...new Set(feedbackOutline?.nodes.flatMap((node) => node.requirement_ids) ?? [])];
+  const openOutlineDecision = (decision: "confirmed" | "rejected") => {
+    if (!outlinePreview) return;
+    setOutlineDecisionType(decision); setOutlineDecidedBy(""); setOutlineDecisionReason("");
+    setOutlineFeedbackNode(""); setOutlineFeedbackRequirement(""); setOutlineFeedbackField("overview");
+    setOutlineFeedbackInstruction(""); setOutlineDecisionError(""); setOutlineDecision(outlinePreview);
+  };
+  const submitOutlineDecision = async () => {
+    if (inFlight.current || !outlineDecision || !outlineDecidedBy.trim() || !outlineDecisionReason.trim()
+      || (outlineDecisionType === "rejected" && !outlineFeedbackInstruction.trim())) return;
+    const body = {
+      expected_revision_id: outlineDecision.revision_id,
+      expected_owner_epoch: outlineDecision.owner_epoch,
+      expected_preview_hash: outlineDecision.preview_hash,
+      decided_by: outlineDecidedBy.trim(),
+      decision: outlineDecisionType,
+      reason: outlineDecisionReason.trim(),
+      feedback: outlineDecisionType === "rejected" ? {
+        node_id: outlineFeedbackNode || null, requirement_id: outlineFeedbackRequirement || null,
+        field: outlineFeedbackField, responsible_work_key: "outline_compose" as const,
+        instruction: outlineFeedbackInstruction.trim(),
+      } : null,
+    } as const;
+    const request: components["schemas"]["SystemOutlinePreviewDecision"] = { ...body, idempotency_key: keyFor(body) };
+    inFlight.current = true; setBusy("/outline-preview-decision"); setError(""); setOutlineDecisionError("");
+    try {
+      const result = await harnessRequest<components["schemas"]["SystemOutlinePreviewDecisionResult"]>(
+        requestPath(taskId, "/outline-preview-decision"), jsonRequest(request));
+      setNotice(result.status === "confirmed" ? "已记录用户对当前大纲版本的确认；未发布课程。" : "已记录拒绝与具名意见；相关审查结果已按服务端规则处理。");
+      setOutlineDecision(null);
+      inFlight.current = false; await load(); onChanged();
+    } catch (cause) { setOutlineDecisionError(harnessErrorMessage(cause)); }
+    finally { inFlight.current = false; setBusy(null); }
+  };
   return <div className="studio-task-detail">
     <TaskResult>
     <div className="studio-result-heading"><div><h2>{task.artifact_type === "system_outline" ? "学习大纲与生成进度" : "课程生成进度"}</h2><p className="mt-1 text-sm text-muted-foreground [overflow-wrap:anywhere]">{detail.outline_intent?.topic ?? task.goal}</p></div><Badge variant={task.status === "delivered" ? "success" : task.status === "blocked" || task.status === "failed" ? "warning" : "secondary"}>版本 {task.revision_no}</Badge></div>
     {task.artifact_type === "system_outline" && <OutlineStages detail={detail} />}
+    {task.artifact_type === "system_outline" && outlinePreview && <section aria-label="系统课程大纲审阅确认" className="mb-5 space-y-3 rounded-xl border border-primary/30 bg-primary/5 p-4">
+      <div className="flex flex-wrap items-start justify-between gap-3"><div><h3 className="flex items-center gap-2 text-base font-semibold"><ShieldCheck size={17} aria-hidden="true" />用户审阅入口</h3><p className="mt-1 text-sm leading-6 text-muted-foreground">{outlinePreview.status === "rejected" ? "该旧版本的拒绝与具名意见已保存，修订版须重新审查和确认。" : "当前版本已通过独立审查和单课契约映射。确认只记录大纲版本，不发布课程、不生成正文。"}</p></div><Badge variant={outlinePreview.status === "ready" ? "secondary" : outlinePreview.status === "confirmed" ? "success" : "warning"}>{outlinePreview.status === "ready" ? "等待用户决定" : outlinePreview.status === "confirmed" ? "用户已确认" : "已拒绝"}</Badge></div>
+      <dl className="grid gap-2 text-xs text-muted-foreground sm:grid-cols-2"><div><dt>大纲版本</dt><dd className="break-all font-mono">{outlinePreview.outline_hash}</dd></div><div><dt>审查报告</dt><dd className="break-all font-mono">{outlinePreview.review_report_hash}</dd></div><div><dt>契约映射</dt><dd className="break-all font-mono">{outlinePreview.contract_mapping_hash}</dd></div><div><dt>预览指纹</dt><dd className="break-all font-mono">{outlinePreview.preview_hash}</dd></div></dl>
+      {outlinePreview.status === "ready" && <div className="flex flex-wrap gap-2"><Button className="min-h-11" disabled={busy !== null || !has("outline_decision")} onClick={() => openOutlineDecision("confirmed")}>确认此大纲版本</Button><Button variant="outline" className="min-h-11" disabled={busy !== null || !has("outline_decision")} onClick={() => openOutlineDecision("rejected")}>拒绝并提出具名意见</Button></div>}
+      {outlinePreview.status !== "ready" && <p className="text-sm text-muted-foreground">决定时间：{outlinePreview.decided_at ?? "未知"} · 决定人：{outlinePreview.decided_by ?? "未知"} · {outlinePreview.decision_reason ?? "未提供理由"}</p>}
+    </section>}
     {detail.outline_candidate && <SystemOutline view={detail.outline_candidate}
-      contractMapping={detail.outline_contract_mapping} />}
+      contractMapping={detail.outline_contract_mapping} decisionStatus={outlinePreview?.status} />}
     {detail.outline_candidate_error && <p role="alert" className="text-sm text-destructive">{detail.outline_candidate_error}</p>}
     {task.artifact_type === "system_outline" && !detail.outline_candidate && <div className="studio-result-empty"><ListChecks size={28} aria-hidden="true" /><h3>学习目录正在这里形成</h3><p>真实候选保存后会展示完整目录，展开课程可查看目标、范围与研究依据。</p></div>}
     {task.artifact_type !== "system_outline" && <div className="grid min-w-0 gap-3 sm:grid-cols-2">
@@ -228,6 +292,25 @@ function TaskDetail({ taskId, onChanged }: { taskId: string; onChanged: () => vo
 
     {revisionPlan && <HarnessContractDialog mode="new_revision" initialContract={detail.contract} onClose={() => setRevisionPlan(null)} onSubmit={createRevision} />}
     {preview && <HarnessPreview taskId={taskId} preview={preview} onClose={() => setPreview(null)} onDecision={async (decision) => { await perform("/preview-decision", decision); setPreview(null); }} />}
+    {outlineDecision && <Dialog open onOpenChange={(open) => { if (!open && busy === null) setOutlineDecision(null); }}>
+      <DialogContent className="max-h-[85dvh] overflow-y-auto [&>button:last-child]:grid [&>button:last-child]:size-11 [&>button:last-child]:place-items-center [&>button:last-child]:top-2 [&>button:last-child]:right-2" onEscapeKeyDown={(event) => { if (busy) event.preventDefault(); }} onPointerDownOutside={(event) => { if (busy) event.preventDefault(); }}>
+        <DialogHeader className="pr-10"><DialogTitle>{outlineDecisionType === "confirmed" ? "确认系统课程大纲" : "拒绝并回交具名意见"}</DialogTitle><DialogDescription>{outlineDecisionType === "confirmed" ? "确认精确的大纲、审查报告和单课契约映射版本。此操作不会发布课程或生成正文。" : "意见回交大纲编排，修订后须重新独立审查。资料缺口由独立审查按原流程回系统调研。"}</DialogDescription></DialogHeader>
+        <div className="space-y-4">
+          <label className="block space-y-2 text-sm">决定人<Input className="min-h-11" maxLength={2000} readOnly={busy !== null} value={outlineDecidedBy} onChange={(event) => setOutlineDecidedBy(event.target.value)} /></label>
+          <label className="block space-y-2 text-sm">{outlineDecisionType === "confirmed" ? "确认说明" : "拒绝理由"}<Textarea className="min-h-24" maxLength={2000} readOnly={busy !== null} value={outlineDecisionReason} onChange={(event) => setOutlineDecisionReason(event.target.value)} /></label>
+          {outlineDecisionType === "rejected" && <>
+            <label className="block space-y-2 text-sm">意见对应位置<select className="min-h-11 w-full rounded-md border border-input bg-background px-3 text-sm" disabled={busy !== null} value={outlineFeedbackNode} onChange={(event) => { setOutlineFeedbackNode(event.target.value); setOutlineFeedbackRequirement(""); setOutlineFeedbackField(event.target.value ? "goal" : "overview"); }}><option value="">整体大纲</option>{feedbackOutline?.nodes.map((node) => <option key={node.id} value={node.id}>{node.title}（{node.id}）</option>)}</select></label>
+            <label className="block space-y-2 text-sm">具体字段<select className="min-h-11 w-full rounded-md border border-input bg-background px-3 text-sm" disabled={busy !== null} value={outlineFeedbackField} onChange={(event) => setOutlineFeedbackField(event.target.value)}>{feedbackFields.map((field) => <option key={field} value={field}>{OUTLINE_FIELDS[field] ?? field}</option>)}</select></label>
+            <label className="block space-y-2 text-sm">关联全局目标（可选）<select className="min-h-11 w-full rounded-md border border-input bg-background px-3 text-sm" disabled={busy !== null} value={outlineFeedbackRequirement} onChange={(event) => setOutlineFeedbackRequirement(event.target.value)}><option value="">不指定目标</option>{feedbackRequirements.map((id) => <option key={id} value={id}>{id}</option>)}</select></label>
+            <label className="block space-y-2 text-sm">请编排作者具体修改什么<Textarea className="min-h-24" maxLength={2000} readOnly={busy !== null} value={outlineFeedbackInstruction} onChange={(event) => setOutlineFeedbackInstruction(event.target.value)} /></label>
+            <p className="text-sm text-muted-foreground">责任阶段：大纲编排。原版本及决定收据保留；拒绝会使编排接受与下游审查失效，不会自动请求模型。</p>
+          </>}
+          <p className="break-all text-xs text-muted-foreground">本次预览：{outlineDecision.preview_hash}</p>
+          {outlineDecisionError && <p role="alert" className="whitespace-pre-wrap text-sm text-destructive">{outlineDecisionError} 可保留当前内容重试；相同内容沿用原幂等请求。</p>}
+        </div>
+        <DialogFooter><Button variant="outline" className="min-h-11" disabled={busy !== null} onClick={() => setOutlineDecision(null)}>返回</Button><Button variant={outlineDecisionType === "rejected" ? "destructive" : "default"} className="min-h-11" disabled={busy !== null || !outlineDecidedBy.trim() || !outlineDecisionReason.trim() || (outlineDecisionType === "rejected" && !outlineFeedbackInstruction.trim())} onClick={() => void submitOutlineDecision()}>{busy ? "提交中…" : outlineDecisionType === "confirmed" ? "确认当前版本" : "提交拒绝意见"}</Button></DialogFooter>
+      </DialogContent>
+    </Dialog>}
     {operation && <Dialog open onOpenChange={(open) => { if (!open && !busy) setOperation(null); }}><DialogContent className="[&>button:last-child]:grid [&>button:last-child]:size-11 [&>button:last-child]:place-items-center [&>button:last-child]:top-2 [&>button:last-child]:right-2" onEscapeKeyDown={(event) => { if (busy) event.preventDefault(); }} onPointerDownOutside={(event) => { if (busy) event.preventDefault(); }}><DialogHeader className="pr-10"><DialogTitle>{operation.kind === "new_budget" ? "明确授权追加资源" : operation.kind === "cancel" ? "取消这项契约任务？" : "核对已退出的进程"}</DialogTitle><DialogDescription className="text-sm leading-relaxed">{operation.kind === "new_budget" ? "追加创建独立 BudgetRun，保留原有用量与未知预占。授权后不会自动执行，请重新核对状态再继续。" : operation.kind === "cancel" ? "先撤销提交权限，再尽力停止已核实身份的进程。已有成果、账本和已确认课程保留；发出停止信号不代表供应商请求一定取消。" : "只核对确认已退出的进程和持久账本。根活动区间未闭合时仍会 inspect 阻断，不追加资源、不启动进程。"}</DialogDescription></DialogHeader>
       {operation.kind === "new_budget" && <div className="space-y-4"><p className="text-sm tabular-nums">既有累计：已用 {seconds(operation.snapshot.resources.task_used_seconds)} / 已授权 {seconds(operation.snapshot.resources.task_authorized_seconds)}</p><label className="block space-y-2 text-sm">追加活动时间（秒）<Input type="number" className="min-h-11" min={1} step={1} value={increment} readOnly={busy !== null} onChange={(event) => { setIncrement(event.target.value); setConfirmed(false); }} /></label><label className="block space-y-2 text-sm">授权人<Input className="min-h-11" value={authorizedBy} readOnly={busy !== null} maxLength={2000} onChange={(event) => { setAuthorizedBy(event.target.value); setConfirmed(false); }} /></label><label className="block space-y-2 text-sm">追加理由<Textarea value={reason} readOnly={busy !== null} maxLength={2000} onChange={(event) => { setReason(event.target.value); setConfirmed(false); }} /></label><label className="flex min-h-11 cursor-pointer items-start gap-3 py-3 text-sm leading-relaxed"><input type="checkbox" className="mt-1 size-5 shrink-0 accent-primary" checked={confirmed} disabled={busy !== null} onChange={(event) => setConfirmed(event.target.checked)} /><span>我明确授权追加以上时间增量；保留旧账本与局部额度，不改变目标或范围。</span></label></div>}
       {operationError && <p role="alert" className="text-sm text-destructive [overflow-wrap:anywhere]">{operationError}</p>}<DialogFooter><Button variant="outline" className="min-h-11" disabled={busy !== null} onClick={() => setOperation(null)}>返回</Button><Button variant={operation.kind === "cancel" ? "destructive" : "default"} className="min-h-11" disabled={busy !== null || (operation.kind === "new_budget" && !budgetValid)} onClick={() => void submitOperation()}>{busy ? "提交中…" : operation.kind === "new_budget" ? "确认追加资源" : operation.kind === "cancel" ? "确认取消任务" : "核对持久状态"}</Button></DialogFooter></DialogContent></Dialog>}

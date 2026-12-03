@@ -193,6 +193,8 @@ def author_request(state: dict[str, Any], inputs: dict[str, Any]) -> dict[str, A
         "outline_hash": state["outline_hash"],
         "issues": state["issues"],
         "findings": state["findings"],
+        "user_feedback": state.get("user_feedback"),
+        "feedback_notice": "用户反馈收据仅授权具名编排返修；不改变目标、预算或独立审查Gate。",
         "remaining_author_turns": state["turn_limit"] - state["turns"],
         "observations": state.get("react_observations", [])[-3:],
         "recalled_lessons": state.get("recalled_lessons", []),

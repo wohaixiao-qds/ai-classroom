@@ -311,11 +311,59 @@ def verify_checkpoint(
         validate_outline(state["outline"], context["inputs"])
 
 
+def feedback_handoff(
+    snapshot: dict[str, Any], work: dict[str, Any], latest: dict[str, Any] | None,
+) -> dict[str, str] | None:
+    """Admit only a real user's exact rejection root or its attributable descendants."""
+    if latest is None:
+        return None
+    binding = latest["envelope"]["binding"]
+    marker = binding.get("user_feedback_handoff")
+    target_policy = policy_hash()
+    if binding["policy_hash"] == target_policy and marker is None:
+        return None
+    receipt = store.read_system_outline_repair_handoff(
+        snapshot["task"]["task_id"], work["work_item_id"],
+        decision_id=marker.get("decision_id") if isinstance(marker, dict) else None,
+    )
+    if receipt is None or receipt["to_policy_hash"] != target_policy:
+        raise ValueError("outline policy_incompatible; no exact user rejection handoff")
+    expected = {
+        "task_id": snapshot["task"]["task_id"],
+        "revision_id": snapshot["revision"]["revision_id"],
+        "work_item_id": work["work_item_id"],
+        "budget_run_id": snapshot["task"]["active_budget_run"]["budget_run_id"],
+        "input_fingerprint": work["input_fingerprint"],
+    }
+    if (any(receipt.get(key) != value or binding.get(key) != value
+            for key, value in expected.items())
+            or receipt["manifest_hash"] != snapshot["revision"]["manifest_hash"]):
+        raise ValueError("outline user feedback handoff identity changed")
+    root = receipt["from_checkpoint"]
+    expected_marker = {"decision_id": receipt["decision_id"],
+                       "receipt_hash": receipt["receipt_hash"]}
+    is_root = all(latest.get(key) == value for key, value in root.items())
+    if is_root:
+        if (binding["policy_hash"] != receipt["from_policy_hash"]
+                or digest(latest["envelope"]["state"]) != receipt["state_hash"]
+                or digest(latest["envelope"]["context"]) != receipt["context_hash"]):
+            raise ValueError("outline user rejection root changed")
+    else:
+        original = json.loads(store._verify_artifact(root["artifact_ref"], root["artifact_hash"]))
+        state, prior = latest["envelope"]["state"], original["state"]
+        if (binding["policy_hash"] != target_policy or marker != expected_marker
+                or state["turn_limit"] != prior["turn_limit"]
+                or not prior["turns"] <= state["turns"] <= state["turn_limit"]):
+            raise ValueError("outline user feedback descendant changed policy or counters")
+    return expected_marker
+
+
 def stage_state(
     snapshot: dict[str, Any], work: dict[str, Any], latest: dict[str, Any] | None
 ) -> dict[str, Any]:
     from app.services.curriculum_learning import recall
 
+    feedback_handoff(snapshot, work, latest)
     state = (
         copy.deepcopy(latest["envelope"]["state"])
         if latest
@@ -340,6 +388,7 @@ def stage_state(
         }
     )
     if work["work_key"] == "outline_compose":
+        state["user_feedback"] = store.read_system_outline_feedback(snapshot["task"]["task_id"])
         reviewer = next(w for w in snapshot["work_items"] if w["work_key"] == "outline_review")
         prior = store.read_latest_checkpoint(reviewer["work_item_id"])
         if prior and prior["envelope"]["state"].get("findings"):
@@ -416,9 +465,11 @@ class OutlineCheckpoint:
         ):
             raise ValueError("outline checkpoint/policy changed after planning")
         self.latest_id = latest["checkpoint_id"] if latest else None
-        self.state = stage_state(store.get_runtime_snapshot(identity.task_id), work, latest)
-        if latest and latest["envelope"]["binding"]["policy_hash"] != self.policy:
-            raise ValueError("outline policy_incompatible; historical checkpoint retained")
+        snapshot = store.get_runtime_snapshot(identity.task_id)
+        marker = feedback_handoff(snapshot, work, latest)
+        if marker:
+            self.binding["user_feedback_handoff"] = marker
+        self.state = stage_state(snapshot, work, latest)
         if latest and latest["envelope"]["context"] != self.context:
             self.state.setdefault("input_history", []).append(latest["envelope"]["context"])
 
@@ -428,6 +479,15 @@ class OutlineCheckpoint:
         )
         if policy_hash() != self.policy:
             raise ValueError("outline source changed during execution")
+        marker = self.binding.get("user_feedback_handoff")
+        if marker:
+            receipt = store.read_system_outline_repair_handoff(
+                self.identity.task_id, self.identity.work_item_id,
+                decision_id=marker["decision_id"],
+            )
+            if (receipt is None or receipt["receipt_hash"] != marker["receipt_hash"]
+                    or receipt["to_policy_hash"] != self.policy):
+                raise ValueError("outline user rejection receipt changed during execution")
 
     def verify_request(self, request: dict[str, Any]) -> None:
         if not self.request_verified:
@@ -468,7 +528,14 @@ def enrich(snapshot: dict[str, Any]) -> dict[str, Any]:
             continue
         work.pop("domain_unavailable", None)
         work["outline_policy"] = policy_hash()
-        projection = request_projection(snapshot, work)
+        try:
+            projection = request_projection(snapshot, work)
+        except ValueError:
+            projection = {"mode": "incompatible_checkpoint", "request_hash": None}
+            work["checkpoint_reason"] = "outline_policy_incompatible"
+        except store.HarnessStoreError:
+            projection = {"mode": "invalid_checkpoint", "request_hash": None}
+            work["checkpoint_reason"] = "outline_checkpoint_invalid"
         budget = snapshot["task"]["active_budget_run"]
         if projection.get("mode") == "model" and (
             budget["active_time_limit_seconds"] - budget["used"].get("active_time_seconds", 0) < 300
@@ -480,7 +547,10 @@ def enrich(snapshot: dict[str, Any]) -> dict[str, Any]:
             try:
                 checkpoint = store.read_latest_checkpoint(work["work_item_id"])
                 if checkpoint and checkpoint["envelope"]["binding"]["policy_hash"] != policy_hash():
-                    work["checkpoint_reason"] = "outline_policy_incompatible"
+                    try:
+                        feedback_handoff(snapshot, work, checkpoint)
+                    except ValueError:
+                        work["checkpoint_reason"] = "outline_policy_incompatible"
                 if checkpoint and work["work_key"] == "outline_compose":
                     state = checkpoint["envelope"]["state"]
                     if state["turns"] >= state["turn_limit"]:
@@ -516,7 +586,11 @@ def enrich(snapshot: dict[str, Any]) -> dict[str, Any]:
                 except store.HarnessStoreError:
                     work["checkpoint_reason"] = "outline_delivery_invalid"
     review_work = next(w for w in snapshot["work_items"] if w["work_key"] == "outline_review")
-    checkpoint = store.read_latest_checkpoint(review_work["work_item_id"])
+    try:
+        checkpoint = store.read_latest_checkpoint(review_work["work_item_id"])
+    except store.HarnessStoreError:
+        review_work["checkpoint_reason"] = "outline_checkpoint_invalid"
+        return snapshot
     if checkpoint:
         latest_progress = (checkpoint["envelope"]["state"].get("issue_progress") or [{}])[-1]
         if (
@@ -551,16 +625,21 @@ def view(task_id: str) -> dict[str, Any] | None:
     if compose["status"] == "needs_revision" or research["status"] == "needs_revision":
         status, text = "needs_revision", "需修订 · 查看具名问题与负责节点"
     if review["status"] == "accepted" and compose["status"] == "accepted":
-        status, text = "system_review_passed", "目录独立审查通过 · 单课契约映射及用户确认尚未开放"
+        status, text = "system_review_passed", "目录独立审查通过 · 正文尚未生成"
     inputs = a["envelope"]["context"]["inputs"] if a else {}
-    current_items = rs.get("review_items", [])
-    if r and rs.get("outline"):
+    current_items = []
+    if r and rs.get("outline") and rs.get("outline_hash") == state.get("outline_hash"):
         review_inputs = r["envelope"]["context"]["inputs"]
+        # Accepted reports retain their original policy; in-flight repairs must re-review.
+        review_policy = (r["envelope"]["binding"]["policy_hash"]
+                         if compose["status"] == review["status"] == "accepted"
+                         else policy_hash())
         current_items = [
             rs["review_cache"][c["id"]]["result"]
             for c in review_claims(rs["outline"], review_inputs)
             if rs.get("review_cache", {}).get(c["id"], {}).get("claim_hash") == digest(c)
             and rs["review_cache"][c["id"]].get("response_valid") is True
+            and rs["review_cache"][c["id"]].get("policy_hash") == review_policy
         ]
     learning_history = []
     for attempt in snapshot["attempts"]:

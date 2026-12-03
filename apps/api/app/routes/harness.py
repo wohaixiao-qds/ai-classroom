@@ -21,6 +21,9 @@ from app.schemas.jobs import (
     HarnessTaskCreate,
     HarnessTaskDetail,
     HarnessTaskSummary,
+    SystemOutlinePreviewDecision,
+    SystemOutlinePreviewDecisionResult,
+    SystemOutlinePreviewView,
 )
 from app.schemas.outline_harness import (
     CurriculumSnapshotView,
@@ -182,3 +185,16 @@ def task_preview(task_id: str) -> Response:
 @router.post("/tasks/{task_id}/preview-decision", response_model=HarnessOperationResult)
 def preview_decision(task_id: str, request: HarnessPreviewDecision) -> object:
     return _call(lambda: service.decide_preview(task_id, request))
+
+
+@router.get("/tasks/{task_id}/outline-preview", response_model=SystemOutlinePreviewView)
+def system_outline_preview(task_id: str) -> object:
+    return _call(lambda: service.system_outline_preview(task_id))
+
+
+@router.post("/tasks/{task_id}/outline-preview-decision",
+             response_model=SystemOutlinePreviewDecisionResult)
+def system_outline_preview_decision(
+    task_id: str, request: SystemOutlinePreviewDecision,
+) -> object:
+    return _call(lambda: service.decide_system_outline_preview(task_id, request))
