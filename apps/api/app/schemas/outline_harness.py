@@ -282,11 +282,25 @@ class CurriculumRead(CurriculumFetch):
         description="原文中的单个词或连续短语，按字面查找；不是语义检索或多个关键词AND。")
 
 
+class CurriculumReviewFinding(HarnessSchema):
+    issue_key: str = Field(pattern=r"^[a-z][a-z0-9_-]{0,119}$")
+    field: str = Field(min_length=1, max_length=200)
+    assertion: str = Field(min_length=1, max_length=1500)
+    defect: Literal["evidence_missing", "evidence_mismatch", "unsupported_assertion",
+                    "coverage_gap", "scope_conflict", "prerequisite_gap", "applicability_gap"]
+    evidence_ids: list[str] = Field(max_length=100)
+    evidence_target: str = Field(min_length=1, max_length=500)
+    repair_action: Literal["bind_excerpt", "read_source", "narrow_assertion",
+                           "correct_mapping", "revise_design", "complete_example"]
+    repair_target: str = Field(min_length=1, max_length=500)
+
+
 class CurriculumReviewItem(HarnessSchema):
     id: str
     verdict: Literal["supported", "partial", "unsupported"]
     reason: str = Field(min_length=1, max_length=2500)
     field: str = Field(min_length=1, max_length=200)
+    findings: list[CurriculumReviewFinding] = Field(default_factory=list, max_length=30)
 
 
 class CurriculumReviewResponse(HarnessSchema):
@@ -389,6 +403,9 @@ class CurriculumResearchView(HarnessSchema):
     recalled_lessons: list[CurriculumLessonView] = Field(default_factory=list)
     learning: CurriculumLearningView | None = None
     learning_history: list[CurriculumLearningView] = Field(default_factory=list)
+    issue_progress: list[dict[str, Any]] = Field(default_factory=list)
+    review_batches: list[dict[str, Any]] = Field(default_factory=list)
+    policy_correction: dict[str, Any] | None = None
 
 
 class CurriculumSnapshotView(HarnessSchema):

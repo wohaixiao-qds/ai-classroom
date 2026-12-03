@@ -29,6 +29,25 @@ export function CurriculumResearch({ taskId, research }: { taskId: string; resea
     <p className="break-words text-sm text-muted-foreground">阶段：{research.phase}；作者轮次 {research.author_turns}/{research.author_turn_limit}；{research.sources.length} 份真实来源。报告保存后仍须完整审查；编排尚未开放。</p>
     {!research.policy_compatible && <p role="alert" className="text-sm text-warning">以下为已保存的历史调研；执行政策已变化，不能据此自动继续。</p>}
     <p className="break-words text-sm">Store 状态：{research.admission.status}；程序 Gate：{research.admission.gate_passed === true ? "已通过" : research.admission.gate_passed === false ? "未通过" : "未登记"}；语义接受：{research.admission.semantic_verdict ?? "未登记"}；当前待审 {research.pending_review_count} 项。</p>
+    {research.policy_correction && <details className="rounded-lg border border-border p-3 text-sm">
+      <summary className="min-h-11 cursor-pointer font-medium">原检查点的审查政策兼容决定</summary>
+      <p className="break-words">{String(research.policy_correction.compatibility_decision)}</p>
+      <p>历史检查级停滞计数 {String(research.policy_correction.legacy_no_progress)} 保留；新判断来自具体问题历史回算，不清作者轮数、不追加资源。</p>
+      <p className="break-all">旧政策：{String(research.policy_correction.from_policy_hash)}<br />新政策：{String(research.policy_correction.to_policy_hash)}<br />收据：{String(research.policy_correction.receipt_hash)}</p>
+    </details>}
+    {(research.issue_progress ?? []).length > 0 && <details className="rounded-lg border border-border p-3 text-sm">
+      <summary className="min-h-11 cursor-pointer font-medium">具体问题变化（检查 ID 与问题身份分开）</summary>
+      {(research.issue_progress ?? []).map((row, index) => <div key={index} className="mt-3 space-y-1 break-words">
+        <p className="break-all">审查 {index + 1} · 候选 {String(row.candidate_hash)}</p>
+        <p>已解决 {Array.isArray(row.resolved) ? row.resolved.length : 0}；仍存在 {Array.isArray(row.persisted) ? row.persisted.length : 0}；新发现 {Array.isArray(row.newly_detected) ? row.newly_detected.length : 0}；同错复发 {Array.isArray(row.recurred) ? row.recurred.length : 0}。</p>
+        <p>净改善 {String(row.net_improvement)}；有效进展 {row.progress === true ? "有" : "无"}；具体问题连续无进展 {String(row.no_progress)}。</p>
+        <p className="text-muted-foreground">新发现不自动归因为作者新引入，具体断言和证据须核对。</p>
+      </div>)}
+    </details>}
+    {(research.review_batches ?? []).length > 0 && <details className="rounded-lg border border-border p-3 text-sm">
+      <summary className="min-h-11 cursor-pointer font-medium">增量审查的实际输入与复用</summary>
+      {(research.review_batches ?? []).map((batch, index) => <p key={index} className="mt-2 break-all">请求 {index + 1}：{Array.isArray(batch.requested_ids) ? batch.requested_ids.join("、") : "未记录"}；证据正文上下文 {Array.isArray(batch.entry_context_ids) ? batch.entry_context_ids.length : 0} 条；{batch.valid === true ? "完整有效" : "未完整通过"}；输入 hash {String(batch.input_hash)}</p>)}
+    </details>}
     {progressHistory.length > 0 && <details className="rounded-lg bg-muted/30 p-3">
       <summary className="min-h-11 cursor-pointer text-sm font-medium">逐轮实际进展（{progressHistory.length} 轮）</summary>
       <ol className="space-y-3">{progressHistory.map((progress) => <li key={progress.turn} className="break-words text-sm leading-relaxed">

@@ -1740,6 +1740,43 @@ export interface components {
             learning?: components["schemas"]["CurriculumLearningView"] | null;
             /** Learning History */
             learning_history?: components["schemas"]["CurriculumLearningView"][];
+            /** Issue Progress */
+            issue_progress?: {
+                [key: string]: unknown;
+            }[];
+            /** Review Batches */
+            review_batches?: {
+                [key: string]: unknown;
+            }[];
+            /** Policy Correction */
+            policy_correction?: {
+                [key: string]: unknown;
+            } | null;
+        };
+        /** CurriculumReviewFinding */
+        CurriculumReviewFinding: {
+            /** Issue Key */
+            issue_key: string;
+            /** Field */
+            field: string;
+            /** Assertion */
+            assertion: string;
+            /**
+             * Defect
+             * @enum {string}
+             */
+            defect: "evidence_missing" | "evidence_mismatch" | "unsupported_assertion" | "coverage_gap" | "scope_conflict" | "prerequisite_gap" | "applicability_gap";
+            /** Evidence Ids */
+            evidence_ids: string[];
+            /** Evidence Target */
+            evidence_target: string;
+            /**
+             * Repair Action
+             * @enum {string}
+             */
+            repair_action: "bind_excerpt" | "read_source" | "narrow_assertion" | "correct_mapping" | "revise_design" | "complete_example";
+            /** Repair Target */
+            repair_target: string;
         };
         /** CurriculumReviewItem */
         CurriculumReviewItem: {
@@ -1754,6 +1791,8 @@ export interface components {
             reason: string;
             /** Field */
             field: string;
+            /** Findings */
+            findings?: components["schemas"]["CurriculumReviewFinding"][];
         };
         /** CurriculumSnapshotView */
         CurriculumSnapshotView: {

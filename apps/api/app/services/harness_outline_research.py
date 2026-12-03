@@ -13,6 +13,7 @@ from app.core.artifacts import atomic_json, file_hash
 from app.core.call_budget import HarnessExecutionIdentity
 from app.core.trace import digest
 from app.schemas.outline_harness import CurriculumResearchReport, OutlineIntent
+from app.services import curriculum_review as review_policy
 from app.services.evidence import text_hash
 
 
@@ -20,7 +21,8 @@ def policy_hash() -> str:
     root = Path(__file__).resolve().parents[1]
     files = ("agent/curriculum_research.py", "services/harness_outline_research.py",
              "schemas/outline_harness.py", "agent/tools.py", "services/evidence.py", "core/llm.py",
-             "core/react.py", "core/lessons.py", "services/curriculum_learning.py")
+             "core/react.py", "core/lessons.py", "services/curriculum_learning.py",
+             "services/curriculum_review.py")
     return digest({"version": "curriculum-research-v1", "files": {
         p: hashlib.sha256((root / p).read_bytes()).hexdigest() for p in files},
         "model": "workbuddy/hy4flash-free", "backup": False, "sdk_retries": 0,
@@ -196,6 +198,133 @@ def _correction_path(binding: dict[str, Any]) -> Path:
     return _continuation_path(binding).with_name("curriculum-react-correction-v2.json")
 
 
+def _review_correction_path(binding: dict[str, Any]) -> Path:
+    return _continuation_path(binding).with_name("curriculum-review-policy-correction.json")
+
+
+def record_review_policy_correction(*, work_item_id: str, expected_checkpoint_hash: str,
+        expected_old_policy_hash: str, annotations: list[dict[str, Any]], authorized_by: str,
+        authorization_reason: str) -> dict[str, Any]:
+    """Authorize an exact stopped review-policy correction; no quota or report mutation."""
+    latest = store.read_latest_checkpoint(work_item_id)
+    if latest is None or latest["artifact_hash"] != expected_checkpoint_hash:
+        raise ValueError("exact review-policy checkpoint changed")
+    binding = latest["envelope"]["binding"]
+    task = store.get_task(binding["task_id"])
+    revision = store.get_current_revision(binding["task_id"])
+    state = validate_state(latest["envelope"], current_policy=False)
+    if (task["status"] != "blocked" or task["owner_attempt_id"] is not None
+            or binding["policy_hash"] != expected_old_policy_hash
+            or revision["revision_id"] != binding["revision_id"]
+            or task["active_budget_run"]["budget_run_id"] != binding["budget_run_id"]
+            or not state.get("report") or state.get("no_progress", 0) < 2
+            or state.get("stagnant_turns", 0) >= 2 or state.get("unchanged", 0) >= 2
+            or not state["turns"] < state["turn_limit"]
+            or state["turn_limit"] != revision["manifest"]["resource_policy"][
+                "research_author_turns"]
+            or not authorized_by.strip() or not authorization_reason.strip()):
+        raise ValueError("review-policy correction does not match a stopped finite author run")
+    # Every legacy annotation remains bound to actual old reviewer output, not a fresh verdict.
+    for annotation in annotations:
+        source = annotation["source_checkpoint"]
+        envelope = json.loads(store._verify_artifact(
+            source["artifact_ref"], source["artifact_hash"]))
+        observed = validate_state(envelope, current_policy=False)
+        if (any(envelope["binding"][k] != binding[k] for k in (
+                "task_id", "revision_id", "work_item_id", "budget_run_id"))
+                or observed["report_hash"] != annotation["candidate_hash"]
+                or not observed.get("review_history")
+                or observed["review_history"][-1]["candidate_hash"] != annotation[
+                    "candidate_hash"]):
+            raise ValueError("legacy review source identity changed")
+        original = {i["id"]: i for i in observed["review"]["items"]}
+        for item in annotation["items"]:
+            if (item["id"] not in original or item["verdict"] != original[item["id"]]["verdict"]
+                    or item["reason"] != original[item["id"]]["reason"]):
+                raise ValueError("legacy annotation changed an observed verdict or reason")
+            review_policy.findings_for(item)
+    replay = review_policy.replay_legacy(state["review_history"], annotations)
+    if not replay[-1]["progress"] or replay[-1]["no_progress"] >= 2:
+        raise ValueError("concrete issue history does not justify continuing the original stop")
+    reused = {c["id"]: digest(c) for c in review_policy.entry_claims(state)
+        if state["review_cache"].get(c["id"], {}).get("claim_hash") == digest(c)
+        and state["review_cache"][c["id"]].get("response_valid") is True
+        and state["review_cache"][c["id"]]["result"]["verdict"] == "supported"}
+    receipt = {"schema_version": 1, "kind": "curriculum_review_policy_correction",
+        **{k: binding[k] for k in ("task_id", "revision_id", "work_item_id", "budget_run_id")},
+        "manifest_hash": revision["manifest_hash"], "from_policy_hash": expected_old_policy_hash,
+        "to_policy_hash": policy_hash(), "from_checkpoint": {k: latest[k] for k in (
+            "checkpoint_id", "artifact_ref", "artifact_hash")}, "state_hash": digest(state),
+        "source_pages_hash": digest(state["pages"]), "report_hash": state["report_hash"],
+        "legacy_review_history_hash": digest(state["review_history"]),
+        "annotations": annotations, "derived_progress": replay,
+        "legacy_no_progress": state["no_progress"], "author_start_turn": state["turns"],
+        "author_turn_limit": state["turn_limit"], "additional_author_turns": 0,
+        "reused_entry_claims": reused,
+        "invalidated_checks": sorted(set(state["review_cache"]) - set(reused)),
+        "compatibility_decision": "仅复用同claim/真实证据/原语义规则的supported条目；"
+            "整体输入补全与非supported项须按新输入真实审查；旧问题计数保留，具体问题历史回算",
+        "authorized_by": authorized_by, "authorization_reason": authorization_reason}
+    path = _review_correction_path(binding)
+    atomic_json(path, receipt, expected_hash="missing",
+                binding={"kind": "harness_checkpoint", "target": work_item_id})
+    return {"receipt": receipt, "receipt_hash": digest(receipt), "path": str(path)}
+
+
+def _restore_review_state(latest: dict[str, Any], revision: dict[str, Any]) -> dict[str, Any]:
+    binding = latest["envelope"]["binding"]
+    receipt = json.loads(_review_correction_path(binding).read_bytes())
+    root = receipt["from_checkpoint"]
+    envelope = json.loads(store._verify_artifact(root["artifact_ref"], root["artifact_hash"]))
+    original = validate_state(envelope, current_policy=False)
+    if (receipt.get("kind") != "curriculum_review_policy_correction"
+            or receipt.get("to_policy_hash") != policy_hash()
+            or receipt.get("from_policy_hash") != envelope["binding"]["policy_hash"]
+            or receipt.get("manifest_hash") != revision["manifest_hash"]
+            or receipt.get("state_hash") != digest(original)
+            or receipt.get("source_pages_hash") != digest(original["pages"])
+            or receipt.get("report_hash") != original["report_hash"]
+            or receipt.get("legacy_review_history_hash") != digest(original["review_history"])
+            or receipt.get("additional_author_turns") != 0
+            or receipt.get("author_start_turn") != original["turns"]
+            or receipt.get("author_turn_limit") != original["turn_limit"]
+            or any(receipt.get(k) != binding[k] for k in (
+                "task_id", "revision_id", "work_item_id", "budget_run_id"))
+            or receipt["derived_progress"] != review_policy.replay_legacy(
+                original["review_history"], receipt["annotations"])):
+        raise ValueError("exact review-policy compatibility receipt changed")
+    is_root = all(latest[k] == root[k] for k in root)
+    if is_root:
+        state = original
+        state["issue_progress"] = copy.deepcopy(receipt["derived_progress"])
+        state["historical_stop_issues"] = list(state["issues"])
+        state["phase"] = "needs_revision"
+        state["review_policy_repair_pending"] = True
+        state["issues"] = [f"{i['id']} / {i['field']}: {i['verdict']}；{i['reason']}"
+                           for i in state["review"]["items"] if i["verdict"] != "supported"]
+        for key, claim_hash in receipt["reused_entry_claims"].items():
+            cached = state["review_cache"][key]
+            if cached["claim_hash"] != claim_hash or cached["result"]["verdict"] != "supported":
+                raise ValueError("legacy entry compatibility changed")
+            cached["rules_version"] = review_policy.VERSION
+        state["policy_correction"] = {k: receipt[k] for k in (
+            "from_checkpoint", "from_policy_hash", "to_policy_hash", "legacy_no_progress",
+            "author_start_turn", "author_turn_limit", "additional_author_turns",
+            "reused_entry_claims", "invalidated_checks", "compatibility_decision")}
+        state["policy_correction"]["receipt_hash"] = digest(receipt)
+    else:
+        if (binding.get("review_policy_correction_hash") != digest(receipt)
+                or binding["policy_hash"] != policy_hash()):
+            raise ValueError("review-policy correction descendant changed")
+        state = validate_state(latest["envelope"])
+    if (state["turn_limit"] != original["turn_limit"]
+            or not original["turns"] <= state["turns"] <= state["turn_limit"]
+            or state.get("no_progress") != original["no_progress"]
+            or any(state["pages"].get(url) != page for url, page in original["pages"].items())):
+        raise ValueError("review-policy correction changed historical counters or sources")
+    return state
+
+
 def record_react_correction(*, work_item_id: str, expected_checkpoint_hash: str,
                             authorized_by: str, authorization_reason: str) -> dict[str, Any]:
     """Explicit one-shot strategy correction, not a new author allowance or a gate reset."""
@@ -235,6 +364,8 @@ def record_react_correction(*, work_item_id: str, expected_checkpoint_hash: str,
 def _restore_state(latest: dict[str, Any], revision: dict[str, Any]) -> tuple[
         dict[str, Any], dict[str, Any] | None]:
     binding = latest["envelope"]["binding"]
+    if _review_correction_path(binding).exists():
+        return _restore_review_state(latest, revision), None
     path = _correction_path(binding)
     if not path.exists():
         return _restore_author_state(latest, revision)
@@ -280,7 +411,8 @@ def _execution_policy(binding: dict[str, Any], parent: dict[str, Any] | None,
                       memory: list[dict[str, Any]]) -> str:
     path = _correction_path(binding)
     return digest({"policy": policy_hash(), "continuation": digest(parent),
-        "correction": file_hash(path), "memory": digest(memory)})
+        "correction": file_hash(path), "memory": digest(memory),
+        "review_correction": file_hash(_review_correction_path(binding))})
 
 
 def enrich(snapshot: dict[str, Any]) -> dict[str, Any]:
@@ -304,7 +436,7 @@ def enrich(snapshot: dict[str, Any]) -> dict[str, Any]:
                 if (state["turns"] >= state["turn_limit"]
                         and state["phase"] not in {"reviewing", "completed"}):
                     work["checkpoint_reason"] = "curriculum_author_turns_exhausted"
-                if (state.get("no_progress", 0) >= 2 or state.get("unchanged", 0) >= 2
+                if (review_policy.no_progress_count(state) >= 2 or state.get("unchanged", 0) >= 2
                         or state.get("stagnant_turns", 0) >= 2
                         and not state.get("react_correction_pending")):
                     work["checkpoint_reason"] = "curriculum_no_progress"
@@ -353,6 +485,11 @@ class CurriculumCheckpoint:
                            if correction_path.exists() else None)
         if self.correction:
             self.binding["react_correction_hash"] = digest(self.correction)
+        review_path = _review_correction_path(self.binding)
+        self.review_correction = (json.loads(review_path.read_bytes())
+                                  if review_path.exists() else None)
+        if self.review_correction:
+            self.binding["review_policy_correction_hash"] = digest(self.review_correction)
         if self.continuation:
             self.binding["author_continuation_hash"] = digest(self.continuation)
         expected_policy = _execution_policy(self.binding, self.continuation, memory)
@@ -377,6 +514,9 @@ class CurriculumCheckpoint:
         if self.correction and digest(json.loads(
                 _correction_path(self.binding).read_bytes())) != digest(self.correction):
             raise ValueError("curriculum ReAct correction changed during execution")
+        if self.review_correction and digest(json.loads(_review_correction_path(
+                self.binding).read_bytes())) != digest(self.review_correction):
+            raise ValueError("curriculum review-policy correction changed during execution")
 
     def persist(self) -> None:
         self.guard()
@@ -405,7 +545,8 @@ def current_state(task_id: str) -> dict[str, Any] | None:
         return None
     state = validate_state(latest["envelope"], current_policy=False)
     state["policy_compatible"] = latest["envelope"]["binding"]["policy_hash"] == policy_hash()
-    if _continuation_path(latest["envelope"]["binding"]).exists():
+    if (_continuation_path(latest["envelope"]["binding"]).exists()
+            or _review_correction_path(latest["envelope"]["binding"]).exists()):
         try:
             restored, _receipt = _restore_state(latest, snapshot["revision"])
         except ValueError:
@@ -444,9 +585,20 @@ def view(task_id: str) -> dict[str, Any] | None:
     if learning_history:
         learning = learning_history[-1]
     checks = claims(state, intent) if state["report"] else []
+    concrete_policy = bool(state.get("issue_progress") or state.get("policy_correction")
+                           or state["policy_compatible"])
+    if checks and not concrete_policy:
+        # Historical v1 receipts keep their exact original check inputs in the read-only view.
+        checks = [*review_policy.entry_claims(state), *[
+            {"id": key, "requirement": description, "entries": [e for e in state["report"][
+                "entries"] if key in e["requirement_ids"]]}
+            for key, description in requirements(intent).items()],
+            {"id": "report:completeness", "intent": intent, "report": state["report"]}]
     current_reviews = [state["review_cache"][c["id"]]["result"] for c in checks
-        if state["review_cache"].get(c["id"], {}).get("claim_hash") == digest(c)
-        and state["review_cache"].get(c["id"], {}).get("response_valid") is True]
+        if (review_policy.compatible(state["review_cache"].get(c["id"], {}), c)
+            if concrete_policy else
+            state["review_cache"].get(c["id"], {}).get("claim_hash") == digest(c)
+            and state["review_cache"].get(c["id"], {}).get("response_valid") is True)]
     return {"phase": state["phase"], "report": state["report"],
         "report_hash": state["report_hash"], "sources": [{"url": url,
             "sha256": p["sha256"], "characters": len(p["body"]),
@@ -463,4 +615,8 @@ def view(task_id: str) -> dict[str, Any] | None:
         "recalled_lessons": state.get("recalled_lessons", []),
         "learning": learning,
         "learning_history": learning_history,
+        "issue_progress": state.get("issue_progress", []),
+        "review_batches": [{k: v for k, v in row.items() if k != "response_text"}
+                           for row in state.get("review_batches", [])],
+        "policy_correction": state.get("policy_correction"),
         "requirement_ids": list(requirements(intent))}
