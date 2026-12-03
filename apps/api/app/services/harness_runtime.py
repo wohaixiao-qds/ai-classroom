@@ -631,11 +631,40 @@ def run_research_work_item(
 def _run_system_curriculum_research(
     execution: HarnessExecution, owner_token: str, *, topic: str, context: dict[str, Any],
 ) -> WorkItemResult:
+    from app.services.curriculum_learning import finish
+    from app.services.harness_outline_research import CurriculumCheckpoint
+
+    checkpoint = CurriculumCheckpoint(execution.identity, owner_token, execution.work_plan, context)
+
+    def archive(result: WorkItemResult, *, allow_model: bool = True) -> None:
+        try:
+            finish(checkpoint, outcome=result.outcome,
+                failure_code=(result.terminal or {}).get("reason_code"),
+                admission=result.value, allow_model=allow_model)
+        except Exception as exc:
+            # Archive/assessment failure must not rewrite a genuine business admission or stop.
+            print(f"O2.1复盘归档失败，保留业务结果：{type(exc).__name__}: {exc}", flush=True)
+
+    try:
+        result = _produce_system_curriculum_report(execution, owner_token,
+            topic=topic, context=context, checkpoint=checkpoint)
+    except BaseException as exc:
+        archive(WorkItemResult(value={"error_type": type(exc).__name__}, outcome="failed",
+            terminal={"reason_code": "unexpected_execution_failure"}), allow_model=False)
+        raise
+    archive(result)
+    return result
+
+
+def _produce_system_curriculum_report(
+    execution: HarnessExecution, owner_token: str, *, topic: str, context: dict[str, Any],
+    checkpoint: Any,
+) -> WorkItemResult:
     """Admit only an independent report with a complete, source-bound review."""
     from app.agent.curriculum_research import claims
     from app.agent.research import research_system_curriculum
     from app.core.artifacts import atomic_json
-    from app.services.harness_outline_research import CurriculumCheckpoint, validate_report
+    from app.services.harness_outline_research import validate_report
     from app.services.harness_reports import (
         build_stage_admission_report,
         persist_stage_admission_report,
@@ -647,7 +676,6 @@ def _run_system_curriculum_research(
     intent = revision["manifest"].get("outline_intent")
     if not isinstance(intent, dict) or intent.get("topic") != topic:
         raise RecoveryPlanError("system curriculum intent is missing or changed")
-    checkpoint = CurriculumCheckpoint(execution.identity, owner_token, execution.work_plan, context)
     try:
         state = research_system_curriculum(intent, checkpoint=checkpoint)
     except Exception as error:
@@ -666,8 +694,7 @@ def _run_system_curriculum_research(
                   "review_incomplete" if checkpoint.state.get("report") else "tool_protocol_error")
         return WorkItemResult(value={"issues": checkpoint.state["issues"]}, outcome="blocked",
             terminal={"reason_code": reason, "stop_code": reason,
-                      "error_type": type(error).__name__,
-                      "error_message": str(error)[:2000]})
+                      "error_type": type(error).__name__})
     if state["phase"] != "completed":
         return WorkItemResult(value={"issues": state["issues"]}, outcome="blocked",
             terminal={"reason_code": "curriculum_research_incomplete",
@@ -2794,6 +2821,20 @@ def attach_harness_execution(
         work_plan=work_plan)
 
 
+def _archive_curriculum_success(execution: HarnessExecution, outcome: str | None) -> None:
+    if outcome != "succeeded" or execution.attempt["work_item_kind"] != "research":
+        return
+    revision = harness_store.get_current_revision(execution.identity.task_id)
+    if revision["manifest"].get("artifact_type") != "system_outline":
+        return
+    from app.services.curriculum_learning import archive_settled_success
+
+    try:
+        archive_settled_success(execution.identity.task_id, execution.identity.attempt_id)
+    except Exception as exc:
+        print(f"O2.1成功归档失败，已结算结果不变：{type(exc).__name__}: {exc}", flush=True)
+
+
 def _execute_harness_step(
     execution: HarnessExecution, research_inputs: dict[str, Any] | None,
 ) -> dict[str, Any]:
@@ -2818,6 +2859,7 @@ def _execute_harness_step(
     settled = execution.settlement
     if settled is None:
         raise RecoveryPlanError("Worker exited without persisting its Attempt outcome")
+    _archive_curriculum_success(execution, settled.get("status"))
     return settled
 
 
@@ -2977,6 +3019,7 @@ def run_claimed_work_item(
     settlement = execution.settlement
     if settlement is None:
         raise RuntimeError("Harness Attempt exited without a persisted terminal result")
+    _archive_curriculum_success(execution, settlement.get("status"))
     settled_outcome = settlement.get("status")
     if settled_outcome not in {"succeeded", "failed", "blocked", "cancelled"}:
         raise RuntimeError("Harness Attempt has an invalid terminal result")

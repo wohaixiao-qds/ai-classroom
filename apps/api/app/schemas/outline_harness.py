@@ -254,7 +254,8 @@ class CurriculumFetch(HarnessSchema):
 class CurriculumRead(CurriculumFetch):
     offset: int = Field(default=0, ge=0)
     length: int = Field(default=4000, ge=1, le=8000)
-    query: str | None = Field(default=None, min_length=1, max_length=200)
+    query: str | None = Field(default=None, min_length=1, max_length=200,
+        description="原文中的单个词或连续短语，按字面查找；不是语义检索或多个关键词AND。")
 
 
 class CurriculumReviewItem(HarnessSchema):
@@ -293,6 +294,58 @@ class CurriculumAdmissionView(HarnessSchema):
     review_report_hash: str | None
 
 
+class CurriculumReactStep(HarnessSchema):
+    stage: str
+    tool: str
+    action: dict[str, str]
+    error: str | None
+    observation_preview: str
+
+
+class CurriculumTurnProgress(HarnessSchema):
+    turn: int
+    tools: list[str]
+    new_sources: int
+    new_leads: int
+    new_characters: int
+    report_changed: bool
+    source_count: int
+    read_characters: int
+    lead_count: int
+    report_saved: bool
+    next_action: str
+    react_steps: list[CurriculumReactStep] = Field(default_factory=list)
+
+
+class CurriculumLessonView(HarnessSchema):
+    id: str
+    text: str
+    status: str
+    failure_code: str
+    origin: dict[str, Any]
+    warning: str
+
+
+class CurriculumLearningView(HarnessSchema):
+    attempt_id: str | None = None
+    status: str
+    business_outcome: str
+    failure_code: str | None
+    facts: list[str]
+    hypotheses: list[str]
+    lesson_ids: list[str]
+    episode_ref: str
+    episode_hash: str
+    reflection_ref: str
+    reflection_hash: str
+    request_receipts: list[dict[str, Any]]
+    next_action: str | None = None
+    applies_when: str | None = None
+    not_applicable_when: str | None = None
+    diagnostic: str | None = None
+    response_hash: str | None = None
+
+
 class CurriculumResearchView(HarnessSchema):
     phase: str
     report: CurriculumResearchReport | None
@@ -308,6 +361,10 @@ class CurriculumResearchView(HarnessSchema):
     author_turns: int
     author_turn_limit: int
     requirement_ids: list[str]
+    progress_history: list[CurriculumTurnProgress]
+    recalled_lessons: list[CurriculumLessonView] = Field(default_factory=list)
+    learning: CurriculumLearningView | None = None
+    learning_history: list[CurriculumLearningView] = Field(default_factory=list)
 
 
 class CurriculumSnapshotView(HarnessSchema):

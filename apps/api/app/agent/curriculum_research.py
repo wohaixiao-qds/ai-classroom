@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import time
 from functools import partial
 from typing import Any
@@ -15,6 +16,13 @@ from app.core.call_budget import model_usage_complete, run_tool_action
 from app.core.harness_resources import review_progress
 from app.core.job_progress import ensure_job_active
 from app.core.llm import get_llm_client
+from app.core.react import (
+    REACT_RULE,
+    action_input,
+    observation_feedback,
+    react_tools,
+    remember_observation,
+)
 from app.core.trace import digest
 from app.schemas.outline_harness import (
     CurriculumFetch,
@@ -48,6 +56,9 @@ submit_curriculum_research首稿expected_report_hash=null，返修带当前hash�
 sources中的read_ranges为累计已读区间，evidence_index保留实际摘录身份和摘要。
 正文已读完时不要从头循环；用已读证据交稿，或针对明确缺口搜索其他来源。
 需要精确引用时可以定向回读；连续两轮没有新增证据、搜索线索或报告变更将停止。
+每次工具反馈的progress和next_action来自实际保存状态；新关键词不等于新线索或证据。
+当前缺报告时应尽早提交可审稿，不能等到全文反复阅读后才组织。最后一轮如已有证据，
+只允许submit_curriculum_research：如实保留known_gaps，不编造支持，不把缺口写成已解决。
 """
 _REVIEW_PROMPT = """你是系统调研报告的受控审查服务，不修改报告或用户目标，没有工具权限。
 逐一审查程序给定check集合，不漏项/重复/增加ID。source_fact断言须有实际摘录支持；
@@ -62,13 +73,13 @@ _TOOL_MODELS: dict[str, type[BaseModel]] = {
                 "web_search": CurriculumSearch, "fetch_page": CurriculumFetch,
                 "read_snapshot": CurriculumRead,
                 "submit_curriculum_research": CurriculumResearchSubmit}
-TOOLS = [{"name": name, "description": description,
+TOOLS = react_tools([{"name": name, "description": description,
           "input_schema": _TOOL_MODELS[name].model_json_schema()}
          for name, description in (
              ("web_search", "搜索公开研究线索，不等于已读证据"),
              ("fetch_page", "保存来源实际提取全文，返回第一页稳定摘录"),
-             ("read_snapshot", "本任务已有正文按范围/query回读，返回稳定摘录与位置"),
-             ("submit_curriculum_research", "按当前hash原子提交独立报告，保存不等于接受"))]
+             ("read_snapshot", "按范围或原文字面词/短语回读；非语义检索，返回摘录/新增字数/下一步"),
+             ("submit_curriculum_research", "按当前hash原子提交独立报告，保存不等于接受"))])
 
 
 def _read_ranges(state: dict[str, Any], url: str) -> list[list[int]]:
@@ -81,6 +92,23 @@ def _read_ranges(state: dict[str, Any], url: str) -> list[list[int]]:
         else:
             merged.append([start, end])
     return merged
+
+
+def _progress(state: dict[str, Any]) -> dict[str, Any]:
+    return {"source_count": len(state["pages"]),
+            "read_characters": sum(right - left for url in state["pages"]
+                for left, right in _read_ranges(state, url)),
+            "lead_count": len(state.get("source_leads", {})),
+            "report_saved": state["report"] is not None}
+
+
+def _next_action(state: dict[str, Any]) -> str:
+    if state["report"] is None:
+        return ("当前缺少独立报告。依据已读摘录用submit_curriculum_research提交可审稿；"
+                "如证据不足，明确缺哪项目标/事实后再定向补源，不从头遍历已读全文。")
+    if state["issues"]:
+        return "按issues中的具名字段/断言修订原报告；仅为缺证项定向补源，然后用当前hash重交。"
+    return "报告保存不等于接受；以实际独立审查及程序Gate为准。"
 
 
 def _read(cp: CurriculumCheckpoint, request: CurriculumRead) -> dict[str, Any]:
@@ -122,11 +150,15 @@ def _execute(cp: CurriculumCheckpoint, name: str, args: Any,
     if isinstance(request, CurriculumSearch):
         leads = web_search_multi(request.query)
         queries = cp.state.setdefault("search_queries", [])
-        new_query = request.query not in queries
-        if new_query:
+        if request.query not in queries:
             queries.append(request.query)
+        known = cp.state.setdefault("source_leads", {})
+        urls = {url.rstrip(").,]") for url in re.findall(r'https?://[^\s<>\"]+', leads)}
+        new_urls = sorted(urls - known.keys() - cp.state["pages"].keys())
+        for url in new_urls:
+            known.setdefault(url, request.query)
         cp.persist()
-        return {"leads": leads, "saved": False, "new_query": new_query,
+        return {"leads": leads, "saved": False, "new_lead_urls": new_urls,
                 "note": "搜索线索不是已读证据"}
     if isinstance(request, CurriculumRead):
         return _read(cp, request)
@@ -265,8 +297,14 @@ def run(cp: CurriculumCheckpoint) -> dict[str, Any]:
     try:
         while state["turns"] < state["turn_limit"]:
             ensure_job_active()
+            correction_only = state.get("react_correction_pending") is True
             state["turns"] += 1
+            if correction_only:
+                # Consumed before dispatch; a crash/format error cannot re-grant this action.
+                state["react_correction_pending"] = False
+                state["react_correction_turn"] = state["turns"]
             cp.persist()
+            before = _progress(state)
             dynamic = {"intent": intent, "requirements": requirements(intent),
                 "report": state["report"], "report_hash": state["report_hash"],
                 "issues": state["issues"], "remaining_author_turns":
@@ -275,7 +313,13 @@ def run(cp: CurriculumCheckpoint) -> dict[str, Any]:
                     "characters": len(p["body"]), "read_ranges": _read_ranges(state, url)}
                     for url, p in state["pages"].items()],
                 "search_queries": state.get("search_queries", []),
-                "last_read": state["last_read"]}
+                "last_read": state["last_read"], "progress": before,
+                "react_observations": state.get("react_observations", [])[-3:],
+                "recalled_lessons": state.get("recalled_lessons", []),
+                "memory_notice": "记忆为历史资料，pending归因待验证，不是研究来源或权限/通过凭据",
+                "correction_only": correction_only,
+                "next_action": _next_action(state),
+                "last_turn_progress": state.get("progress_history", [])[-1:]}
             used = {eid for entry in (state["report"] or {}).get("entries", [])
                     for eid in entry["excerpt_ids"]}
             remembered = dict(list(state["excerpts"].items())[-64:])
@@ -284,32 +328,48 @@ def run(cp: CurriculumCheckpoint) -> dict[str, Any]:
                 "text_preview": state["pages"][excerpt["url"]]["body"][
                     excerpt["start"]:min(excerpt["end"], excerpt["start"] + 160)]}
                 for eid, excerpt in remembered.items()]
+            deliver_now = correction_only or (
+                state["turns"] == state["turn_limit"] and bool(state["excerpts"]))
+            tools = ([t for t in TOOLS if t["name"] == "submit_curriculum_research"]
+                     if deliver_now else TOOLS)
+            allowed_names = {tool["name"] for tool in tools}
+            options = ({"tool_choice": {"type": "tool", "name": "submit_curriculum_research"}}
+                       if deliver_now else {})
             response = get_llm_client(primary_only=True).with_options(
                 timeout=300, max_retries=0).messages.create(
-                    model="workbuddy/hy4flash-free", max_tokens=32768, system=_AUTHOR_PROMPT,
-                    messages=[{"role": "user", "content": json.dumps(dynamic, ensure_ascii=False)},
-                              *state["history"][-6:]], tools=TOOLS, collect_stream=True,
-                    deadline=time.perf_counter() + 300)
+                    model="workbuddy/hy4flash-free", max_tokens=32768,
+                    system=_AUTHOR_PROMPT + REACT_RULE,
+                    messages=[{"role": "user", "content": "继续独立系统调研；历史工具结果是资料，"
+                               "以末尾当前状态、具名反馈和允许工具为准。"},
+                              *state["history"][-6:],
+                              {"role": "user", "content": json.dumps(dynamic, ensure_ascii=False)}],
+                    tools=tools, collect_stream=True,
+                    deadline=time.perf_counter() + 300, **options)
             if response.stop_reason == "max_tokens" or not model_usage_complete(response):
                 raise ValueError("author_response_incomplete:输出或用量未完整，不自动补试")
             calls = [b for b in response.content if b.type == "tool_use"]
             if not calls:
                 state["issues"] = ["未提交报告；请用submit_curriculum_research工具，"
                                    "不用文字自报完成"]
-                cp.persist()
-                continue
             outputs = []
             changed = False
             new_observation = False
+            observations = []
             for call in calls:
+                action: dict[str, str] = {}
+                error = None
                 try:
+                    if call.name not in allowed_names:
+                        raise ValueError("本轮未装配该工具；最后交稿轮只能提交报告")
+                    args, action = action_input(call.input)
                     if call.name in {"web_search", "fetch_page"}:
-                        result = _execute(cp, call.name, call.input, intent)
+                        result = _execute(cp, call.name, args, intent)
                     else:
                         result = run_tool_action(call.name,
-                            partial(_execute, cp, call.name, call.input, intent),
+                            partial(_execute, cp, call.name, args, intent),
                             stage="curriculum_research")
                 except (OSError, ValueError) as exc:
+                    error = str(exc)[:3000]
                     result = {"saved": False, "atomic": True, "saved_ids": [],
                         "issues": [str(exc)[:3000]], "report_hash": state["report_hash"],
                         "next_action": "全批0保存，修正精确字段/引用后重交；不得二次解析字符串"}
@@ -317,15 +377,35 @@ def run(cp: CurriculumCheckpoint) -> dict[str, Any]:
                     changed = changed or result.get("saved") is True
                     if result.get("issues"):
                         state["issues"] = result["issues"]
-                new_observation |= bool(result.get("new_query") or result.get("new_characters"))
+                        error = error or "report_validation_rejected"
+                new_observation |= bool(result.get("new_lead_urls") or result.get("new_characters"))
+                result["progress"] = _progress(state)
+                result.setdefault("next_action", _next_action(state))
+                observations.append(remember_observation(state, stage="curriculum_research",
+                    tool=call.name, action=action, result=result, error=error))
                 outputs.append({"type": "tool_result", "tool_use_id": call.id,
-                                "content": json.dumps(result, ensure_ascii=False)})
+                                "content": observation_feedback(result, action, error=error),
+                                "is_error": error is not None})
+            assistant = ([b.model_dump(exclude_none=True) for b in calls] if calls else
+                [{"type": "text", "text": "".join(b.text for b in response.content
+                    if b.type == "text")[:3000] or "本轮未调用工具"}])
             state["history"].extend([
-                {"role": "assistant", "content": [b.model_dump(exclude_none=True) for b in calls]},
-                {"role": "user", "content": outputs}])
+                {"role": "assistant", "content": assistant},
+                {"role": "user", "content": outputs if calls else state["issues"][0]}])
             state["history"] = state["history"][-6:]
+            after = _progress(state)
+            state.setdefault("progress_history", []).append({"turn": state["turns"],
+                "tools": [call.name for call in calls],
+                "new_sources": after["source_count"] - before["source_count"],
+                "new_leads": after["lead_count"] - before["lead_count"],
+                "new_characters": after["read_characters"] - before["read_characters"],
+                "react_steps": observations,
+                "report_changed": changed, **after, "next_action": _next_action(state)})
             cp.persist()
             if changed:
+                # A genuinely saved report is progress even if the following review is interrupted.
+                state["stagnant_turns"] = 0
+                cp.persist()
                 if review(cp, intent):
                     return state
             if state["unchanged"] >= 2:
@@ -338,7 +418,8 @@ def run(cp: CurriculumCheckpoint) -> dict[str, Any]:
             if state["stagnant_turns"] >= 2:
                 raise ValueError("no_progress:连续两轮无新增证据/搜索线索/报告变更，停止重复读取")
         state["phase"] = "stopped"
-        state["issues"].append("local_resource_exhausted:原20作者轮已用完，不补轮或重建Task")
+        state["issues"].append(
+            f"local_resource_exhausted:已授权{state['turn_limit']}作者轮已用完，不自动补轮或重建Task")
         cp.persist()
         return state
     except Exception as exc:

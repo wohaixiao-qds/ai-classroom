@@ -1573,6 +1573,77 @@ export interface components {
             /** Limitations */
             limitations: string;
         };
+        /** CurriculumLearningView */
+        CurriculumLearningView: {
+            /** Attempt Id */
+            attempt_id?: string | null;
+            /** Status */
+            status: string;
+            /** Business Outcome */
+            business_outcome: string;
+            /** Failure Code */
+            failure_code: string | null;
+            /** Facts */
+            facts: string[];
+            /** Hypotheses */
+            hypotheses: string[];
+            /** Lesson Ids */
+            lesson_ids: string[];
+            /** Episode Ref */
+            episode_ref: string;
+            /** Episode Hash */
+            episode_hash: string;
+            /** Reflection Ref */
+            reflection_ref: string;
+            /** Reflection Hash */
+            reflection_hash: string;
+            /** Request Receipts */
+            request_receipts: {
+                [key: string]: unknown;
+            }[];
+            /** Next Action */
+            next_action?: string | null;
+            /** Applies When */
+            applies_when?: string | null;
+            /** Not Applicable When */
+            not_applicable_when?: string | null;
+            /** Diagnostic */
+            diagnostic?: string | null;
+            /** Response Hash */
+            response_hash?: string | null;
+        };
+        /** CurriculumLessonView */
+        CurriculumLessonView: {
+            /** Id */
+            id: string;
+            /** Text */
+            text: string;
+            /** Status */
+            status: string;
+            /** Failure Code */
+            failure_code: string;
+            /** Origin */
+            origin: {
+                [key: string]: unknown;
+            };
+            /** Warning */
+            warning: string;
+        };
+        /** CurriculumReactStep */
+        CurriculumReactStep: {
+            /** Stage */
+            stage: string;
+            /** Tool */
+            tool: string;
+            /** Action */
+            action: {
+                [key: string]: string;
+            };
+            /** Error */
+            error: string | null;
+            /** Observation Preview */
+            observation_preview: string;
+        };
         /** CurriculumResearchEntry */
         CurriculumResearchEntry: {
             /** Id */
@@ -1645,6 +1716,13 @@ export interface components {
             author_turn_limit: number;
             /** Requirement Ids */
             requirement_ids: string[];
+            /** Progress History */
+            progress_history: components["schemas"]["CurriculumTurnProgress"][];
+            /** Recalled Lessons */
+            recalled_lessons?: components["schemas"]["CurriculumLessonView"][];
+            learning?: components["schemas"]["CurriculumLearningView"] | null;
+            /** Learning History */
+            learning_history?: components["schemas"]["CurriculumLearningView"][];
         };
         /** CurriculumReviewItem */
         CurriculumReviewItem: {
@@ -1687,6 +1765,33 @@ export interface components {
             characters: number;
             /** Capture Status */
             capture_status: string;
+        };
+        /** CurriculumTurnProgress */
+        CurriculumTurnProgress: {
+            /** Turn */
+            turn: number;
+            /** Tools */
+            tools: string[];
+            /** New Sources */
+            new_sources: number;
+            /** New Leads */
+            new_leads: number;
+            /** New Characters */
+            new_characters: number;
+            /** Report Changed */
+            report_changed: boolean;
+            /** Source Count */
+            source_count: number;
+            /** Read Characters */
+            read_characters: number;
+            /** Lead Count */
+            lead_count: number;
+            /** Report Saved */
+            report_saved: boolean;
+            /** Next Action */
+            next_action: string;
+            /** React Steps */
+            react_steps?: components["schemas"]["CurriculumReactStep"][];
         };
         /**
          * DiagramBlock

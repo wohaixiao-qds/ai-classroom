@@ -51,14 +51,15 @@ def _conn() -> sqlite3.Connection:
     return c
 
 
-def propose_lesson(run_id: str, text: str, evidence: dict[str, Any], *, source: str) -> None:
+def propose_lesson(run_id: str, text: str, evidence: dict[str, Any], *, source: str,
+                   lesson_id: str | None = None) -> None:
     if source == "test":
         return
     with _conn() as c:
         c.execute(
             "INSERT OR IGNORE INTO agent_lessons VALUES(?,?,'pending',?,?,?,NULL)",
             (
-                run_id,
+                lesson_id or run_id,
                 text,
                 run_id,
                 json.dumps(evidence, ensure_ascii=False),

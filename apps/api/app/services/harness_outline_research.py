@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import json
 from pathlib import Path
 from typing import Any
 
@@ -18,7 +19,8 @@ from app.services.evidence import text_hash
 def policy_hash() -> str:
     root = Path(__file__).resolve().parents[1]
     files = ("agent/curriculum_research.py", "services/harness_outline_research.py",
-             "schemas/outline_harness.py", "agent/tools.py", "services/evidence.py", "core/llm.py")
+             "schemas/outline_harness.py", "agent/tools.py", "services/evidence.py", "core/llm.py",
+             "core/react.py", "core/lessons.py", "services/curriculum_learning.py")
     return digest({"version": "curriculum-research-v1", "files": {
         p: hashlib.sha256((root / p).read_bytes()).hexdigest() for p in files},
         "model": "workbuddy/hy4flash-free", "backup": False, "sdk_retries": 0,
@@ -101,24 +103,210 @@ def validate_state(envelope: dict[str, Any], *, current_policy: bool = True) -> 
     return copy.deepcopy(state)
 
 
+def _continuation_path(binding: dict[str, Any]) -> Path:
+    return (Path(store._ARTIFACT_ROOT) / str(binding["task_id"]) / str(binding["revision_id"])
+            / str(binding["work_item_id"]) / "curriculum-author-continuation.json")
+
+
+def record_author_continuation(*, work_item_id: str, expected_checkpoint_hash: str,
+                              expected_old_policy_hash: str, authorized_by: str,
+                              authorization_reason: str) -> dict[str, Any]:
+    """Record the explicitly approved, one-time 20→26 continuation; retain old bytes."""
+    latest = store.read_latest_checkpoint(work_item_id)
+    if latest is None or latest["artifact_hash"] != expected_checkpoint_hash:
+        raise ValueError("exact curriculum continuation checkpoint changed")
+    envelope = latest["envelope"]
+    binding = envelope["binding"]
+    task = store.get_task(binding["task_id"])
+    revision = store.get_current_revision(binding["task_id"])
+    state = validate_state(envelope, current_policy=False)
+    if (task["status"] != "blocked" or task["owner_attempt_id"] is not None
+            or task["active_budget_run"]["budget_run_id"] != binding["budget_run_id"]
+            or revision["revision_id"] != binding["revision_id"]
+            or binding["policy_hash"] != expected_old_policy_hash
+            or state["turns"] != 20 or state["turn_limit"] != 20
+            or state["report"] is not None or state["phase"] != "stopped"
+            or revision["manifest"]["resource_policy"]["research_author_turns"] != 20
+            or not authorized_by.strip() or not authorization_reason.strip()):
+        raise ValueError("curriculum continuation does not match the authorized exhausted state")
+    receipt = {"schema_version": 1, "kind": "curriculum_author_continuation",
+        **{key: binding[key] for key in (
+            "task_id", "revision_id", "work_item_id", "budget_run_id")},
+        "manifest_hash": revision["manifest_hash"],
+        "from_checkpoint": {key: latest[key] for key in (
+            "checkpoint_id", "artifact_ref", "artifact_hash")},
+        "from_policy_hash": expected_old_policy_hash, "to_policy_hash": policy_hash(),
+        "state_hash": digest(state), "source_pages_hash": digest(state["pages"]),
+        "author_turn_limit": 26, "additional_author_turns": 6,
+        "authorized_by": authorized_by, "authorization_reason": authorization_reason}
+    path = _continuation_path(binding)
+    atomic_json(path, receipt, expected_hash="missing",
+                binding={"kind": "harness_checkpoint", "target": work_item_id})
+    return {"receipt": receipt, "receipt_hash": digest(receipt), "path": str(path)}
+
+
+def _restore_author_state(latest: dict[str, Any], revision: dict[str, Any], *,
+                          expected_policy: str | None = None) -> tuple[
+        dict[str, Any], dict[str, Any] | None]:
+    envelope = latest["envelope"]
+    binding = envelope["binding"]
+    path = _continuation_path(binding)
+    target_policy = expected_policy or policy_hash()
+    if not path.exists():
+        state = validate_state(envelope, current_policy=False)
+        if binding["policy_hash"] != target_policy:
+            raise ValueError("curriculum policy changed")
+        if state["turn_limit"] != revision["manifest"]["resource_policy"]["research_author_turns"]:
+            raise ValueError("curriculum author authorization changed")
+        return state, None
+    receipt: dict[str, Any] = json.loads(path.read_bytes())
+    root = receipt["from_checkpoint"]
+    root_envelope = json.loads(store._verify_artifact(root["artifact_ref"], root["artifact_hash"]))
+    original = validate_state(root_envelope, current_policy=False)
+    is_root = all(latest[key] == root[key] for key in root)
+    if (receipt.get("schema_version") != 1
+            or receipt.get("kind") != "curriculum_author_continuation"
+            or receipt.get("additional_author_turns") != 6
+            or receipt.get("author_turn_limit") != 26
+            or receipt.get("to_policy_hash") != target_policy
+            or receipt.get("from_policy_hash") != root_envelope["binding"]["policy_hash"]
+            or receipt.get("manifest_hash") != revision["manifest_hash"]
+            or any(receipt.get(key) != binding[key] for key in (
+                "task_id", "revision_id", "work_item_id", "budget_run_id"))
+            or receipt.get("state_hash") != digest(original)
+            or receipt.get("source_pages_hash") != digest(original["pages"])
+            or original["turns"] != 20 or original["turn_limit"] != 20
+            or original["report"] is not None
+            or not is_root and (binding.get("author_continuation_hash") != digest(receipt)
+                                or binding["policy_hash"] != target_policy)):
+        raise ValueError("exact curriculum author continuation no longer matches")
+    state = validate_state(envelope, current_policy=False)
+    if is_root:
+        state["turn_limit"] = 26
+        state["phase"] = "researching"
+        state.setdefault("historical_issues", []).extend(state["issues"])
+        state["issues"] = []
+    if (state["turn_limit"] != 26 or not 20 <= state["turns"] <= 26
+            or any(state["pages"].get(url) != page for url, page in original["pages"].items())):
+        raise ValueError("curriculum continuation changed counters or original sources")
+    return state, receipt
+
+
+def _correction_path(binding: dict[str, Any]) -> Path:
+    return _continuation_path(binding).with_name("curriculum-react-correction-v2.json")
+
+
+def record_react_correction(*, work_item_id: str, expected_checkpoint_hash: str,
+                            authorized_by: str, authorization_reason: str) -> dict[str, Any]:
+    """Explicit one-shot strategy correction, not a new author allowance or a gate reset."""
+    latest = store.read_latest_checkpoint(work_item_id)
+    if latest is None or latest["artifact_hash"] != expected_checkpoint_hash:
+        raise ValueError("exact ReAct correction checkpoint changed")
+    binding = latest["envelope"]["binding"]
+    revision = store.get_current_revision(binding["task_id"])
+    task = store.get_task(binding["task_id"])
+    state, parent = _restore_author_state(latest, revision,
+                                         expected_policy=binding["policy_hash"])
+    if (parent is None or state["turns"] != 22 or state["turn_limit"] != 26
+            or state.get("stagnant_turns") != 2 or state["report"] is not None
+            or task["status"] != "blocked" or task["owner_attempt_id"] is not None
+            or task["active_budget_run"]["budget_run_id"] != binding["budget_run_id"]
+            or not authorized_by.strip() or not authorization_reason.strip()):
+        raise ValueError("ReAct correction does not match the authorized stopped state")
+    receipt = {"schema_version": 1, "kind": "curriculum_react_correction",
+        **{key: binding[key] for key in (
+            "task_id", "revision_id", "work_item_id", "budget_run_id")},
+        "manifest_hash": revision["manifest_hash"], "parent_receipt_hash": digest(parent),
+        "from_checkpoint": {key: latest[key] for key in (
+            "checkpoint_id", "artifact_ref", "artifact_hash")},
+        "from_policy_hash": binding["policy_hash"], "to_policy_hash": policy_hash(),
+        "state_hash": digest(state), "source_pages_hash": digest(state["pages"]),
+        "author_turn_limit": 26, "additional_author_turns": 0, "start_turn": 22,
+        "supersedes_unexecuted_receipt": file_hash(
+            _continuation_path(binding).with_name("curriculum-react-correction.json")),
+        "mode": "submit_report_once", "authorized_by": authorized_by,
+        "authorization_reason": authorization_reason}
+    path = _correction_path(binding)
+    atomic_json(path, receipt, expected_hash="missing",
+                binding={"kind": "harness_checkpoint", "target": work_item_id})
+    return {"receipt": receipt, "receipt_hash": digest(receipt), "path": str(path)}
+
+
+def _restore_state(latest: dict[str, Any], revision: dict[str, Any]) -> tuple[
+        dict[str, Any], dict[str, Any] | None]:
+    binding = latest["envelope"]["binding"]
+    path = _correction_path(binding)
+    if not path.exists():
+        return _restore_author_state(latest, revision)
+    correction = json.loads(path.read_bytes())
+    root = correction["from_checkpoint"]
+    root_envelope = json.loads(store._verify_artifact(root["artifact_ref"], root["artifact_hash"]))
+    original, parent = _restore_author_state({**root, "envelope": root_envelope}, revision,
+        expected_policy=correction["from_policy_hash"])
+    is_root = all(latest[key] == root[key] for key in root)
+    if (correction.get("schema_version") != 1
+            or correction.get("kind") != "curriculum_react_correction"
+            or correction.get("mode") != "submit_report_once"
+            or correction.get("additional_author_turns") != 0
+            or correction.get("start_turn") != 22 or correction.get("author_turn_limit") != 26
+            or correction.get("to_policy_hash") != policy_hash()
+            or correction.get("parent_receipt_hash") != digest(parent)
+            or correction.get("supersedes_unexecuted_receipt") != file_hash(
+                _continuation_path(binding).with_name("curriculum-react-correction.json"))
+            or correction.get("state_hash") != digest(original)
+            or correction.get("source_pages_hash") != digest(original["pages"])
+            or correction.get("manifest_hash") != revision["manifest_hash"]
+            or any(correction.get(key) != binding[key] for key in (
+                "task_id", "revision_id", "work_item_id", "budget_run_id"))
+            or original["turns"] != 22 or original["stagnant_turns"] != 2
+            or original["report"] is not None):
+        raise ValueError("exact ReAct correction receipt changed")
+    if is_root:
+        state = original
+        state["react_correction_pending"] = True
+        state["phase"] = "correcting"
+    else:
+        if (binding.get("react_correction_hash") != digest(correction)
+                or binding["policy_hash"] != policy_hash()):
+            raise ValueError("ReAct correction descendant identity changed")
+        state = validate_state(latest["envelope"])
+    if (not 22 <= state["turns"] <= 26 or state["turn_limit"] != 26
+            or any(state["pages"].get(url) != page for url, page in original["pages"].items())):
+        raise ValueError("ReAct correction changed old counters or sources")
+    return state, parent
+
+
+def _execution_policy(binding: dict[str, Any], parent: dict[str, Any] | None,
+                      memory: list[dict[str, Any]]) -> str:
+    path = _correction_path(binding)
+    return digest({"policy": policy_hash(), "continuation": digest(parent),
+        "correction": file_hash(path), "memory": digest(memory)})
+
+
 def enrich(snapshot: dict[str, Any]) -> dict[str, Any]:
+    from app.services.curriculum_learning import recall
+
     result = copy.deepcopy(snapshot)
-    policy = policy_hash()
     for work in result["work_items"]:
         if work["work_key"] != "curriculum_research":
             work["domain_unavailable"] = True
             continue
-        work["research_policy"] = policy
+        scope = {**work, "task_id": result["task"]["task_id"],
+                 "revision_id": result["revision"]["revision_id"]}
+        work["research_policy"] = _execution_policy(scope, None, recall())
         if work.get("checkpoint"):
             try:
                 latest = store.read_latest_checkpoint(work["work_item_id"])
                 if latest is None:
                     raise ValueError("missing checkpoint")
-                state = validate_state(latest["envelope"])
+                state, receipt = _restore_state(latest, result["revision"])
+                work["research_policy"] = _execution_policy(scope, receipt, recall())
                 if (state["turns"] >= state["turn_limit"]
                         and state["phase"] not in {"reviewing", "completed"}):
                     work["checkpoint_reason"] = "curriculum_author_turns_exhausted"
-                if state.get("no_progress", 0) >= 2 or state.get("unchanged", 0) >= 2:
+                if (state.get("no_progress", 0) >= 2 or state.get("unchanged", 0) >= 2
+                        or state.get("stagnant_turns", 0) >= 2
+                        and not state.get("react_correction_pending")):
                     work["checkpoint_reason"] = "curriculum_no_progress"
             except (KeyError, ValueError, OSError, store.HarnessStoreError):
                 work["checkpoint_reason"] = "curriculum_checkpoint_policy_or_state_changed"
@@ -130,8 +318,6 @@ class CurriculumCheckpoint:
                  work_plan: dict[str, Any], context: dict[str, Any]) -> None:
         self.identity, self.owner_token = identity, owner_token
         self.policy = policy_hash()
-        if work_plan["source_hashes"].get("research_policy") != self.policy:
-            raise ValueError("curriculum policy changed after planning")
         revision = store.get_current_revision(identity.task_id)
         work = store.get_work_item(identity.work_item_id)
         self.context = copy.deepcopy(context)
@@ -147,18 +333,37 @@ class CurriculumCheckpoint:
         if checkpoint_source(latest) != work_plan["source_hashes"]["checkpoint"]:
             raise ValueError("curriculum checkpoint changed after planning")
         self.latest_id = latest["checkpoint_id"] if latest else None
-        self.state = (validate_state(latest["envelope"]) if latest else {
+        self.continuation: dict[str, Any] | None = None
+        if latest:
+            self.state, self.continuation = _restore_state(latest, revision)
+        else:
+            self.state = {
             "artifact_type": "curriculum_research", "research_context_hash": digest(context),
             "pages": {}, "excerpts": {}, "turns": 0, "turn_limit":
                 revision["manifest"]["resource_policy"]["research_author_turns"],
             "phase": "researching", "report": None, "report_hash": None,
             "review_cache": {}, "issues": [], "history": [], "last_read": None,
-            "unchanged": 0})
+            "unchanged": 0}
+        from app.services.curriculum_learning import recall
+
+        memory = recall()
+        self.state["recalled_lessons"] = memory
+        correction_path = _correction_path(self.binding)
+        self.correction = (json.loads(correction_path.read_bytes())
+                           if correction_path.exists() else None)
+        if self.correction:
+            self.binding["react_correction_hash"] = digest(self.correction)
+        if self.continuation:
+            self.binding["author_continuation_hash"] = digest(self.continuation)
+        expected_policy = _execution_policy(self.binding, self.continuation, memory)
+        if work_plan["source_hashes"].get("research_policy") != expected_policy:
+            raise ValueError("curriculum policy or author continuation changed after planning")
         if latest and latest["envelope"]["context"] != context:
             raise ValueError("curriculum context changed")
         if (context.get("outline_intent") != revision["manifest"]["outline_intent"]
                 or self.state["turn_limit"]
-                != revision["manifest"]["resource_policy"]["research_author_turns"]):
+                != (26 if self.continuation else
+                    revision["manifest"]["resource_policy"]["research_author_turns"])):
             raise ValueError("curriculum input or author authorization changed")
 
     def guard(self) -> None:
@@ -166,6 +371,12 @@ class CurriculumCheckpoint:
                                     owner_token=self.owner_token)
         if policy_hash() != self.policy:
             raise ValueError("curriculum source changed during execution")
+        if self.continuation and digest(json.loads(
+                _continuation_path(self.binding).read_bytes())) != digest(self.continuation):
+            raise ValueError("curriculum continuation changed during execution")
+        if self.correction and digest(json.loads(
+                _correction_path(self.binding).read_bytes())) != digest(self.correction):
+            raise ValueError("curriculum ReAct correction changed during execution")
 
     def persist(self) -> None:
         self.guard()
@@ -194,6 +405,15 @@ def current_state(task_id: str) -> dict[str, Any] | None:
         return None
     state = validate_state(latest["envelope"], current_policy=False)
     state["policy_compatible"] = latest["envelope"]["binding"]["policy_hash"] == policy_hash()
+    if _continuation_path(latest["envelope"]["binding"]).exists():
+        try:
+            restored, _receipt = _restore_state(latest, snapshot["revision"])
+        except ValueError:
+            # Historical, verified bytes remain readable; execution still fails closed in enrich.
+            state["policy_compatible"] = False
+        else:
+            state = restored
+            state["policy_compatible"] = True
     return state
 
 
@@ -206,6 +426,23 @@ def view(task_id: str) -> dict[str, Any] | None:
     snapshot = store.get_runtime_snapshot(task_id)
     intent = snapshot["revision"]["manifest"]["outline_intent"]
     work = next(w for w in snapshot["work_items"] if w["work_key"] == "curriculum_research")
+    learning = state.get("learning")
+    learning_history = []
+    for attempt in snapshot["attempts"]:
+        if attempt["work_item_id"] != work["work_item_id"]:
+            continue
+        index = (Path(store._ARTIFACT_ROOT) / task_id / snapshot["revision"]["revision_id"]
+            / work["work_item_id"] / "episodes" / attempt["attempt_id"]
+            / "learning.json")
+        if index.exists():
+            archived = json.loads(index.read_bytes())
+            for key in ("episode", "reflection"):
+                if file_hash(Path(store._ARTIFACT_ROOT) / archived[key + "_ref"]) != archived[
+                        key + "_hash"]:
+                    raise ValueError("curriculum learning archive identity changed")
+            learning_history.append({**archived, "attempt_id": attempt["attempt_id"]})
+    if learning_history:
+        learning = learning_history[-1]
     checks = claims(state, intent) if state["report"] else []
     current_reviews = [state["review_cache"][c["id"]]["result"] for c in checks
         if state["review_cache"].get(c["id"], {}).get("claim_hash") == digest(c)
@@ -222,4 +459,8 @@ def view(task_id: str) -> dict[str, Any] | None:
         "admission": {key: work.get(key) for key in ("status", "candidate_hash", "accepted_hash",
             "gate_passed", "semantic_verdict", "gate_report_hash", "review_report_hash")},
         "author_turns": state["turns"], "author_turn_limit": state["turn_limit"],
+        "progress_history": state.get("progress_history", []),
+        "recalled_lessons": state.get("recalled_lessons", []),
+        "learning": learning,
+        "learning_history": learning_history,
         "requirement_ids": list(requirements(intent))}

@@ -12,6 +12,8 @@ export function CurriculumResearch({ taskId, research }: { taskId: string; resea
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
+  const progressHistory = research.progress_history ?? [];
+  const learningHistory = research.learning_history ?? (research.learning ? [research.learning] : []);
 
   async function read(url: string, offset = 0) {
     setError("");
@@ -27,7 +29,45 @@ export function CurriculumResearch({ taskId, research }: { taskId: string; resea
     <p className="break-words text-sm text-muted-foreground">阶段：{research.phase}；作者轮次 {research.author_turns}/{research.author_turn_limit}；{research.sources.length} 份真实来源。报告保存后仍须完整审查；编排尚未开放。</p>
     {!research.policy_compatible && <p role="alert" className="text-sm text-warning">以下为已保存的历史调研；执行政策已变化，不能据此自动继续。</p>}
     <p className="break-words text-sm">Store 状态：{research.admission.status}；程序 Gate：{research.admission.gate_passed === true ? "已通过" : research.admission.gate_passed === false ? "未通过" : "未登记"}；语义接受：{research.admission.semantic_verdict ?? "未登记"}；当前待审 {research.pending_review_count} 项。</p>
+    {progressHistory.length > 0 && <details className="rounded-lg bg-muted/30 p-3">
+      <summary className="min-h-11 cursor-pointer text-sm font-medium">逐轮实际进展（{progressHistory.length} 轮）</summary>
+      <ol className="space-y-3">{progressHistory.map((progress) => <li key={progress.turn} className="break-words text-sm leading-relaxed">
+        <p>第 {progress.turn} 轮 · {progress.tools.join("、") || "未调用工具"}：新增来源 {progress.new_sources}，线索 {progress.new_leads}，正文 {progress.new_characters} 字符；报告{progress.report_changed ? "已变更" : "未变更"}。</p>
+        {(progress.react_steps ?? []).length > 0 ? <ul className="my-2 space-y-2 border-l-2 border-border pl-3">{(progress.react_steps ?? []).map((step, index) => <li key={index}>
+          <p>行动：{step.tool}；目标：{step.action.goal ?? "行动协议未通过，未执行"}</p>
+          <p>反馈依据：{step.action.based_on ?? "未提交"}</p>
+          <p>预期产物：{step.action.expected_output ?? "未提交"}（预期不等于已完成）</p>
+          <p className="whitespace-pre-wrap">实际观察：{step.observation_preview}</p>
+          {step.error && <p className="text-warning">错误：{step.error}</p>}
+        </li>)}</ul> : <p className="text-muted-foreground">历史轮次未记录 ReAct 行动摘要，不能追认为已按新协议执行。</p>}
+        <p className="text-muted-foreground">下一步：{progress.next_action}</p>
+      </li>)}</ol>
+    </details>}
     {research.issues.length > 0 && <div role="status" className="space-y-2 text-sm text-warning">{research.issues.map((issue, index) => <p key={index} className="break-words">{issue}</p>)}</div>}
+    {(research.recalled_lessons ?? []).length > 0 && <details className="rounded-lg border border-border p-3">
+      <summary className="min-h-11 cursor-pointer text-sm font-medium">本次带入的同类教训（{research.recalled_lessons?.length} 条）</summary>
+      <p className="text-sm text-muted-foreground">候选教训是待验证资料，不是研究来源、通过凭据或系统强规则。</p>
+      {(research.recalled_lessons ?? []).map((lesson) => <div key={lesson.id} className="mt-3 space-y-1 text-sm">
+        <p className="break-all">{lesson.id} · {lesson.status === "approved" ? "已审核" : "候选待验证"}</p>
+        <p className="whitespace-pre-wrap break-words">{lesson.text}</p>
+        <p className="break-all text-xs text-muted-foreground">来源 Attempt：{String(lesson.origin.attempt_id ?? lesson.origin.worker_attempt_id ?? "unknown")}</p>
+      </div>)}
+    </details>}
+    {learningHistory.map((learning, index) => <details key={learning.attempt_id ?? index} className="rounded-lg border border-border p-3">
+      <summary className="min-h-11 cursor-pointer text-sm font-medium">Attempt {learning.attempt_id?.slice(0, 8) ?? "未知"} · 复盘与轨迹归档 · {({ generated: "已生成候选教训", facts_only: "仅事实摘要", not_needed: "成功轨迹已归档" } as Record<string, string>)[learning.status] ?? learning.status}</summary>
+      <div className="space-y-2 text-sm leading-relaxed">
+        <p>业务结果：{learning.business_outcome}；复盘不修改原验收结论。</p>
+        <p className="break-all">轨迹：{learning.episode_ref}<br />SHA-256：{learning.episode_hash}</p>
+        <p>程序保存的事实：{learning.facts.join("；")}</p>
+        <p>待验证原因：{learning.hypotheses.join("；") || "未提出额外归因"}</p>
+        {learning.next_action && <p>下次动作：{learning.next_action}</p>}
+        {learning.applies_when && <p>适用：{learning.applies_when}</p>}
+        {learning.not_applicable_when && <p>不适用：{learning.not_applicable_when}</p>}
+        <p className="break-all">候选教训：{learning.lesson_ids.join("、") || "未新增"}</p>
+        {learning.diagnostic && <p>复盘诊断：{learning.diagnostic}</p>}
+        <details><summary className="cursor-pointer py-2">复盘真实模型收据（{learning.request_receipts.length} 次）</summary><pre className="whitespace-pre-wrap break-all text-xs">{JSON.stringify(learning.request_receipts, null, 2)}</pre></details>
+      </div>
+    </details>)}
     {research.report ? <>
       <h5 className="font-medium">{research.report.title}</h5>
       <p className="whitespace-pre-wrap text-sm leading-relaxed">{research.report.overview}</p>
