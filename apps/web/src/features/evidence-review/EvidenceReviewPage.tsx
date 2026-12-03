@@ -3,14 +3,14 @@ import { ArrowLeft, BookOpenCheck, ChevronLeft, ChevronRight, ExternalLink, Load
 import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 
-import { PageError, PageLoading } from "../../components/PageState";
-import { SectionHeader } from "../../components/SectionHeader";
+import { EmptyState, PageError, PageLoading } from "../../components/PageState";
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
 import { Card } from "../../components/ui/card";
 import { Input } from "../../components/ui/input";
 import { Textarea } from "../../components/ui/textarea";
 import type { components } from "../../types/api.gen";
+import "./evidence-review.css";
 
 type Schemas = components["schemas"];
 type CourseSummary = Schemas["EvidenceReviewCourse"];
@@ -50,6 +50,7 @@ export function EvidenceReviewPage() {
   const [courseId, setCourseId] = useState("");
   const [detail, setDetail] = useState<ReviewDetail | null>(null);
   const [offset, setOffset] = useState(0);
+  const [selectedBlockId, setSelectedBlockId] = useState<string | null>(null);
   const [drafts, setDrafts] = useState<Record<string, ReviewDraft>>({});
   const [translations, setTranslations] = useState<Record<string, EvidenceTranslation>>({});
   const [visibleTranslations, setVisibleTranslations] = useState<Record<string, boolean>>({});
@@ -62,6 +63,7 @@ export function EvidenceReviewPage() {
   const [translatingKey, setTranslatingKey] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [reloadKey, setReloadKey] = useState(0);
   const totalPages = useMemo(
     () => detail ? Math.max(1, Math.ceil(detail.total_blocks / PAGE_SIZE)) : 1,
     [detail],
@@ -83,7 +85,7 @@ export function EvidenceReviewPage() {
       }
     });
     return () => controller.abort();
-  }, []);
+  }, [reloadKey]);
 
   useEffect(() => {
     if (!courseId) return;
@@ -111,7 +113,13 @@ export function EvidenceReviewPage() {
       }
     });
     return () => controller.abort();
-  }, [courseId, offset]);
+  }, [courseId, offset, reloadKey]);
+
+  function retry() {
+    setLoading(true);
+    setError(null);
+    setReloadKey((value) => value + 1);
+  }
 
   function updateDraft(blockId: string, change: Partial<ReviewDraft>) {
     const key = draftKey(courseId, blockId);
@@ -177,7 +185,7 @@ export function EvidenceReviewPage() {
         },
       );
       try { localStorage.setItem("evidence-reviewer", reviewer.trim()); } catch { /* 可选偏好 */ }
-      setDetail((current) => current && ({
+      setDetail((current) => current?.course_id !== courseId ? current : current && ({
         ...current,
         reviewed_blocks: saved.reviewed_blocks,
         supported: current.supported + Number(saved.verdict === "supported") - Number(block.verdict === "supported"),
@@ -187,7 +195,8 @@ export function EvidenceReviewPage() {
           ? { ...item, verdict: saved.verdict, reason: saved.reason, reviewer: saved.reviewer, stale: false }
           : item),
       }));
-      setNotice(`已保存「${LABELS[saved.verdict]}」。你的判断只记在本地审查记录中。`);
+      const ordinal = offset + (detail?.blocks.findIndex((item) => item.id === block.id) ?? 0) + 1;
+      setNotice(`《${detail?.title ?? courseId}》第 ${ordinal} 条已保存「${LABELS[saved.verdict]}」。你的判断只记在本地审查记录中。`);
     } catch (cause: unknown) {
       setError(cause instanceof Error ? cause.message : "保存失败，请重试");
     } finally {
@@ -196,13 +205,14 @@ export function EvidenceReviewPage() {
   }
 
   if (loading && courses === null) return <PageLoading label="正在准备审查页面…" />;
-  if (error && courses === null) return <PageError message={error} />;
+  if (error && courses === null) return <PageError message={error} onRetry={retry} />;
 
   const detailLoading = loading || (
     Boolean(courseId) && !error && (detail?.course_id !== courseId || detail?.offset !== offset)
   );
+  const selectedBlock = detail?.blocks.find((block) => block.id === selectedBlockId) ?? detail?.blocks[0];
   return (
-    <div className="workspace-page max-w-5xl space-y-6">
+    <div className="workspace-page evidence-page space-y-6">
       <header className="workspace-header flex-col items-start gap-3 sm:flex-row sm:items-center">
         <div>
           <Link to="/eval" className="mb-2 inline-flex min-h-11 items-center gap-2 text-sm text-muted-foreground hover:text-foreground">
@@ -213,29 +223,35 @@ export function EvidenceReviewPage() {
         </div>
       </header>
 
-      <Card className="space-y-4 rounded-2xl p-4 sm:p-6">
-        <SectionHeader icon={BookOpenCheck} title="怎么判断" hint="只判断课件里的事实是否被所列原文支持，不用评价写得好不好。" />
-        <div className="grid gap-2 text-sm leading-relaxed sm:grid-cols-3">
-          <p className="rounded-lg border border-success/30 bg-success/5 p-3"><strong>有依据：</strong>重要事实都能在原文中找到，没有额外夸大的结论。</p>
-          <p className="rounded-lg border border-destructive/30 bg-destructive/5 p-3"><strong>没依据：</strong>主要事实在原文里找不到，或与原文矛盾。</p>
-          <p className="rounded-lg border border-warning/30 bg-warning/5 p-3"><strong>看不出来：</strong>原文不够、看不懂，或暂时无法判断。可以先跳过。</p>
+      <div className="evidence-guidance">
+        <BookOpenCheck size={19} aria-hidden="true" />
+        <div>
+          <p>先读课件断言，再对照原文；没有把握就选“看不出来”。</p>
+          <details>
+            <summary>查看判断标准</summary>
+            <div className="mt-2 space-y-2">
+              <p><strong>有依据：</strong>重要事实都能在原文中找到，没有额外夸大的结论。</p>
+              <p><strong>没依据：</strong>主要事实在原文里找不到，或与原文矛盾。</p>
+              <p><strong>看不出来：</strong>原文不够、看不懂，或暂时无法判断，可以先跳过。</p>
+              <p>每页 10 条。保存只更新本地审查记录，不改课程或笔记。</p>
+            </div>
+          </details>
         </div>
-        <p className="text-xs leading-relaxed text-muted-foreground">
-          第一轮每次展示 10 条。请先读课件内容，再展开“查看原文”对照。没有把握就选“看不出来”，不要猜。保存只会新增本地审查记录，不改课程或笔记。
-        </p>
-      </Card>
+      </div>
 
-      <section className="grid gap-4 sm:grid-cols-[minmax(0,1fr)_minmax(12rem,16rem)] sm:items-end">
+      <section className="evidence-filters">
         <label className="space-y-2 text-sm font-medium" htmlFor="review-course">
           选择课程
           <select id="review-course" value={courseId} onChange={(event) => {
             setOffset(0);
+            setSelectedBlockId(null);
             setDetail(null);
             setError(null);
             setNotice(null);
             setCourseId(event.target.value);
           }} disabled={!courses?.length}
-            className="flex h-11 w-full rounded-md border border-input bg-background px-3 text-sm outline-none focus-visible:ring-[3px] focus-visible:ring-ring/30 disabled:opacity-60">
+            className="flex h-11 w-full rounded-md border border-input bg-card px-3 text-sm outline-none focus-visible:ring-[3px] focus-visible:ring-ring disabled:opacity-60">
+            {!courses?.length && <option value="">暂无可抽查课程</option>}
             {courses?.map((course) => (
               <option key={course.course_id} value={course.course_id}>
                 {course.title} · 已审 {course.reviewed_blocks}/{course.total_blocks}
@@ -252,11 +268,11 @@ export function EvidenceReviewPage() {
       {error && <p role="alert" className="rounded-lg border border-destructive/30 bg-destructive/5 p-3 text-sm text-destructive">{error}</p>}
       {notice && <p role="status" className="rounded-lg border border-success/30 bg-success/5 p-3 text-sm text-success">{notice}</p>}
       {detailLoading ? <PageLoading label="正在载入课程内容…" /> : error && !detail ? (
-        <PageError message={error} />
+        <PageError message={error} onRetry={retry} />
       ) : !courses?.length ? (
-        <Card className="rounded-2xl p-6 text-sm leading-relaxed text-muted-foreground">
-          目前没有可抽查的课程。页面只列出已发布、并且有原文依据关联的书页课程。
-        </Card>
+        <EmptyState icon={BookOpenCheck} title="暂无可抽查的课程" hint="这里会列出已发布且关联原文依据的书页课程。">
+          <Button asChild variant="outline"><Link to="/courses">返回学习书架</Link></Button>
+        </EmptyState>
       ) : detail?.course_id === courseId && detail.offset === offset ? <>
         <section className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-card p-4">
           <div>
@@ -266,6 +282,7 @@ export function EvidenceReviewPage() {
           <div className="flex items-center gap-2">
             <Button variant="outline" className="min-h-11" disabled={offset === 0} onClick={() => {
               setDetail(null);
+              setSelectedBlockId(null);
               setOffset(Math.max(0, offset - PAGE_SIZE));
             }}>
               <ChevronLeft size={16} aria-hidden="true" /> 上 10 条
@@ -273,6 +290,7 @@ export function EvidenceReviewPage() {
             <span className="min-w-16 text-center text-xs text-muted-foreground">{Math.floor(offset / PAGE_SIZE) + 1} / {totalPages}</span>
             <Button variant="outline" className="min-h-11" disabled={offset + PAGE_SIZE >= detail.total_blocks} onClick={() => {
               setDetail(null);
+              setSelectedBlockId(null);
               setOffset(offset + PAGE_SIZE);
             }}>
               下 10 条 <ChevronRight size={16} aria-hidden="true" />
@@ -286,13 +304,31 @@ export function EvidenceReviewPage() {
           </Card>
         )}
 
-        <div className="space-y-4">
+        <section className="evidence-workbench" aria-label="课件与原文对照">
+          <aside className="evidence-claim-list" aria-label="本页断言">
+            <h2>本页断言 <span>{detail.blocks.length} 条</span></h2>
+            <div className="evidence-claim-items">
+              {detail.blocks.map((block, index) => (
+                <button key={block.id} type="button" aria-pressed={block.id === selectedBlock?.id}
+                  onClick={() => { setSelectedBlockId(block.id); setNotice(null); }}>
+                  <span className="evidence-claim-number">{offset + index + 1}</span>
+                  <span className="min-w-0">
+                    <span className="evidence-claim-text">{block.text}</span>
+                    <span className="evidence-claim-verdict">{block.stale ? "内容已变化，待重审" : block.verdict === "unreviewed" ? "待判断" : LABELS[block.verdict]}</span>
+                  </span>
+                </button>
+              ))}
+            </div>
+            <p className="p-4 text-xs leading-relaxed text-muted-foreground">切换断言会保留本页未保存的判断与理由。</p>
+          </aside>
+          <div className="min-w-0">
           {detail.blocks.map((block, index) => {
+            if (block.id !== selectedBlock?.id) return null;
             const draft = drafts[draftKey(courseId, block.id)] ?? draftFor(block);
             const ordinal = offset + index + 1;
             return (
-              <Card key={block.id} className="space-y-4 rounded-2xl p-4 shadow-(--shadow-1) sm:p-5">
-                <div className="flex flex-wrap items-center gap-2">
+              <div key={block.id} className="evidence-inspector">
+                <div className="evidence-inspector-heading">
                   <Badge variant={block.verdict === "supported" ? "success" : block.verdict === "unsupported" ? "destructive" : block.verdict === "uncertain" ? "warning" : "secondary"}>
                     {block.verdict === "unreviewed" ? "待判断" : LABELS[block.verdict]}
                   </Badge>
@@ -300,22 +336,25 @@ export function EvidenceReviewPage() {
                   <span className="text-xs text-muted-foreground">第 {ordinal} 条 · {block.section}</span>
                 </div>
 
-                <div className="rounded-xl border border-border bg-background p-4">
-                  <p className="mb-2 text-xs font-medium uppercase tracking-wide text-muted-foreground">课件内容</p>
-                  <p className="whitespace-pre-wrap break-words text-sm leading-7">{block.text}</p>
+                <div className="evidence-comparison">
+                <div className="evidence-assertion">
+                  <h3>课件断言</h3>
+                  <p className="evidence-assertion-text">{block.text}</p>
+                  <p className="mt-5 text-sm text-muted-foreground">所在章节：{block.section}</p>
                 </div>
 
-                <div className="space-y-3">
-                  <p className="text-sm font-medium">对应原文</p>
+                <div className="evidence-source space-y-4">
+                  <h3>对应原文</h3>
+                  {!block.evidence.length && <p className="text-sm text-muted-foreground">这条断言没有可显示的原文摘录，请保留不确定性。</p>}
                   {block.evidence.map((item) => {
                     const source = block.sources.find((entry) => entry.id === item.source_id);
                     const key = evidenceKey(courseId, block.id, `${item.id}:${block.input_hash}`);
                     const translation = translations[key];
                     const isTranslating = translatingKey === key;
                     return (
-                      <div key={item.id} className="rounded-xl border border-border p-4">
+                      <div key={item.id} className="evidence-source-item">
                         <p className="text-xs leading-relaxed text-muted-foreground">资料要点：{item.point}</p>
-                        <blockquote className="mt-3 border-l-2 border-primary/50 pl-3 text-sm leading-7 [overflow-wrap:anywhere]">
+                        <blockquote className="my-4 text-base leading-8 [overflow-wrap:anywhere]">
                           {item.quote || "没有保存原文摘录。"}
                         </blockquote>
                         <div className="mt-3 flex flex-wrap items-center gap-3">
@@ -353,8 +392,9 @@ export function EvidenceReviewPage() {
                     );
                   })}
                 </div>
+                </div>
 
-                <fieldset className="space-y-3">
+                <fieldset className="evidence-decision space-y-3">
                   <legend className="text-sm font-medium">你的判断</legend>
                   <div className="flex flex-wrap gap-2">
                     {(["supported", "unsupported", "uncertain"] as const).map((verdict) => (
@@ -379,10 +419,11 @@ export function EvidenceReviewPage() {
                     {block.reviewer && <span className="text-xs text-muted-foreground">上次由 {block.reviewer} 审查；再次保存会更新这条判断。</span>}
                   </div>
                 </fieldset>
-              </Card>
+              </div>
             );
           })}
-        </div>
+          </div>
+        </section>
       </> : null}
     </div>
   );

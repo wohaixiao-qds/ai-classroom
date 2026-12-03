@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import Markdown from "react-markdown";
-import { Brain, Check, ChevronRight, Copy, History, MessageCircleQuestion, Pencil, Plus, Send } from "lucide-react";
+import { ArrowUpLeft, BookOpen, Brain, Check, ChevronRight, Copy, History, MessageCircleQuestion, MessagesSquare, Pencil, Plus, Search, Send, Square, X } from "lucide-react";
 import type { components } from "../../types/api.gen";
 import type { Course, CourseV2 } from "../../types/csl";
 import { linkifyUrls } from "../../utils/linkify";
@@ -10,6 +10,7 @@ import { cn } from "../../lib/utils";
 import { Collapse } from "../../components/Collapse";
 import { Button } from "../../components/ui/button";
 import { Textarea } from "../../components/ui/textarea";
+import "./chat.css";
 
 /** 对进度源的最小结构依赖:幻灯片(usePlayback)与书页(滚动 spy)各给一个适配器。
  *  不再 import usePlayback 类型——reader 形态不该反向依赖播放器。 */
@@ -55,11 +56,11 @@ function UserBubble({ text, onEdit }: { text: string; onEdit: () => void }) {
     }
   };
   return (
-    <div className="group/msg relative inline-block max-w-[85%]">
-      <p className="rounded-[13px] rounded-br-[5px] border border-[color:color-mix(in_srgb,var(--accent)_24%,transparent)] bg-[color:var(--accent-soft)] px-3.5 py-2.5 text-left text-sm break-words whitespace-pre-wrap">
+    <div className="group/msg course-chat-user">
+      <p className="course-chat-user-text">
         {text}
       </p>
-      <div className="pointer-events-none absolute top-full right-0 mt-0.5 flex gap-0.5 opacity-0 transition-opacity group-hover/msg:pointer-events-auto group-hover/msg:opacity-100">
+      <div className="pointer-events-none absolute top-full right-0 mt-0.5 flex gap-0.5 opacity-0 transition-opacity group-hover/msg:pointer-events-auto group-hover/msg:opacity-100 group-focus-within/msg:pointer-events-auto group-focus-within/msg:opacity-100">
         <button
           type="button"
           onClick={() => void copy()}
@@ -103,14 +104,13 @@ function ThinkingBlock({
     if (open) boxRef.current?.scrollTo({ top: 1e9 }); // 思考跟着流滚底
   }, [text, open]);
   return (
-    // 思考过程纸卡(设计稿 details.thinking):纸底细边圆角 11,随内容收缩宽度;
-    // 展开后正文以虚线分隔——开合机制(manual ?? !settled)零改动
-    <div className="mb-1 w-fit max-w-full rounded-[11px] border border-border bg-card px-3 py-2">
+    // 实时过程可展开查看；手动开合优先于生成状态。
+    <div className="course-chat-thinking">
       <button
         type="button"
         onClick={() => setManual(!open)}
         aria-expanded={open}
-        className="flex items-center gap-1 text-xs text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/40"
+        className="flex items-center gap-1.5 text-[13px] text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/40"
       >
         {settled ? (
           <Brain size={12} />
@@ -126,7 +126,7 @@ function ThinkingBlock({
       {open && (
         <div
           ref={boxRef}
-          className="mt-2 max-h-44 overflow-y-auto whitespace-pre-wrap break-words border-t border-dashed border-border pt-2 text-xs leading-relaxed text-muted-foreground"
+          className="mt-2 max-h-44 overflow-y-auto whitespace-pre-wrap break-words border-t border-dashed border-border pt-2 text-[13px] leading-[1.9] text-muted-foreground"
         >
           {text}
         </div>
@@ -146,6 +146,7 @@ export function ChatPanel({
   selectionAsk,
   prefill,
   onPrefillConsumed,
+  onClose,
 }: {
   course: Course | CourseV2;
   playback: ProgressLike;
@@ -156,6 +157,7 @@ export function ChatPanel({
   /** 划词提问的可编辑通道:模板问题填进输入框(不自动发),用户补话后 Enter 发送 */
   prefill?: string | null;
   onPrefillConsumed?: () => void;
+  onClose?: () => void;
 }) {
   const [msgs, setMsgs] = useState<Msg[]>([]);
   const [input, setInput] = useState("");
@@ -205,6 +207,7 @@ export function ChatPanel({
 
   const units = "pages" in course ? course.pages : course.sections;
   const currentPage = units[playback.state.page]?.id ?? null;
+  const currentHeading = "sections" in course ? course.sections[playback.state.page]?.heading : course.pages[playback.state.page]?.title;
 
   // 批改→答疑联动:种子到达即自动发送(正忙则稍后重试)
   useEffect(() => {
@@ -370,7 +373,7 @@ export function ChatPanel({
           ...m,
           {
             role: "assistant",
-            text: "⚠️ 答疑服务异常(HTTP " + resp.status + "): " + (detail.slice(-200) || "请稍后重试"),
+            text: "答疑服务异常(HTTP " + resp.status + "): " + (detail.slice(-200) || "请稍后重试"),
           },
         ]);
         setBusy(false);
@@ -402,7 +405,7 @@ export function ChatPanel({
             assistant.text += data.text; // 流式:逐段追加
             setMsgs((m) => [...m]);
           } else if (type === "error") {
-            assistant.text = `⚠️ ${data.message}`;
+            assistant.text = `${data.message}`;
             setMsgs((m) => [...m]);
           } else if (type === "done") {
             ended = true;
@@ -412,18 +415,18 @@ export function ChatPanel({
       }
       if (ended) void reader?.cancel().catch(() => {}); // 主动收尾:释放连接,不再读服务端余量
     } catch (e) {
-      // 点停止的主动中止不算连接失败(stop 已给过提示),真网络错误才亮 ⚠️
+      // 主动停止已给出提示，只有真实网络错误追加连接失败。
       if ((e as Error)?.name !== "AbortError") {
-        setMsgs((m) => [...m, { role: "assistant", text: `⚠️ 连接失败: ${e}` }]);
+        setMsgs((m) => [...m, { role: "assistant", text: `连接失败: ${e}` }]);
       }
     }
     setBusy(false);
   }
 
   return (
-    <aside className="flex min-h-0 flex-1 flex-col border-l border-border bg-[color:color-mix(in_srgb,var(--card)_62%,var(--bg))]">
-      <div className="flex items-center justify-between border-b border-border px-4 py-3">
-        <span className="text-sm font-medium">AI 老师 · 答疑</span>
+    <aside className="course-chat">
+      <div className="course-chat-heading">
+        <h2><MessagesSquare size={19} aria-hidden="true" />AI 答疑</h2>
         <div className="flex items-center gap-1">
           <Button
             ref={historyButton}
@@ -441,12 +444,14 @@ export function ChatPanel({
           >
             <History size={14} aria-hidden="true" />
           </Button>
-          <Button variant="ghost" size="icon-sm" onClick={newSession} title="开一轮新对话">
-            <Plus size={14} />
+          <Button variant="ghost" size="icon-sm" onClick={newSession} title="开一轮新对话" aria-label="开一轮新对话">
+            <Plus size={16} aria-hidden="true" />
           </Button>
+          {onClose && <Button variant="ghost" size="icon-sm" className="course-chat-close" onClick={onClose} aria-label="关闭答疑，返回阅读"><X size={17} aria-hidden="true" /></Button>}
         </div>
       </div>
 
+      <div className="course-chat-context"><BookOpen size={15} aria-hidden="true" /><span>当前上下文：{currentHeading || `第 ${playback.state.page + 1} 节`}</span></div>
       <Collapse
         open={showList}
         className={cn(
@@ -456,7 +461,7 @@ export function ChatPanel({
       >
         <div
           id={historyId}
-          className="max-h-48 overflow-y-auto border-b border-border bg-background/60"
+          className="course-chat-history"
           onKeyDown={(event) => {
             if (event.key !== "Escape") return;
             event.stopPropagation();
@@ -464,7 +469,7 @@ export function ChatPanel({
             historyButton.current?.focus({ preventScroll: true });
           }}
         >
-          {sessions.length === 0 && <p className="p-3 text-xs text-muted-foreground">还没有历史对话</p>}
+          {sessions.length === 0 && <p className="p-4 text-[13px] text-muted-foreground">还没有历史对话</p>}
           {sessions.map((s) => (
             <button
               key={s.id}
@@ -473,7 +478,7 @@ export function ChatPanel({
                 void switchSession(s.id);
               }}
               className={cn(
-                "block w-full px-3 py-2 text-left text-xs transition-colors outline-none hover:bg-accent focus-visible:ring-[3px] focus-visible:ring-ring/40",
+                "block w-full px-4 py-3 text-left text-[13px] transition-colors outline-none hover:bg-accent focus-visible:ring-[3px] focus-visible:ring-ring/40",
                 s.id === sessionId ? "text-primary" : "text-muted-foreground",
               )}
             >
@@ -492,12 +497,17 @@ export function ChatPanel({
           const el = scrollRef.current;
           stickRef.current = !el || el.scrollHeight - el.scrollTop - el.clientHeight < 48;
         }}
-        className="flex-1 space-y-3 overflow-y-auto overflow-x-hidden py-4 pl-4 pr-5"
+        className="course-chat-thread"
       >
         {msgs.length === 0 && (
-          <p className="text-sm leading-relaxed text-muted-foreground">
-            随时提问——课件内的直接讲,课件外的会联网查,学过的会翻你笔记。
-          </p>
+          <div className="course-chat-empty">
+            <MessagesSquare size={30} aria-hidden="true" />
+            <h3>哪里还没想明白？</h3>
+            <p>可以围绕当前段落提问，也可以请老师用一个具体例子解释。</p>
+            <div className="course-chat-prompts">
+              {["请解释当前这一节的核心概念", "用一个具体例子再讲一遍"].map((prompt) => <button type="button" key={prompt} onClick={() => { setInput(prompt); taRef.current?.focus(); }}>{prompt}<ArrowUpLeft size={15} aria-hidden="true" /></button>)}
+            </div>
+          </div>
         )}
         {msgs.map((m, i) => {
           const isLive = busy && i === msgs.length - 1; // 仅"正在生成中"的这条
@@ -514,8 +524,8 @@ export function ChatPanel({
               {isLive && m.tools && m.tools.length > 0 && (
                 <div className="mb-1 space-y-0.5">
                   {m.tools.map((t, j) => (
-                    <p key={j} className="flex items-center gap-1.5 font-mono text-[11.5px] text-muted-foreground">
-                      <span className="shrink-0 text-primary" aria-hidden="true">↳</span>
+                    <p key={j} className="flex items-center gap-1.5 text-[13px] text-muted-foreground">
+                      <Search size={13} className="shrink-0 text-primary" aria-hidden="true" />
                       <span className="min-w-0 break-words">正在查:{String(Object.values(t.args)[0])}</span>
                     </p>
                   ))}
@@ -537,10 +547,9 @@ export function ChatPanel({
                   }}
                 />
               ) : m.text || (isLive && !m.thinking) ? (
-                // AI 气泡(设计稿 .m.ai/.streaming):纸卡 + 左下 5° 圆角 + 微影。
-                // 流式期间挂 data-streaming,CSS 在末行文字尾追加闪烁光标(零逻辑)
+                // 流式期间保留 data-streaming，正文与工具观察按原 SSE 事件更新。
                 <div
-                  className="chat-md w-fit max-w-[88%] rounded-[13px] rounded-bl-[5px] border border-border bg-card px-3.5 py-2.5 text-sm leading-[1.85] shadow-[0_1px_2px_rgba(51,48,42,0.04)]"
+                  className="chat-md course-chat-response"
                   data-streaming={isLive && m.text ? "" : undefined}
                 >
                   {m.text ? (
@@ -559,11 +568,11 @@ export function ChatPanel({
 
       {/* 划词提问提示条:页面内入口,系统悬浮窗遮不住;点「编辑提问」即预填发送。
           data-sel-ask:mouseup 清理守卫识别自身,防 click 落空。
-          纸感(设计稿 .sel-hint):accent-soft 圆角小卡,悬浮于输入区上方 */}
+          提示条保留所选文本，用户编辑问题后再发送。 */}
       {selectionAsk && (
-        <div data-sel-ask className="mx-3 mb-2 flex items-center gap-2 rounded-[10px] bg-[color:var(--accent-soft)] px-3 py-2">
+        <div data-sel-ask className="course-chat-selection">
           <MessageCircleQuestion size={14} className="shrink-0 text-primary" />
-          <span className="min-w-0 flex-1 truncate text-xs text-foreground">
+          <span className="min-w-0 flex-1 truncate text-[13px] text-foreground">
             选中了「{selectionAsk.text}」
           </span>
           <Button
@@ -572,16 +581,19 @@ export function ChatPanel({
             className="shrink-0 border-[color:color-mix(in_srgb,var(--accent)_35%,transparent)] text-primary hover:bg-transparent"
             onClick={selectionAsk.onAsk}
           >
-            ✎ 编辑提问
+            <Pencil size={13} aria-hidden="true" />编辑提问
           </Button>
         </div>
       )}
 
       {/* 输入区:自适应高度 Textarea——长了自动长高(封顶 ~5 行内部滚动),
           Enter 发送 / Shift+Enter 换行;IME 组合中的 Enter 不当发送 */}
-      <div className="flex items-end gap-2 border-t border-border p-3">
+      <div className="course-chat-composer">
+        <label htmlFor="reader-chat-question" className="course-chat-composer-label">向老师提问</label>
+        <div className="course-chat-composer-row">
         <Textarea
           ref={taRef}
+          id="reader-chat-question"
           value={input}
           onChange={(e) => {
             setInput(e.target.value);
@@ -594,12 +606,12 @@ export function ChatPanel({
             }
           }}
           rows={1}
-          placeholder="例如:汽车类比再讲一遍"
-          className="max-h-36 min-h-[36px] resize-none overflow-y-auto rounded-[12px] bg-card py-2 leading-relaxed"
+          placeholder="写下你的问题…"
+          className="max-h-36 min-h-[76px] resize-none overflow-y-auto bg-card py-3 text-sm leading-[1.9]"
         />
         {busy ? (
           <Button variant="outline" onClick={stop} title="停止生成">
-            <span aria-hidden="true" className="text-[9px]">■</span>
+            <Square size={14} aria-hidden="true" />
             停止
           </Button>
         ) : (
@@ -608,6 +620,8 @@ export function ChatPanel({
             发送
           </Button>
         )}
+        </div>
+        <p className="course-chat-composer-help">Enter 发送 · Shift + Enter 换行</p>
       </div>
     </aside>
   );

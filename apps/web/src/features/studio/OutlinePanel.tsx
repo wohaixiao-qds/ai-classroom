@@ -150,7 +150,7 @@ export function OutlinePanel() {
   };
 
   return (
-    <section>
+    <section className="studio-legacy-outline">
       <SectionHeader
         icon={ListOrdered}
         title="领域大纲"
@@ -227,7 +227,7 @@ export function OutlinePanel() {
                 <details className="mb-3 text-xs text-muted-foreground">
                   <summary className="cursor-pointer">调研原文摘录</summary>
                   {detail.source_evidence.map((source) => (
-                    <blockquote key={source.id} className="my-2 break-words border-l border-border pl-3">
+                    <blockquote key={source.id} className="my-2 break-words border-y border-border py-3">
                       <a href={source.url} target="_blank" rel="noreferrer" className="text-primary hover:underline">
                         {source.title}
                       </a>
@@ -247,7 +247,7 @@ export function OutlinePanel() {
                 return groups.map((g) => (
                   <div key={g.part || "__none"} className="mb-3">
                     {g.part && (
-                      <p className="mb-1.5 border-b border-border pb-1 font-mono text-[10.5px] tracking-[0.2em] text-muted-foreground">
+                      <p className="mb-1.5 border-b border-border pb-1 text-xs font-medium text-muted-foreground">
                         {g.part}
                       </p>
                     )}
@@ -284,12 +284,12 @@ export function OutlinePanel() {
                           </p>
                         )}
                         {c.scope && (
-                          <p className="mt-0.5 text-[11px] leading-5 text-muted-foreground">
+                          <p className="mt-0.5 text-xs leading-5 text-muted-foreground">
                             范围:{c.scope}
                           </p>
                         )}
                         {c.source_ids && c.source_ids.length > 0 && (
-                          <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-muted-foreground">
+                          <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
                             <span>依据:</span>
                             {c.source_ids.map((sourceId) => {
                               const source = detail.source_evidence?.find((item) => item.id === sourceId);
@@ -309,8 +309,8 @@ export function OutlinePanel() {
                           </div>
                         )}
                         {c.prereq_titles && c.prereq_titles.length > 0 && (
-                          <p className="mt-0.5 font-mono text-[11px] text-muted-foreground">
-                            ⛓ 先修:{c.prereq_titles.join("、")}
+                          <p className="mt-1 text-sm text-muted-foreground">
+                            先修：{c.prereq_titles.join("、")}
                           </p>
                         )}
                       </div>
@@ -387,7 +387,7 @@ export function OutlinePanel() {
                 ));
               })()}
               {msg && <p key={msg} className="anim-drop mt-3 text-xs text-muted-foreground">{msg}</p>}
-              <p className="mt-3 text-[11px] text-muted-foreground">
+              <p className="mt-3 text-xs text-muted-foreground">
                 备课 = 原料调研 → 写课 → 发布,出炉自动按大纲先修链挂进学习路线; minutes 级任务
               </p>
             </Card>

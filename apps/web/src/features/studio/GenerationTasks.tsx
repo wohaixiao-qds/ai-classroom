@@ -7,7 +7,6 @@ import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "../../components/ui/dialog";
 import type { components } from "../../types/api.gen";
-import { HarnessTasks } from "./HarnessTasks";
 
 type Job = components["schemas"]["JobSummary"];
 type Detail = components["schemas"]["JobDetail"];
@@ -53,7 +52,7 @@ function TrustEvidence({ report }: { report: Trust }) {
         <summary className="cursor-pointer text-sm font-medium">来源与原文记录（{sources.length}）</summary>
         <ul className="mt-3 space-y-3">
           {sources.map((source) => (
-            <li key={`${source.stage}:${source.id}:${source.url}`} className="min-w-0 border-l-2 border-border pl-3 text-sm">
+            <li key={`${source.stage}:${source.id}:${source.url}`} className="min-w-0 border-b border-border pb-3 text-sm">
               {/^(https?):\/\//i.test(source.url) ? <a href={source.url} target="_blank" rel="noreferrer" className="break-words text-primary underline underline-offset-4">{source.title || source.url}</a> : <span className="break-words">{source.title}</span>}
               <p className="mt-1 text-xs text-muted-foreground">{source.stage === "outline" ? "大纲来源" : "材料来源"} #{source.id} · 发布主体身份未核实 · {source.fetched_at ? `抓取于 ${source.fetched_at}` : "抓取时间未记录"}</p>
               {source.excerpt && <blockquote className="mt-2 whitespace-pre-wrap break-words text-muted-foreground">{source.excerpt}</blockquote>}
@@ -177,10 +176,9 @@ function JobProgress({ job, onChanged }: { job: Job; onChanged: () => void }) {
   </div>;
 }
 
-export function GenerationTasks({ refreshKey, focusJob, outlineTaskId }: {
+export function GenerationTasks({ refreshKey, focusJob }: {
   refreshKey?: string;
   focusJob?: Pick<Job, "kind" | "target"> | null;
-  outlineTaskId?: string | null;
 }) {
   const [jobs, setJobs] = useState<Job[]>([]);
   const [selected, setSelected] = useState<string | null | undefined>(undefined);
@@ -243,7 +241,7 @@ export function GenerationTasks({ refreshKey, focusJob, outlineTaskId }: {
       {open && <div id={`generation-${job.id}`}><JobProgress job={job} onChanged={() => void load()} /></div>}
     </article>;
   };
-  return <div className="space-y-8"><HarnessTasks focusTaskId={outlineTaskId} /><section ref={region} aria-label="生成任务" className="space-y-3">
+  return <div className="space-y-8"><section ref={region} aria-label="生成任务" className="studio-generation-history space-y-3">
     <SectionHeader icon={ListChecks} title="其他生成任务" count={jobs.length} hint="历史课程生成任务；系统大纲进度与目录见上方。" />
     {error && <div role="alert" className="flex flex-wrap items-center gap-2 text-sm text-destructive">{error}<Button variant="outline" size="sm" onClick={() => void load()}>重新加载</Button></div>}
     {loading && <p role="status" className="text-sm text-muted-foreground">正在读取任务…</p>}

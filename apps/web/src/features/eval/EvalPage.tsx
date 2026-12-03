@@ -23,6 +23,7 @@ import { Card } from "../../components/ui/card";
 import { Textarea } from "../../components/ui/textarea";
 import { cn } from "../../lib/utils";
 import type { components } from "../../types/api.gen";
+import "./eval.css";
 
 type Schemas = components["schemas"];
 type Trace = Schemas["TraceRecord"];
@@ -127,10 +128,10 @@ export function EvalPage() {
   const q = data?.summary.quality;
   const c = data?.summary.cost;
   return (
-    <div className="workspace-page">
+    <div className="workspace-page eval-page">
       <header className="workspace-header flex-col items-start sm:flex-row">
         <div>
-          <h1 className="workspace-title">Eval 观测</h1>
+          <h1 className="workspace-title">运行观测</h1>
           <p className="workspace-description">
             看执行是否完成、规则是否遵守、证据是否支撑回答。模型审查结果需结合原文复核。
           </p>
@@ -153,9 +154,10 @@ export function EvalPage() {
       {loading ? <PageLoading label="读取执行与评价记录…" /> : error ? (
         <PageError message={error} onRetry={refresh} />
       ) : data && q && c ? <>
-        <section className="mb-8">
+        <div className="eval-overview-grid">
+        <section className="eval-overview-panel">
           <SectionHeader icon={FlaskConical} title="答疑评价" count={data.summary.asks} hint={`每类最近 ${data.summary.window} 次执行`} />
-          <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+          <div className="eval-metrics">
             <Metric label="语义审查覆盖率" value={percent(q.coverage_pct)} hint={`已评 ${q.checked} / 已作答 ${q.answers}`} />
             <Metric label="已评答案证据支持率" value={percent(q.support_rate_pct)} hint="仅含新规则下能判断的已评答案;未知不计通过" />
             <Metric label="引用存在性合格率" value={percent(q.valid_citation_pct)} hint={`已查 ${q.citation_checks} 条;旧引用未核验 ${q.citation_unknown} 条`} />
@@ -165,7 +167,7 @@ export function EvalPage() {
             <Metric label="预算收尾 / 截断" value={`${q.soft_landed} / ${q.truncated}`} />
             <Metric label="缺证据 / 部分缺证据" value={`${q.assessment_counts.unsupported ?? 0} / ${q.assessment_counts.partial ?? 0}`} hint="证据不足不能直接判定事实编造" />
           </div>
-          <div className="mt-3 space-y-1 text-sm leading-relaxed text-muted-foreground tabular-nums">
+          <div className="eval-context space-y-2 text-sm leading-relaxed text-muted-foreground tabular-nums">
             <p>未评原因：{countText(q.skip_reasons, SKIP) || "无"}。高风险全评，其余固定 20% 抽样。</p>
             <p>执行均耗时 {c.avg_elapsed_s}s · 已知用量 in {c.in_tokens} / out {c.out_tokens} tokens · {c.unknown_usage} 次缺用量。</p>
             <p>裁判另计 in {c.judge_in_tokens} / out {c.judge_out_tokens} tokens · 累计 {c.judge_elapsed_s}s。答疑与裁判共用模型，结果有同源偏差。</p>
@@ -174,21 +176,22 @@ export function EvalPage() {
         </section>
 
         <ResearchSection traces={data.traces.research} />
+        </div>
 
         <section className="mb-8">
           <SectionHeader icon={History} title="执行轨迹" hint="每类最近 50 次,旧记录的执行状态保持未知" />
-          <div className="mb-3 grid grid-cols-2 gap-2 sm:grid-cols-4" aria-label="执行类型">
+          <div className="eval-stage-tabs" aria-label="执行类型">
             {Object.entries(STAGES).map(([key, name]) => {
               const metrics = data.summary.stages[key];
-              return <Button key={key} variant={stage === key ? "default" : "outline"}
-                className="h-auto min-h-11 flex-col items-start gap-1 whitespace-normal p-3 text-left shadow-(--shadow-1)"
+              return <Button key={key} variant="ghost"
+                className="h-auto min-h-11 flex-col items-start gap-1 whitespace-normal rounded-none p-4 text-left"
                 aria-pressed={stage === key} onClick={() => setStage(key as keyof typeof STAGES)}>
                 <span>{name} · {metrics?.total ?? 0}</span>
                 <span className="text-xs font-normal leading-relaxed">{countText(metrics?.statuses ?? {}, STATUS) || "暂无执行"}</span>
               </Button>;
             })}
           </div>
-          <div key={stage} className="desktop-state-arrive space-y-2">
+          <div key={stage} className="eval-traces">
             {data.traces[stage].length ? data.traces[stage].map((t, i) => (
               <TraceRow key={t.run_id ?? `${stage}-${i}`} trace={t} />
             )) : <EmptyState icon={History} title="暂无此类轨迹" hint="运行后会显示成功、失败与取消记录" />}
@@ -200,7 +203,7 @@ export function EvalPage() {
           {reviewError && <p className="mb-3 text-sm text-destructive" role="alert">{reviewError}</p>}
           <div className="space-y-3">
             {data.lessons.lessons.length ? data.lessons.lessons.map((lesson) => (
-              <Card key={lesson.id} className="space-y-3 rounded-2xl p-4 shadow-(--shadow-1)">
+              <Card key={lesson.id} className="space-y-3 p-5">
                 <div className="flex flex-wrap items-center gap-2">
                   <Badge variant={lesson.status === "approved" ? "success" : "secondary"} className="rounded-full px-2.5">
                     <i aria-hidden="true" className="size-1 rounded-full bg-current" />
@@ -232,7 +235,7 @@ export function EvalPage() {
           <SectionHeader icon={Repeat} title="同问题历史" count={data.repeats.count} hint="按课程和当前节分组;上下文变化时仅供浏览" />
           <div className="space-y-2">
             {data.repeats.repeats.length ? data.repeats.repeats.map((group, i) => (
-              <details key={i} className="rounded-xl border border-border bg-card p-4 shadow-(--shadow-1)">
+              <details key={i} className="rounded-xl border border-border bg-card p-4">
                 <summary className="min-h-11 cursor-pointer text-sm leading-relaxed">
                   {group.question} · {group.course_id} · {group.count} 次
                   <span className="mt-1 block text-muted-foreground">{group.comparable ? "初始上下文与模型一致,仍需人工判断质量变化" : "上下文或版本不同/缺失,不能直接据此判定回归"}</span>
@@ -261,7 +264,7 @@ export function EvalPage() {
 
 function TraceRow({ trace: t }: { trace: Trace }) {
   const [open, setOpen] = useState(false);
-  return <Card className="overflow-hidden rounded-2xl shadow-(--shadow-1)">
+  return <Card className="eval-trace overflow-hidden">
     <button className="flex min-h-11 w-full items-start gap-3 p-4 text-left text-sm hover:bg-accent/50"
       aria-expanded={open} onClick={() => setOpen((v) => !v)}>
       <span className="min-w-0 flex-1">
@@ -326,11 +329,11 @@ function ResearchSection({ traces }: { traces: Trace[] }) {
   const failedFetches = fetchCalls.filter((tool) => tool.error).length;
 
   return (
-    <section className="mb-8">
+    <section className="eval-overview-panel">
       <SectionHeader icon={Search} title="Research 调研评价" count={traces.length} hint="大纲与课程原料分开观察；证据命中和模型审查都不替代人工事实核验" />
       {!traces.length ? <EmptyState icon={Search} title="暂无调研轨迹" hint="运行领域大纲或课程调研后会显示来源、证据审查和成本" /> : (
         <>
-          <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+          <div className="eval-metrics">
             <Metric label="大纲来源覆盖" value={outlineCourses ? `${sourcedCourses} / ${outlineCourses}` : "—"} hint="有实际抓取来源的课程数" warn={outlineCourses > 0 && sourcedCourses < outlineCourses} />
             <Metric label="原文引用命中" value={total ? `${matched} / ${total}` : "—"} hint="引用片段在 fetch_page 正文快照中找到" warn={total > 0 && matched < total} />
             <Metric label="语义审查完成" value={total ? `${reviewed} / ${total}` : "—"} hint={reviewErrors ? `${reviewErrors} 次审查有错误` : "只统计已落盘原料"} warn={reviewErrors > 0} />
@@ -340,7 +343,7 @@ function ResearchSection({ traces }: { traces: Trace[] }) {
             <Metric label="已知模型用量" value={`${knownValue(inputTokens)} / ${knownValue(outputTokens)}`} hint={`Research generation + evidence review · in / out tokens；输入未知 ${inputTokens.unknown} 条，输出未知 ${outputTokens.unknown} 条`} />
             <Metric label="已知耗时拆分" value={knownValue(generationS, "s", 1)} hint={`模型 ${knownValue(generationS, "s", 1)}（未知 ${generationS.unknown} 条）· 工具 ${knownValue(toolS, "s", 1)}（未知 ${toolS.unknown} 条）· 审查 ${knownValue(reviewS, "s", 1)}（未知 ${reviewS.unknown} 条）`} />
           </div>
-          <div className="mt-3 flex flex-wrap gap-x-5 gap-y-1 text-sm text-muted-foreground">
+          <div className="eval-context flex flex-wrap gap-x-5 gap-y-2 text-sm text-muted-foreground">
             <span className="inline-flex items-center gap-1"><ShieldCheck size={14} /> 证据审查是发布前质量门，不会自动替代作者确认</span>
             <span className="inline-flex items-center gap-1"><Timer size={14} /> 已记录 {costs.length} / {traces.length} 次调研成本，缺少成本记录 {traces.length - costs.length} 条；未知用量不计作零</span>
             <span>已知审查用量：in {knownValue(reviewInputTokens)} / out {knownValue(reviewOutputTokens)} tokens · 输入未知 {reviewInputTokens.unknown} 条，输出未知 {reviewOutputTokens.unknown} 条</span>
@@ -352,9 +355,9 @@ function ResearchSection({ traces }: { traces: Trace[] }) {
 }
 
 function Metric({ label, value, hint, warn }: { label: string; value: ReactNode; hint?: string; warn?: boolean }) {
-  return <Card className={cn("min-w-0 rounded-2xl p-4 shadow-(--shadow-1)", warn && "border-warning/40 bg-warning/5")}>
+  return <div className={cn("eval-metric", warn && "bg-warning/5")}>
     <p className="text-sm text-muted-foreground">{label}</p>
-    <p className={cn("mt-1 break-words font-mono text-xl font-bold tabular-nums", warn && "text-warning")}>{value}</p>
+    <p className={cn("eval-metric-value", typeof value === "string" && value.length > 20 && "eval-metric-value--text", warn && "text-warning")}>{value}</p>
     {hint && <p className="mt-2 text-xs leading-relaxed text-muted-foreground">{hint}</p>}
-  </Card>;
+  </div>;
 }

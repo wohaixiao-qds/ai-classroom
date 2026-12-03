@@ -35,7 +35,7 @@ function Slider({
       </SliderPrimitive.Track>
       <SliderPrimitive.Thumb
         data-slot="slider-thumb"
-        className="size-3 rounded-full border border-primary bg-primary shadow-sm transition-transform outline-none hover:scale-110 focus-visible:ring-[3px] focus-visible:ring-ring/40 disabled:pointer-events-none"
+        className="size-4 rounded-full border border-primary bg-primary shadow-sm outline-none focus-visible:ring-[3px] focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none"
       />
     </SliderPrimitive.Root>
   );

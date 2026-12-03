@@ -24,7 +24,7 @@ export function CurriculumResearch({ taskId, research }: { taskId: string; resea
     finally { setLoading(false); }
   }
 
-  return <section aria-label="独立系统调研报告" className="min-w-0 space-y-4 rounded-xl border border-border p-4">
+  return <section aria-label="独立系统调研报告" className="studio-research-report min-w-0 space-y-4">
     <h4 className="font-medium">系统课程调研 · 独立报告</h4>
     <p className="break-words text-sm text-muted-foreground">阶段：{research.phase}；作者轮次 {research.author_turns}/{research.author_turn_limit}；{research.sources.length} 份真实来源。报告与大纲分别保存、分别审查。</p>
     {!research.policy_compatible && <p role="status" className="text-sm text-warning">历史调研执行政策已有变化；原接受成果仍按原字节与收据只读复用。重新执行调研仍须合法兼容判断。</p>}
@@ -52,7 +52,7 @@ export function CurriculumResearch({ taskId, research }: { taskId: string; resea
       <summary className="min-h-11 cursor-pointer text-sm font-medium">逐轮实际进展（{progressHistory.length} 轮）</summary>
       <ol className="space-y-3">{progressHistory.map((progress) => <li key={progress.turn} className="break-words text-sm leading-relaxed">
         <p>第 {progress.turn} 轮 · {progress.tools.join("、") || "未调用工具"}：新增来源 {progress.new_sources}，线索 {progress.new_leads}，正文 {progress.new_characters} 字符；报告{progress.report_changed ? "已变更" : "未变更"}。</p>
-        {(progress.react_steps ?? []).length > 0 ? <ul className="my-2 space-y-2 border-l-2 border-border pl-3">{(progress.react_steps ?? []).map((step, index) => <li key={index}>
+        {(progress.react_steps ?? []).length > 0 ? <ul className="my-2 space-y-3 border-y border-border py-3">{(progress.react_steps ?? []).map((step, index) => <li key={index}>
           <p>行动：{step.tool}；目标：{step.action.goal ?? "行动协议未通过，未执行"}</p>
           <p>反馈依据：{step.action.based_on ?? "未提交"}</p>
           <p>预期产物：{step.action.expected_output ?? "未提交"}（预期不等于已完成）</p>

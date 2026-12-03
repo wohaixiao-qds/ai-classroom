@@ -1,5 +1,4 @@
-import { ArrowLeft, BookOpen, MessageSquare, Sparkles } from "lucide-react";
-import { motion } from "motion/react";
+import { ArrowLeft, BookOpen, Check, List, MessageSquare, NotebookPen, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { RefObject } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
@@ -10,11 +9,12 @@ import { cn } from "../../lib/utils";
 import type { components } from "../../types/api.gen";
 
 type CompletionState = components["schemas"]["CompletionState"];
-import { ChatPanel, type ProgressLike } from "../chat/ChatPanel";
+import { ChatPanel, type ProgressLike } from "../chat";
 import { isV2, parseCourse, type CourseV2 } from "../../types/csl";
 import { Blocks, type CheckpointAskPayload } from "./Blocks";
 import { EvidencePanel } from "./EvidencePanel";
 import { LearningQuestions } from "../learning-questions/index";
+import "./reader.css";
 
 /** 书页阅读器(P6·M2):节目录 + 正文块渲染 + 内嵌检查点/闪卡 + 答疑侧栏。
  *  断点=滚动位置(localStorage);深链 ?section=N(1 起算)落到第 N 节。 */
@@ -60,8 +60,12 @@ export function ReaderPage() {
 function Reader({ course }: { course: CourseV2 }) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const chatToggleRef = useRef<HTMLButtonElement>(null);
+  const tocToggleRef = useRef<HTMLButtonElement>(null);
+  const chatPaneRef = useRef<HTMLDivElement>(null);
+  const tocPaneRef = useRef<HTMLElement>(null);
   const [active, setActive] = useState(0);
   const [showChat, setShowChat] = useState(false);
+  const [showToc, setShowToc] = useState(false);
   const [invite, setInvite] = useState(false);
   const [doneState, setDoneState] = useState<CompletionState | null>(null);
   const [chatSeed, setChatSeed] = useState<
@@ -72,6 +76,62 @@ function Reader({ course }: { course: CourseV2 }) {
   const [prefill, setPrefill] = useState<string | null>(null); // 划词→输入框可编辑预填
   const [searchParams] = useSearchParams();
   const restoredRef = useRef(false);
+
+  // 只有覆盖正文的窄屏抽屉约束焦点；桌面并列栏继续允许自由切换。
+  useEffect(() => {
+    const chatDrawer = window.matchMedia("(width < 75rem)");
+    const tocDrawer = window.matchMedia("(width < 50rem)");
+    let release = () => {};
+    const synchronize = () => {
+      release();
+      release = () => {};
+      const isChat = showChat && chatDrawer.matches;
+      const isToc = showToc && tocDrawer.matches;
+      const panel = isChat ? chatPaneRef.current : isToc ? tocPaneRef.current : null;
+      const trigger = isChat ? chatToggleRef.current : tocToggleRef.current;
+      if (!panel) return;
+      const controls = () => Array.from(panel.querySelectorAll<HTMLElement>(
+        "a[href], button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), summary, [tabindex]:not([tabindex='-1'])",
+      )).filter((element) => element.tabIndex >= 0 && !element.closest("[inert]") && element.getClientRects().length > 0 && getComputedStyle(element).visibility !== "hidden");
+      const focusFirst = () => (controls()[0] ?? panel).focus({ preventScroll: true });
+      const frame = requestAnimationFrame(() => {
+        if (!panel.contains(document.activeElement)) focusFirst();
+      });
+      const containFocus = (event: FocusEvent) => {
+        if (!panel.contains(event.target as Node)) focusFirst();
+      };
+      const containTab = (event: KeyboardEvent) => {
+        if (event.key !== "Tab" || event.defaultPrevented) return;
+        const items = controls();
+        const index = items.indexOf(document.activeElement as HTMLElement);
+        if (!items.length) { event.preventDefault(); return; }
+        if (event.shiftKey && index <= 0) {
+          event.preventDefault();
+          items[items.length - 1].focus();
+        } else if (!event.shiftKey && (index === -1 || index === items.length - 1)) {
+          event.preventDefault();
+          items[0].focus();
+        }
+      };
+      document.addEventListener("focusin", containFocus);
+      document.addEventListener("keydown", containTab);
+      release = () => {
+        cancelAnimationFrame(frame);
+        document.removeEventListener("focusin", containFocus);
+        document.removeEventListener("keydown", containTab);
+        if (trigger?.getClientRects().length) trigger.focus({ preventScroll: true });
+      };
+    };
+    synchronize();
+    chatDrawer.addEventListener("change", synchronize);
+    tocDrawer.addEventListener("change", synchronize);
+    return () => {
+      chatDrawer.removeEventListener("change", synchronize);
+      tocDrawer.removeEventListener("change", synchronize);
+      release();
+    };
+  }, [showChat, showToc]);
+
   // 三栏占比:左右栏宽全局持久化(跨课一致);中栏 flex-1 自适应
   const [panels, setPanels] = useState(() => {
     try {
@@ -108,6 +168,7 @@ function Reader({ course }: { course: CourseV2 }) {
   /** 答疑侧栏的进度适配器:当前节 + 跳节(引用侧「第N页」按钮沿用) */
   const jumpToPage = useCallback((n: number) => {
     setShowChat(false);
+    setShowToc(false);
     const scroller = scrollRef.current;
     if (scroller) scrollToSection(scroller, n, true);
   }, []);
@@ -186,226 +247,151 @@ function Reader({ course }: { course: CourseV2 }) {
   }, [course.title]);
 
   return (
-    /* 两区制:阅读面纸感从这里开始(挂 data-zone 后子树内语义变量自动换纸感值);
-       bg-background 盖住 body 的工具面光晕,否则冷灰光晕透底 */
-    <div className="flex h-full flex-col bg-background" data-zone="read">
-      {/* 顶栏(设计稿 .topbar):纸底 88% + blur + 底部纸纹线 */}
-      <header className="flex shrink-0 items-center gap-2 border-b border-border bg-[color:color-mix(in_srgb,var(--bg)_88%,transparent)] px-3 py-2 backdrop-blur-[8px] sm:px-5">
-        <Button asChild variant="ghost" className="min-h-10 shrink-0">
-          <Link to="/courses" viewTransition><ArrowLeft aria-hidden="true" /> 学习</Link>
+    <div className="course-reader">
+      <header className="course-reader-toolbar">
+        <Button asChild variant="ghost" className="course-reader-back">
+          <Link to="/courses" viewTransition aria-label="返回学习"><ArrowLeft aria-hidden="true" /> <span>返回学习</span></Link>
         </Button>
-        <p className="hidden min-w-0 flex-1 truncate text-sm text-muted-foreground sm:block">{course.title}</p>
-        <div className="ml-auto flex items-center gap-2">
+        <div className="course-reader-toolbar-title">
+          <p>{course.title}</p>
+          <span>{course.scenario} · {course.sections.length} 节</span>
+        </div>
+        <div className="course-reader-toolbar-actions">
+          <Button
+            ref={tocToggleRef}
+            type="button"
+            variant="ghost"
+            className="course-reader-toc-toggle"
+            aria-controls="reader-toc"
+            aria-expanded={showToc}
+            aria-label={showToc ? "关闭课程目录" : "打开课程目录"}
+            onClick={() => { setShowToc((open) => !open); setShowChat(false); }}
+          >
+            <List aria-hidden="true" /><span>目录</span>
+          </Button>
           <Button
             ref={chatToggleRef}
             type="button"
             variant="outline"
             aria-controls="reader-chat"
             aria-expanded={showChat}
-            className="min-h-10 lg:hidden"
-            onClick={() => setShowChat((open) => !open)}
+            aria-label={showChat ? "关闭 AI 答疑" : "打开 AI 答疑"}
+            className="course-reader-chat-toggle"
+            onClick={() => { setShowChat((open) => !open); setShowToc(false); }}
           >
-            {showChat ? <BookOpen aria-hidden="true" /> : <MessageSquare aria-hidden="true" />}
-            {showChat ? "返回阅读" : "答疑"}
+            <MessageSquare aria-hidden="true" /><span>AI 答疑</span>
           </Button>
         </div>
       </header>
-      {/* 2px 赭石阅读进度条(设计稿 .progress,贴顶):宽度派生自现有滚动 spy 的
-          active 节游标,纯展示,不新增状态/监听 */}
-      <div className="h-0.5 shrink-0 bg-[color:var(--line)]" aria-hidden="true">
-        <div
-          className="h-full bg-primary transition-[width] duration-500 ease-out"
-          style={{
-            width: `${course.sections.length ? ((active + 1) / course.sections.length) * 100 : 0}%`,
-          }}
-        />
+      <div className="course-reader-progress" aria-hidden="true">
+        <div style={{ width: `${course.sections.length ? ((active + 1) / course.sections.length) * 100 : 0}%` }} />
       </div>
-      <div className="route-content relative isolate flex min-h-0 flex-1 overflow-hidden">
-        {/* 划词提问:选中正文浮出「问 AI 老师」+ 面板提示条(防系统悬浮窗遮盖)——
-            都走可编辑预填:模板进输入框,用户补一句自己的话再 Enter 发 */}
+      <div className="course-reader-workspace">
         <SelectionAsk
           articleRef={articleRef}
           onSelected={setSelTerm}
           onAsk={(q) => {
             setShowChat(true);
+            setShowToc(false);
             setPrefill(q);
             setSelTerm(null);
           }}
         />
-        {/* 节目录 */}
+        {showToc && <button type="button" className="course-reader-panel-scrim course-reader-toc-scrim" aria-label="关闭课程目录" onClick={() => setShowToc(false)} />}
         <nav
+          ref={tocPaneRef}
+          id="reader-toc"
           aria-label="课程目录"
+          data-open={showToc}
           style={{ width: panels.toc }}
-          className="hidden max-w-[22%] shrink-0 flex-col gap-0.5 overflow-y-auto border-r border-border p-3.5 xl:flex"
+          className="course-reader-toc"
+          onKeyDown={(event) => {
+            if (event.key === "Escape" && showToc) { setShowToc(false); event.stopPropagation(); }
+          }}
         >
-          <p className="mb-2.5 px-2.5 font-mono text-[11px] tracking-widest text-muted-foreground">目录</p>
-          {course.sections.map((s, i) => (
-            <button
-              key={s.id}
-              type="button"
-              onClick={() => jumpToPage(i)}
-              aria-current={active === i ? "location" : undefined}
-              className={cn(
-                "relative rounded-[10px] px-2.5 py-[9px] text-left text-[13px] leading-6 text-muted-foreground outline-none transition-colors hover:bg-card/60 focus-visible:ring-[3px] focus-visible:ring-ring/40",
-                active === i && "font-semibold text-foreground",
-              )}
-              title={s.heading}
-            >
-              {/* 滑动指示 pill:layoutId 让高亮在节间平滑迁移(motion FLIP)。
-                  纸卡浮起形态(设计稿 .it.cur):纸底 + inset 纸纹边线 + 柔影 + 左 3px 赭石游标 */}
-              {active === i && (
-                <motion.span
-                  layoutId="toc-pill"
-                  className="absolute inset-0 rounded-[10px] bg-card shadow-[inset_0_0_0_1px_var(--line),0_2px_10px_rgba(51,48,42,0.05)]"
-                  transition={{ duration: 0.25, ease: [0.22, 0.9, 0.3, 1] }}
-                >
-                  <span className="absolute top-[9px] bottom-[9px] left-0 w-[3px] rounded-full bg-primary" />
-                </motion.span>
-              )}
-              <span className="relative flex items-baseline gap-2">
-                <span
-                  className={cn(
-                    "font-mono text-[10.5px] tabular-nums",
-                    active === i ? "text-primary" : "text-muted-foreground/70",
-                  )}
-                >
-                  {String(i + 1).padStart(2, "0")}
-                </span>
-                <span className="min-w-0 truncate">{s.heading}</span>
-              </span>
-            </button>
-          ))}
+          <div className="course-reader-toc-heading"><h2>本课目录</h2><span>{course.sections.length} 节</span><Button type="button" variant="ghost" size="icon-sm" aria-label="关闭目录" className="course-reader-toc-close" onClick={() => setShowToc(false)}><X aria-hidden="true" /></Button></div>
+          <div className="course-reader-toc-items">
+            {course.sections.map((section, index) => (
+              <button
+                key={section.id}
+                type="button"
+                onClick={() => jumpToPage(index)}
+                aria-current={active === index ? "location" : undefined}
+                className={cn("course-reader-toc-item", active === index && "is-current")}
+              >
+                <span className="course-reader-section-number">{String(index + 1).padStart(2, "0")}</span>
+                <span>{section.heading}</span>
+              </button>
+            ))}
+          </div>
+          <div className="course-reader-toc-footnote"><BookOpen size={16} aria-hidden="true" /><p>选中正文可提问。阅读位置会自动保存，下次打开继续学习。</p></div>
         </nav>
-
-        {/* 左手柄:拖拽调目录宽,双击复位 */}
         <ColResizeHandle
           label="目录栏宽"
-          className="xl:flex"
-          onDelta={(dx) =>
-            setPanels((p) => ({ ...p, toc: clampW(p.toc + dx, 160, 400) }))
-          }
-          onReset={() => setPanels((p) => ({ ...p, toc: DEFAULT_PANELS.toc }))}
+          className="course-reader-toc-resize"
+          onDelta={(dx) => setPanels((panels) => ({ ...panels, toc: clampW(panels.toc + dx, 160, 400) }))}
+          onReset={() => setPanels((panels) => ({ ...panels, toc: DEFAULT_PANELS.toc }))}
         />
-
-        <main className={cn("flex min-w-0 flex-1 flex-col", showChat && "invisible lg:visible")}>
-          {course.sections.length > 0 && (
-            <div className="flex shrink-0 items-center gap-2 border-b border-border px-4 py-2 xl:hidden">
-              <label htmlFor="reader-section" className="shrink-0 text-sm text-muted-foreground">目录</label>
-              <select
-                id="reader-section"
-                value={Math.min(active, course.sections.length - 1)}
-                onChange={(event) => jumpToPage(Number(event.target.value))}
-                className="h-10 min-w-0 flex-1 rounded-md border border-border bg-card px-2 text-sm text-foreground"
-              >
-                {course.sections.map((section, index) => (
-                  <option key={section.id} value={index}>{index + 1}. {section.heading}</option>
-                ))}
-              </select>
-            </div>
-          )}
+        <main className="course-reader-main">
           {invite && (
-            <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-[color:var(--warn-line)] bg-[color:var(--warn-bg)] px-4 py-2">
-              <Sparkles size={14} className="shrink-0 text-[color:var(--warn-ink)]" aria-hidden="true" />
-              <span className="mr-auto text-sm text-[color:var(--warn-ink)]">这节课学完了，沉淀为笔记？</span>
-              <Button size="sm" asChild>
-                <Link to={`/courses/${course.id}?sink=1`} viewTransition>生成笔记草稿</Link>
-              </Button>
+            <div className="course-reader-completion-invite">
+              <NotebookPen size={17} aria-hidden="true" />
+              <span>这节课学完了，沉淀为笔记？</span>
+              <Button size="sm" asChild><Link to={`/courses/${course.id}?sink=1`} viewTransition>生成笔记草稿</Link></Button>
               <Button variant="ghost" size="sm" onClick={() => setInvite(false)}>稍后</Button>
             </div>
           )}
-          <div ref={scrollRef} onScroll={onScroll} className="relative min-h-0 flex-1 overflow-y-auto">
-            <article ref={articleRef} className="mx-auto max-w-2xl px-4 py-8 font-reading sm:px-8 sm:py-12 [text-autospace:normal]">
-              <header className="mb-10">
-                <p className="font-mono text-xs tracking-widest text-primary">{course.scenario} · 书页版</p>
-                <h1 className="mt-2 text-3xl font-semibold break-words sm:text-4xl">{course.title}</h1>
-              </header>
-              {course.sections.map((s, i) => (
-                <section key={s.id} id={`sec-${i}`} data-sec className="mb-12 scroll-mt-6">
-                  <h2 className={cn(
-                    "mb-4 flex items-baseline gap-2.5 border-b border-border pb-2 text-xl font-medium tracking-tight transition-colors",
-                    active === i && "border-primary/55",
-                  )}>
-                    <span className="font-mono text-sm text-primary">{String(i + 1).padStart(2, "0")}</span>
-                    {s.heading}
-                  </h2>
-                  <Blocks
-                    blocks={s.blocks}
-                    courseId={course.id}
-                    sectionId={s.id}
-                    onAskTutor={onAskTutor}
-                  />
+          <div ref={scrollRef} onScroll={onScroll} className="course-reader-scroll">
+            <article ref={articleRef} className="course-reader-prose">
+              <header className="course-reader-document-heading"><h1>{course.title}</h1><p>{course.scenario} · 共 {course.sections.length} 节</p></header>
+              {course.sections.map((section, index) => (
+                <section key={section.id} id={`sec-${index}`} data-sec className="course-reader-section">
+                  <h2><span>{String(index + 1).padStart(2, "0")}</span>{section.heading}</h2>
+                  <Blocks blocks={section.blocks} courseId={course.id} sectionId={section.id} onAskTutor={onAskTutor} />
                 </section>
               ))}
               <EvidencePanel course={course} />
-              {/* 来源清单:正文「源[N]」锚点按实际来源 id 跳转,旧课回落列表序号。
-                  不进 sections 数组——TOC/学完进度/深链语义全部不受影响 */}
               {(course.meta.sources?.length ?? 0) > 0 && (
-                <section id="sources" data-sec className="mb-12 scroll-mt-6">
-                  <h2 className="mb-4 border-b border-border pb-2 text-lg font-medium tracking-tight text-muted-foreground">
-                    来源
-                  </h2>
-                  <ol className="space-y-2">
-                    {course.meta.sources!.map((s, i) => (
-                      <li key={i} id={`src-${s.id ?? i + 1}`} className="scroll-mt-16 rounded-lg p-1.5">
-                        <span className="mr-1.5 font-mono text-sm text-primary">[{s.id ?? i + 1}]</span>
-                        <a
-                          href={s.url}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="text-[15px] text-muted-foreground underline decoration-dotted underline-offset-4 transition-colors hover:text-primary hover:decoration-solid"
-                          title={s.url}
-                        >
-                          {s.title}
-                        </a>
-                        {/* 完整显示(truncate 会截断长 URL 引发「链接没给全」的困惑;折行给全) */}
-                        <span className="block pl-7 text-xs break-all text-muted-foreground">{s.url}</span>
+                <section id="sources" className="course-reader-sources">
+                  <h2>来源</h2>
+                  <ol>
+                    {course.meta.sources!.map((source, index) => (
+                      <li key={index} id={`src-${source.id ?? index + 1}`}>
+                        <span>[{source.id ?? index + 1}]</span>
+                        <div><a href={source.url} target="_blank" rel="noopener noreferrer">{source.title}</a><p>{source.url}</p></div>
                       </li>
                     ))}
                   </ol>
                 </section>
               )}
               <LearningQuestions courseId={course.id} sections={course.sections} />
-              <footer className="mt-14 border-t border-border pt-8 text-center">
-                <Button onClick={onDone}>✅ 学完了,打卡</Button>
-                {doneState && (
-                  <p
-                    className={cn(
-                      "mt-3 text-[13px]",
-                      doneState.ready ? "text-success" : "text-muted-foreground",
-                    )}
-                  >
-                    ✓ 已打卡 · 检查点通过 {doneState.checkpoints_passed}/
-                    {doneState.checkpoints_total}
-                    {!doneState.ready && " — 通过全部检查点后,这里会邀请你沉淀为 vault 笔记"}
-                  </p>
-                )}
+              <footer className="course-reader-done">
+                <div><h2>本课阅读结束</h2><p>复述要点，再留下这次学习记录。</p></div>
+                <Button onClick={onDone}><Check size={16} aria-hidden="true" />学完了，打卡</Button>
+                {doneState && <p role="status" className={cn("course-reader-done-status", doneState.ready && "text-success")}><Check size={15} aria-hidden="true" />已打卡 · 检查点通过 {doneState.checkpoints_passed}/{doneState.checkpoints_total}{!doneState.ready && "，通过全部检查点后可生成笔记草稿。"}</p>}
               </footer>
             </article>
           </div>
         </main>
-
-        {/* 右手柄:拖拽调答疑宽(向左拖=变宽),双击复位 */}
         <ColResizeHandle
           label="答疑栏宽"
-          className="lg:flex"
-          onDelta={(dx) =>
-            setPanels((p) => ({ ...p, chat: clampW(p.chat - dx, 260, 560) }))
-          }
-          onReset={() => setPanels((p) => ({ ...p, chat: DEFAULT_PANELS.chat }))}
+          className="course-reader-chat-resize"
+          onDelta={(dx) => setPanels((panels) => ({ ...panels, chat: clampW(panels.chat - dx, 260, 560) }))}
+          onReset={() => setPanels((panels) => ({ ...panels, chat: DEFAULT_PANELS.chat }))}
         />
-
-        {/* 答疑 */}
+        {showChat && <button type="button" className="course-reader-panel-scrim course-reader-chat-scrim" aria-label="关闭答疑" onClick={() => setShowChat(false)} />}
         <div
+          ref={chatPaneRef}
           id="reader-chat"
           data-open={showChat}
           style={{ width: panels.chat }}
           onKeyDown={(event) => {
-            if (event.key !== "Escape" || !showChat || !window.matchMedia("(width < 64rem)").matches) return;
+            if (event.key !== "Escape" || !showChat || !window.matchMedia("(width < 75rem)").matches) return;
             if (event.defaultPrevented || event.nativeEvent.isComposing) return;
             setShowChat(false);
             chatToggleRef.current?.focus();
           }}
-          className="reader-chat flex min-w-0 shrink-0 flex-col bg-background max-lg:absolute max-lg:inset-0 max-lg:w-full! lg:max-w-[38%]"
+          className="course-reader-assistant-pane"
         >
           <ChatPanel
             course={course}
@@ -414,17 +400,8 @@ function Reader({ course }: { course: CourseV2 }) {
             onSeedConsumed={() => setChatSeed(null)}
             prefill={prefill}
             onPrefillConsumed={() => setPrefill(null)}
-            selectionAsk={
-              selTerm
-                ? {
-                    text: selTerm,
-                    onAsk: () => {
-                      setPrefill(selQuestion(selTerm));
-                      setSelTerm(null);
-                    },
-                  }
-                : null
-            }
+            onClose={() => { setShowChat(false); chatToggleRef.current?.focus(); }}
+            selectionAsk={selTerm ? { text: selTerm, onAsk: () => { setPrefill(selQuestion(selTerm)); setSelTerm(null); } } : null}
           />
         </div>
       </div>
@@ -518,15 +495,15 @@ function SelectionAsk({
         setPos(null);
         if (sel) onAsk(selQuestion(sel));
       }}
-      className="anim-drop fixed z-50 -translate-x-1/2 -translate-y-[calc(100%+8px)] rounded-full border border-primary/40 bg-card px-3 py-1.5 text-xs font-medium text-primary shadow-(--shadow-paper) outline-none transition-colors hover:bg-primary/10 focus-visible:ring-[3px] focus-visible:ring-ring/40"
+      className="course-reader-selection-ask"
     >
-      💬 问 AI 老师
+      <MessageSquare size={15} aria-hidden="true" /> 问 AI 老师
     </button>
   );
 }
 
 /** 三栏手动占比(2026-11-17):左右两栏可拖拽调宽,全局持久化(跨课一致),双击手柄复位。
- *  中栏 flex-1 自适应;正文本身保持 max-w-2xl 居中(阅读宽度是刻意设计)。 */
+ *  中栏 flex-1 自适应;正文本身保持约 38 个汉字行宽居中。 */
 const DEFAULT_PANELS = { toc: 224, chat: 320 };
 const PANELS_KEY = "reader-panels";
 const clampW = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
@@ -580,9 +557,9 @@ function ColResizeHandle({
       }}
       title={`${label}:拖拽调宽,双击复位`}
       className={cn(
-        "hidden w-2 shrink-0 cursor-col-resize justify-center focus-visible:bg-primary/25",
+        "course-reader-resize",
         className,
-        dragging ? "bg-primary/25" : "hover:bg-primary/20",
+        dragging && "is-dragging",
       )}
     >
       <span

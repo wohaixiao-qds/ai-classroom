@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light" />
+    <title>AI 课堂 · 全站重设计提案</title>
+    <link rel="stylesheet" href="styles.css" />
+    <link rel="stylesheet" href="pages-library.css" />
+    <link rel="stylesheet" href="pages-reading.css" />
+  </head>
+  <body>
+    <a class="skip-link" href="#main-content">跳到页面内容</a>
+    <header class="proposal-bar" aria-label="设计提案工具栏">
+      <div class="proposal-label"><span class="proposal-dot"></span><strong>全站重设计</strong><span>交互样稿 · 未连接业务写入</span></div>
+      <div class="proposal-tools">
+        <label for="page-select" class="sr-only">预览页面</label>
+        <select id="page-select">
+          <option value="library">学习与书架</option><option value="book">书内目录</option>
+          <option value="course">课程详情</option><option value="studio">生成中心</option>
+          <option value="eval">运行观测</option><option value="evidence">人工抽查</option>
+          <option value="reader">阅读与答疑</option><option value="preview">候选只读验课</option>
+          <option value="system">设计规则与组件</option>
+        </select>
+        <button class="proposal-link" data-page="system">设计说明</button>
+      </div>
+    </header>
+    <div class="app-frame" id="app-frame">
+      <aside class="app-sidebar" aria-label="应用导航">
+        <button class="brand" data-page="library"><span class="brand-mark" aria-hidden="true"></span><span>AI 课堂</span></button>
+        <div class="nav-section-label">学习空间</div>
+        <nav id="primary-navigation">
+          <button class="nav-link" data-page="library"><span data-icon="library"></span><span>学习</span></button>
+          <button class="nav-link" data-page="studio"><span data-icon="sparkles"></span><span>生成中心</span></button>
+          <button class="nav-link" data-page="eval"><span data-icon="activity"></span><span>观测</span></button>
+        </nav>
+        <div class="sidebar-context" id="sidebar-context"></div>
+        <div class="sidebar-bottom"><span class="local-mark"></span><div><strong>个人学习空间</strong><span>从理解，到能够解释</span></div></div>
+      </aside>
+      <main class="app-main" id="main-content" tabindex="-1"></main>
+    </div>
+    <dialog id="preview-dialog" aria-labelledby="dialog-title"><div id="dialog-content"></div></dialog>
+    <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+    <script type="module" src="app.js"></script>
+  </body>
+</html>

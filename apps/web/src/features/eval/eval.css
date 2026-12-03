@@ -1,0 +1,24 @@
+.eval-overview-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 24px; align-items: start; margin-bottom: 36px; }
+.eval-overview-panel { min-width: 0; padding: 24px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--card); }
+.eval-overview-panel > div:first-child { padding-bottom: 16px; margin-bottom: 0; border-bottom: 1px solid var(--line); }
+.eval-metrics { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.eval-metric { min-width: 0; padding: 20px 16px 20px 0; border-bottom: 1px solid var(--line); }
+.eval-metric:nth-child(even) { padding-left: 20px; padding-right: 0; }
+.eval-metric-value { margin-top: 8px; font-size: 23px; font-weight: 550; line-height: 1.5; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.eval-metric-value--text { font-size: 15px; line-height: 1.8; }
+.eval-context { padding-top: 20px; font-size: 13px; }
+.eval-stage-tabs { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); border: 1px solid var(--line); border-radius: 12px 12px 0 0; background: var(--card); overflow: hidden; }
+.eval-stage-tabs > button { justify-content: flex-start; border-bottom: 2px solid transparent; }
+.eval-stage-tabs > button[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent); border-bottom-color: var(--accent); }
+.eval-traces { border: 1px solid var(--line); border-top: 0; border-radius: 0 0 12px 12px; overflow: hidden; background: var(--card); }
+.eval-traces > .eval-trace { border: 0; border-bottom: 1px solid var(--line); border-radius: 0; box-shadow: none; }
+.eval-traces > .eval-trace:last-child { border-bottom: 0; }
+.eval-traces > .eval-trace > button { padding: 20px; }
+@media (max-width: 1199px) { .eval-overview-grid { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 599px) {
+  .eval-overview-panel { padding: 20px; }
+  .eval-stage-tabs { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .eval-metric-value { font-size: 20px; }
+  .eval-metric-value--text { font-size: 14px; }
+  .eval-metric:nth-child(even) { padding-left: 16px; }
+}

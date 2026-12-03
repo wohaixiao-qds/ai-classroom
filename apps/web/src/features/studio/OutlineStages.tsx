@@ -1,4 +1,4 @@
-import { ArrowDown, ArrowRight, Check, Circle, FileText, ListTree, LoaderCircle, LockKeyhole, MessageSquare, Search, ShieldCheck, TriangleAlert } from "lucide-react";
+import { Check, Circle, FileText, ListTree, LoaderCircle, LockKeyhole, MessageSquare, Search, ShieldCheck, TriangleAlert } from "lucide-react";
 
 import type { components } from "../../types/api.gen";
 
@@ -19,42 +19,25 @@ export function OutlineStages({ detail }: { detail: Detail }) {
   const title = active ? `${STAGES.find((stage) => stage.key === active.work_key)?.title ?? "大纲规划"}中`
     : reviewPassed ? "目录独立审查通过" : blocked ? "等待处理具体问题" : "等待开始或接续";
 
-  return <section aria-label="生成阶段图" className="space-y-4">
-    <div><h4 className="text-base font-semibold">生成进度</h4><p className="mt-1 text-sm text-muted-foreground">跟随实际工作节点更新。先规划大纲，再由你审阅；正文尚未生成。</p></div>
-    <div className="grid min-w-0 gap-3 lg:grid-cols-[minmax(0,1.5fr)_auto_minmax(0,1fr)]">
-      <div className="min-w-0 overflow-hidden rounded-2xl border border-primary/30 bg-primary/5">
-        <details open className="group">
-          <summary className="flex min-h-20 cursor-pointer items-center gap-3 p-4 sm:p-5">
-            <span className="flex size-11 shrink-0 items-center justify-center rounded-xl bg-primary/10 text-primary">{active ? <LoaderCircle aria-hidden="true" className="motion-safe:animate-spin" size={23} /> : blocked ? <TriangleAlert aria-hidden="true" size={23} /> : <ListTree aria-hidden="true" size={23} />}</span>
-            <span className="min-w-0 flex-1"><span className="block font-semibold">1 · 大纲规划</span><span role="status" className="mt-1 block text-sm text-muted-foreground">{title}</span></span>
-            <ArrowDown size={16} aria-hidden="true" className="shrink-0 text-muted-foreground transition-transform group-open:rotate-180 motion-reduce:transition-none" />
-          </summary>
-          <ol className="space-y-0 border-t border-primary/15 px-4 py-4 sm:px-5">{STAGES.map((stage, index) => {
-            const work = detail.work_items.find((item) => item.work_key === stage.key);
-            const current = Boolean(active && active.work_key === stage.key);
-            const complete = work?.status === "accepted";
-            const needsRepair = work && ["blocked", "needs_revision", "retry_wait"].includes(work.status);
-            const unavailable = stage.key === "outline_preview";
-            const state = complete ? "已完成" : current ? "正在执行" : unavailable ? "尚未开放"
-              : work?.status === "awaiting_review" ? "已提交待审" : needsRepair ? "需修订或接续" : "等待前序完成";
-            const Icon = complete ? Check : current ? LoaderCircle : unavailable ? LockKeyhole : needsRepair ? TriangleAlert : Circle;
-            return <li key={stage.key} className="relative flex min-w-0 gap-3 pb-5 last:pb-0">
-              {index < STAGES.length - 1 && <span aria-hidden="true" className="absolute left-[11px] top-6 h-[calc(100%-1rem)] border-l border-border" />}
-              <span className={`relative z-10 mt-0.5 flex size-6 shrink-0 items-center justify-center rounded-full ${complete ? "bg-primary text-primary-foreground" : current ? "bg-primary/15 text-primary" : "bg-card text-muted-foreground"}`}><Icon aria-hidden="true" size={14} className={current ? "motion-safe:animate-spin" : ""} /></span>
-              <div className="min-w-0 flex-1"><div className="flex flex-wrap items-center gap-x-3 gap-y-1"><p className="text-sm font-medium">{stage.title}</p><span className={`text-xs ${current ? "text-primary" : needsRepair ? "text-warning" : "text-muted-foreground"}`}>{state}</span></div><p className="mt-1 text-xs leading-6 text-muted-foreground">{stage.description}</p>{needsRepair && <p className="mt-1 text-xs leading-6 text-warning">{findings.some((finding) => finding.responsible_work_key === stage.key) ? "具体问题已列在目录下方，按负责节点修订。" : work?.stop_code ?? "查看下方停止原因与合法下一步。"}</p>}</div>
-            </li>;
-          })}</ol>
-        </details>
-        {active && <div aria-hidden="true" className="h-1 bg-primary/20 motion-safe:animate-pulse" />}
-      </div>
-      <div aria-hidden="true" className="flex items-center justify-center text-muted-foreground"><ArrowRight size={20} className="hidden lg:block" /><ArrowDown size={20} className="lg:hidden" /></div>
-      <div className="min-w-0 rounded-2xl border border-dashed border-border bg-muted/20 p-4 sm:p-5">
-        <div className="flex items-center gap-3"><span className="flex size-11 shrink-0 items-center justify-center rounded-xl bg-muted text-muted-foreground"><FileText size={23} aria-hidden="true" /></span><div><h5 className="font-semibold">2 · 章节生成</h5><p className="mt-1 text-sm text-muted-foreground">尚未开放</p></div></div>
-        <p className="mt-4 text-sm leading-7 text-muted-foreground">大纲通过完整验收并由你确认后，后续才提供章节生成。各章将收在这一阶段内，按需展开。</p>
-        <button type="button" disabled className="mt-4 inline-flex min-h-11 items-center gap-2 rounded-lg border border-border px-3 text-sm text-muted-foreground disabled:cursor-not-allowed"><LockKeyhole size={15} aria-hidden="true" />章节生成尚未开放</button>
-      </div>
-    </div>
-    {reviewPassed && <p className="text-sm leading-7 text-primary">目录独立审查已通过，可直接阅读下方完整目录。单课契约映射与最终用户确认尚未开放，大纲规划仍未全部完成。</p>}
-    {(blocked || detail.reconcile_attempt) && <p role="status" className="rounded-lg bg-warning/10 p-3 text-sm leading-7">{detail.next_step}</p>}
+  return <section aria-label="生成阶段图" className="studio-stages">
+    <div className="flex flex-wrap items-center justify-between gap-2"><h3 className="text-sm font-medium">大纲规划</h3><p role="status" className="text-sm text-muted-foreground">{title}</p></div>
+    <ol className="studio-stage-track">{STAGES.map((stage) => {
+      const work = detail.work_items.find((item) => item.work_key === stage.key);
+      const current = Boolean(active && active.work_key === stage.key);
+      const complete = work?.status === "accepted";
+      const needsRepair = Boolean(work && ["blocked", "needs_revision", "retry_wait"].includes(work.status));
+      const unavailable = stage.key === "outline_preview" && !complete && !current;
+      const state = complete ? "已完成" : current ? "正在执行" : unavailable ? "尚未开放"
+        : work?.status === "awaiting_review" ? "已提交待审" : needsRepair ? "需修订或接续" : "等待前序";
+      const Icon = complete ? Check : current ? LoaderCircle : unavailable ? LockKeyhole : needsRepair ? TriangleAlert : Circle;
+      return <li key={stage.key} data-state={complete ? "complete" : current ? "active" : needsRepair ? "warning" : "pending"} aria-current={current ? "step" : undefined} title={stage.description}>
+        <span className="studio-stage-icon"><Icon aria-hidden="true" size={15} className={current ? "motion-safe:animate-spin" : ""} /></span>
+        <strong>{stage.title}</strong><span className="studio-stage-state">{state}</span>
+        {needsRepair && <p className="text-xs leading-6 text-warning">{findings.some((finding) => finding.responsible_work_key === stage.key) ? "具体问题见目录下方" : work?.stop_code ?? "查看运行记录"}</p>}
+      </li>;
+    })}</ol>
+    {reviewPassed && <p className="studio-stage-notice">可展开下方完整目录。单课契约映射和最终用户确认尚未开放，大纲规划仍未全部完成。</p>}
+    {(blocked || detail.reconcile_attempt) && <p role="status" className="studio-stage-warning">{detail.next_step}</p>}
+    <div className="studio-next-stage"><FileText size={18} aria-hidden="true" /><div><strong>章节生成</strong><p>大纲通过完整验收并由你确认后开放。</p></div><button type="button" disabled><LockKeyhole size={14} aria-hidden="true" />尚未开放</button></div>
   </section>;
 }

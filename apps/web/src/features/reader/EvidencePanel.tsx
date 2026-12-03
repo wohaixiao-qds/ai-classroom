@@ -1,3 +1,4 @@
+import { FileCheck2 } from "lucide-react";
 import type { CourseV2, EvidenceItem } from "../../types/csl";
 
 const SUPPORT_LABEL: Record<EvidenceItem["support"], string> = {
@@ -21,9 +22,9 @@ export function EvidencePanel({ course }: { course: CourseV2 }) {
   const review = course.meta.publication_review;
 
   return (
-    <section className="mb-10 rounded-[12px] border border-border bg-card p-4" aria-label="原文依据">
-      <h2 className="text-base font-medium">内容审查与原文依据</h2>
-      <p className="mt-2 text-sm">
+    <section className="reader-evidence" aria-label="原文依据">
+      <h2><FileCheck2 size={21} aria-hidden="true" />内容审查与原文依据</h2>
+      <p className="reader-evidence-status">
         {review?.status === "program_passed"
           ? `程序核验通过 · ${new Date(review.reviewed_at).toLocaleDateString()}`
           : review?.status === "model_reviewed"
@@ -31,31 +32,29 @@ export function EvidencePanel({ course }: { course: CourseV2 }) {
             : review?.status === "blocked" ? "审查未通过 · 草稿"
               : review?.status === "unreviewed" ? "审查未完成 · 草稿" : "历史课程 · 尚未按新规则审查"}
       </p>
-      <p className="mt-1 text-xs text-muted-foreground">
+      <p className="reader-evidence-description">
         程序核验覆盖结构、证据关联与原文快照一致性；模型意见仅作诊断，不代表人工复核或事实绝对正确。
       </p>
-      <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
+      <p className="reader-evidence-description">
         以下是各节写作时关联的原文。摘录定位确认出处，原料模型初审与正文审校分别进行。
       </p>
-      <div className="mt-3 divide-y divide-border">
+      <div className="reader-evidence-sections">
         {sections.map((section) => (
-          <details key={section.id} className="py-3">
-            <summary className="cursor-pointer text-sm font-medium">
-              {section.heading} · {section.refs.length} 条依据
-            </summary>
-            <p className="mt-2 text-xs text-muted-foreground">{review?.status === "program_passed" ? "正文已通过程序核验，模型意见仅作诊断" : review?.status === "model_reviewed" ? "正文已完成自动语义审查" : "正文改写尚待审校"}</p>
-            <ul className="mt-3 space-y-4">
+          <details key={section.id}>
+            <summary>{section.heading}<span>{section.refs.length} 条依据</span></summary>
+            <p className="reader-evidence-description">{review?.status === "program_passed" ? "正文已通过程序核验，模型意见仅作诊断" : review?.status === "model_reviewed" ? "正文已完成自动语义审查" : "正文改写尚待审校"}</p>
+            <ul>
               {section.refs.map((item) => {
                 const source = course.meta.sources?.find((s, i) => (s.id ?? i + 1) === item.source_id);
                 return (
                   <li key={item.id} className="min-w-0 text-sm">
-                    <p>{item.point}</p>
+                    <p className="reader-evidence-point">{item.point}</p>
                     {item.quote && (
-                      <blockquote className="mt-1 border-l-2 border-border pl-3 text-muted-foreground [overflow-wrap:anywhere]">
+                      <blockquote>
                         {item.quote}
                       </blockquote>
                     )}
-                    <div className="mt-1 flex flex-wrap gap-x-3 gap-y-1 text-xs text-muted-foreground">
+                    <div className="reader-evidence-meta">
                       {source && (
                         <a className="text-primary underline decoration-dotted [overflow-wrap:anywhere]"
                           href={source.url} target="_blank" rel="noopener noreferrer">
@@ -65,7 +64,7 @@ export function EvidencePanel({ course }: { course: CourseV2 }) {
                       <span>{item.quote_status === "matched" ? "摘录已定位" : "摘录待核对"}</span>
                       <span>{SUPPORT_LABEL[item.support]}</span>
                     </div>
-                    {item.reason && <p className="mt-1 text-xs text-muted-foreground">{item.reason}</p>}
+                    {item.reason && <p className="reader-evidence-description">{item.reason}</p>}
                   </li>
                 );
               })}

@@ -3,7 +3,7 @@
  *  旧「一页平铺所有大纲卡」换成了真实书架隐喻——目录细节下沉到书页层。 */
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
-import { BookOpen, CircleCheck, LibraryBig, LoaderCircle, Play, RotateCcw, Route, SquarePen } from "lucide-react";
+import { ArrowLeft, ArrowRight, ArrowUpRight, BookOpen, Bookmark, Check, ChevronDown, ChevronRight, CircleCheck, ExternalLink, FileText, ListTree, LoaderCircle, NotebookPen, Plus, RotateCcw, Route, SquarePen } from "lucide-react";
 
 import { KindIcon } from "../../components/KindIcon";
 import { PageError, PageLoading } from "../../components/PageState";
@@ -23,6 +23,8 @@ import { fetchAllCourses } from "../../lib/learningPath";
 import { useCatalog } from "../../hooks/useCatalog";
 import type { components } from "../../types/api.gen";
 import { courseUnits, isV2, type AnyCourse } from "../../types/csl";
+import { BookCover } from "./BookCover";
+import "./library.css";
 
 type CompletionState = components["schemas"]["CompletionState"];
 type NoteDraft = components["schemas"]["NoteDraft"];
@@ -63,21 +65,6 @@ interface ShelfBook {
     course_file_ids?: string[];
     prep_status?: string | null;
   }[];
-}
-
-/** 立体书封布面渐变(两区制规范 §5.1,library.html v2):亮→深两档,按名字哈希取,同书恒色 */
-const COVER_GRADS = [
-  ["#5462dd", "#2b3588"],
-  ["#3e8f76", "#1e5c4a"],
-  ["#b9792e", "#7a4a16"],
-  ["#7d8394", "#474b5e"],
-];
-
-function coverGrad(name: string): string {
-  let h = 0;
-  for (let i = 0; i < name.length; i++) h = (h * 31 + name.charCodeAt(i)) >>> 0;
-  const [a, b] = COVER_GRADS[h % COVER_GRADS.length]!;
-  return `linear-gradient(160deg, ${a} 0%, ${b} 100%)`;
 }
 
 export function LibraryPage() {
@@ -140,129 +127,83 @@ export function LibraryPage() {
     .filter((c) => c.prog !== null);
 
   return (
-    <div className="workspace-page">
-      <header className="workspace-header">
+    <div className="workspace-page library-page">
+      <header className="workspace-header library-page-header">
         <div>
           <h1 className="workspace-title">学习</h1>
-          <p className="workspace-description">继续上次的课程，复习到期内容，或从书架选一本书。</p>
+          <p className="workspace-description">回到正在读的内容，也给到期的知识留一点时间。</p>
         </div>
+        <Button asChild><Link to="/studio"><Plus size={17} aria-hidden="true" />创建学习计划</Link></Button>
       </header>
 
-      {/* 今日横条:断点继续学 + 到期复习(原学习台独有职责,合一后置顶常驻) */}
       {(continuing.length > 0 || (due && due.items.length > 0)) && (
-        <section aria-label="今日学习" className="mb-8 grid grid-cols-1 gap-4 lg:grid-cols-[1.5fr_1fr]">
-          {continuing.length > 0 &&
-            (() => {
-              const c = continuing[0];
-              return (
-                <div className="flex min-w-0 items-center justify-between gap-4 rounded-2xl border border-border bg-card p-4 shadow-(--shadow-1)">
-                  <div className="flex min-w-0 items-center gap-4">
-                    {/* 迷你书封(library.html .mini):竖排书名,布面渐变按课名哈希 */}
-                    <div className="book-cover book-cover--mini p-1.5" style={{ background: coverGrad(c.title) }}>
-                      <i className="mx-auto max-h-full overflow-hidden font-display text-[9px] leading-[1.3] tracking-wide text-white/90 [writing-mode:vertical-rl]">
-                        {c.title}
-                      </i>
-                    </div>
-                    <div className="min-w-0">
-                      <p className="mb-1 flex items-center gap-1 font-mono text-[11px] tracking-[0.14em] text-muted-foreground">
-                        <Play size={11} />
-                        继续读{continuing.length > 1 ? ` · ${continuing.length} 门进行中` : ""}
-                      </p>
-                      <p className="truncate text-[15px] font-semibold">{c.title}</p>
-                      <p className="mt-0.5 font-mono text-xs text-muted-foreground">
-                        上次读到第 {(c.prog!.sec ?? 0) + 1} 节
-                      </p>
-                    </div>
+        <section aria-label="今日学习" className={cn("library-today", !(continuing.length > 0 && due && due.items.length > 0) && "library-today--single")}>
+          {continuing.length > 0 && (() => {
+            const c = continuing[0];
+            return (
+              <article className="library-surface library-resume">
+                <div className="library-resume__copy">
+                  <div className="library-section-label"><Bookmark size={16} aria-hidden="true" /><h2>继续阅读</h2>{continuing.length > 1 && <span className="text-muted-foreground">· {continuing.length} 门进行中</span>}</div>
+                  <h3>{c.title}</h3>
+                  <p>上次读到第 {(c.prog!.sec ?? 0) + 1} 节。阅读位置已保存，可以接着读，也可以回看课程目录。</p>
+                  <div className="library-actions">
+                    <Button asChild><Link to={`/read/${c.id}?section=${(c.prog!.sec ?? 0) + 1}`} viewTransition>继续阅读<ArrowRight size={16} aria-hidden="true" /></Link></Button>
+                    <Button variant="ghost" asChild><Link to={`/courses/${c.id}`}>课程详情</Link></Button>
                   </div>
-                  <Button size="sm" asChild className="shrink-0">
-                    <Link to={`/read/${c.id}?section=${(c.prog!.sec ?? 0) + 1}`} viewTransition>
-                      继续读
-                    </Link>
-                  </Button>
                 </div>
-              );
-            })()}
+                <div className="library-resume__position">
+                  <span className="library-reading-mark"><BookOpen size={25} aria-hidden="true" /></span>
+                  <strong>第 {(c.prog!.sec ?? 0) + 1} 节</strong>
+                  <span>上次阅读位置</span>
+                  <span className="library-position-note">断点自动保存</span>
+                </div>
+              </article>
+            );
+          })()}
           {due && due.items.length > 0 && (
-            <div className="flex min-w-0 items-start gap-4 rounded-2xl border border-border bg-card p-4 shadow-(--shadow-1)">
-              {/* 到期数 mono 大数字做视觉锚(library.html .bignum) */}
-              <div className="w-11 shrink-0 text-center font-mono text-[30px] font-semibold leading-none text-warning">
-                {due.items.length}
-                <span className="mt-1.5 block font-sans text-[10px] font-normal tracking-[0.08em] text-muted-foreground">
-                  到期
-                </span>
-              </div>
-              <div className="min-w-0 flex-1">
-                <p className="mb-2 flex items-center gap-1 font-mono text-[11px] tracking-[0.14em] text-muted-foreground">
-                  <RotateCcw size={11} /> 今日复习
-                </p>
-                {/* 到期多时限高滚动(滚动条占宽,右侧留呼吸位),别把书架顶出屏 */}
-                <ul className="max-h-48 space-y-1 overflow-y-auto pr-2">
+            <article className="library-surface library-review">
+              <div className="library-review__heading"><h2><RotateCcw size={17} aria-hidden="true" />到期复习</h2><Badge variant="warning">{due.items.length} 项到期</Badge></div>
+              <p>先试着回忆，再对照答案。复习记录将继续进入间隔排期。</p>
+              <Button variant="outline" asChild><Link to={`/read/${due.items[0].course_id}?section=${due.items[0].page_no}`} viewTransition>开始复习<ArrowRight size={16} aria-hidden="true" /></Link></Button>
+              <details className="library-review__items">
+                <summary>查看 {due.items.length} 项复习<ChevronDown size={15} aria-hidden="true" /></summary>
+                <ul>
                   {due.items.map((r) => (
                     <li key={`${r.course_id}/${r.page_id}`}>
-                      <Link
-                        to={`/read/${r.course_id}?section=${r.page_no}`}
-                        viewTransition
-                        className="flex items-center justify-between gap-2 rounded-lg px-2 py-1 text-sm transition-colors hover:bg-secondary"
-                      >
-                        <span className="min-w-0 truncate text-muted-foreground">
-                          {r.course_title} · {r.page_title}
-                          {r.overdue_days > 0 && ` · 逾期 ${r.overdue_days} 天`}
-                        </span>
-                        <Badge
-                          variant={r.mastery >= 0.9 ? "success" : "warning"}
-                          className="shrink-0 font-mono text-[10px]"
-                        >
-                          {Math.round(r.mastery * 100)}%
-                        </Badge>
+                      <Link to={`/read/${r.course_id}?section=${r.page_no}`} viewTransition>
+                        <span><strong>{r.page_title}</strong><small>{r.course_title}{r.overdue_days > 0 && ` · 逾期 ${r.overdue_days} 天`}</small></span>
+                        <Badge variant={r.mastery >= 0.9 ? "success" : "warning"}>{Math.round(r.mastery * 100)}%</Badge>
                       </Link>
-                      {/* 上次漏了(T2 错因结构化):带着旧缺口去复测,每条一句 */}
-                      {r.gaps.length > 0 && (
-                        <p
-                          className="truncate px-2 pt-0.5 text-[12px] leading-5 text-warning/90"
-                          title={r.gaps.join("；")}
-                        >
-                          上次漏了: {r.gaps.join("；")}
-                        </p>
-                      )}
+                      {r.gaps.length > 0 && <p title={r.gaps.join("；")}>上次漏了：{r.gaps.join("；")}</p>}
                     </li>
                   ))}
                 </ul>
-              </div>
-            </div>
+              </details>
+            </article>
           )}
         </section>
       )}
+
       <section aria-labelledby="bookshelf-title">
-        <h2 id="bookshelf-title" className="mb-4 flex items-baseline gap-2 text-xl font-semibold">
-          书架 <span className="text-sm font-normal tabular-nums text-muted-foreground">{books.length} 本</span>
-        </h2>
+        <div className="library-section-heading"><div><h2 id="bookshelf-title">我的书架 <span>{books.length} 本</span></h2><p>课程按书组织；课件生成与学习完成分别记录。</p></div></div>
         {books.length === 0 ? (
-          <div className="rounded-xl border border-dashed border-border p-6 sm:p-8">
-            <p className="mb-3 text-sm text-muted-foreground">生成第一门课后，就可以在书架上打开它。</p>
-            <Button asChild size="sm"><Link to="/studio">去生成中心</Link></Button>
+          <div className="library-empty">
+            <BookOpen size={28} aria-hidden="true" />
+            <h3>书架还没有课程</h3><p>在生成中心聊清学习目标，形成第一份课程计划后，就可以在这里查看。</p>
+            <Button asChild><Link to="/studio">去生成中心<ArrowRight size={16} aria-hidden="true" /></Link></Button>
           </div>
         ) : (
-          <div className="grid grid-cols-1 gap-4 md:grid-cols-2 2xl:grid-cols-3">
-            {books.map((b, idx) => {
-              // 行级语义同书页(2026-11-17 拍板 A):全片读完才算行✓;游标=行内第一个未读片
+          <div className="library-books">
+            {books.map((b) => {
+              // 与书内目录同口径：多片课件全部完成，才计为一门大纲课完成。
               const rowComplete = (c: ShelfBook["courses"][number]) =>
-                (c.course_file_ids ?? []).length > 0 &&
-                (c.course_file_ids ?? []).every((r) => readyById.get(r));
+                (c.course_file_ids ?? []).length > 0 && (c.course_file_ids ?? []).every((r) => readyById.get(r));
               const done = b.courses.filter(rowComplete).length;
-              const cursor = b.courses.find(
-                (c) => (c.course_file_ids ?? []).length > 0 && !rowComplete(c),
-              );
-              const cursorFile =
-                cursor?.course_file_ids?.find((r) => !readyById.get(r)) ??
-                (cursor?.course_file_ids ?? [])[0];
-              const busy = b.courses.some(
-                (c) => c.prep_status === "queued" || c.prep_status === "running",
-              );
+              const cursor = b.courses.find((c) => (c.course_file_ids ?? []).length > 0 && !rowComplete(c));
+              const cursorFile = cursor?.course_file_ids?.find((r) => !readyById.get(r)) ?? (cursor?.course_file_ids ?? [])[0];
+              const busy = b.courses.some((c) => c.prep_status === "queued" || c.prep_status === "running");
               const allDone = b.courses.length > 0 && done === b.courses.length;
-              const fileCount = b.courses.filter(
-                (c) => (c.course_file_ids ?? []).length > 0,
-              ).length;
-              // 分篇分段进度(library.html v2 .bar):段=篇,段内填充=该篇已学比例,按首次出现保序
+              const fileCount = b.courses.filter((c) => (c.course_file_ids ?? []).length > 0).length;
               const partList: { name: string; done: number; total: number }[] = [];
               for (const c of b.courses) {
                 const name = c.part?.trim() || "正文";
@@ -270,140 +211,39 @@ export function LibraryPage() {
                 if (last && last.name === name) {
                   last.total += 1;
                   if (rowComplete(c)) last.done += 1;
-                } else {
-                  partList.push({ name, total: 1, done: rowComplete(c) ? 1 : 0 });
-                }
+                } else partList.push({ name, total: 1, done: rowComplete(c) ? 1 : 0 });
               }
               return (
-                <div
-                  key={b.topic}
-                  className="library-book-card desktop-book-enter"
-                  style={{ animationDelay: `${Math.min(idx, 6) * 35}ms` }}
-                >
-                  <div
-                    className={cn(
-                      "library-book-card__surface flex flex-col overflow-hidden rounded-2xl border border-border bg-card shadow-(--shadow-1)",
-                      "hover:border-primary/40 focus-within:border-primary/50",
-                    )}
-                  >
-                    <div className="flex min-h-0 flex-1 gap-4 p-4">
-                      {/* 立体书封:整块可点进书页目录;布面渐变按书名哈希恒色 */}
-                      <Link
-                        to={`/books/${encodeURIComponent(b.topic)}`}
-                        viewTransition
-                        className="book-cover h-[140px] w-[104px] outline-none focus-visible:ring-[3px] focus-visible:ring-ring/60"
-                        style={{ background: coverGrad(b.topic) }}
-                        title={`打开《${b.topic}》目录`}
-                      >
-                        <span className="relative z-[1] flex min-h-0 flex-1 flex-col p-2.5">
-                          <span className="flex items-center gap-1 font-mono text-[8.5px] tracking-[0.22em] text-white/70">
-                            <BookOpen size={9} />
-                            {b.domain || "书"}
-                          </span>
-                          <span className="mt-1.5 line-clamp-3 font-display text-[17px] font-bold leading-[1.45] tracking-wide text-white/95 [text-shadow:0_1px_3px_rgb(0_0_0/0.25)]">
-                            {b.topic}
-                          </span>
-                          <span className="mt-auto flex items-center justify-between font-mono text-[9px] text-white/60">
-                            <span className="tabular-nums">
-                              {partList.length} 篇 · {b.courses.length} 课
-                            </span>
-                            <span aria-hidden="true" className="h-px w-5 bg-white/35" />
-                          </span>
-                        </span>
-                        {busy && (
-                          <LoaderCircle
-                            aria-hidden="true"
-                            size={14}
-                            className="absolute right-2 top-2 z-[1] animate-spin text-white/80"
-                          />
-                        )}
-                      </Link>
-                      {/* 信息区:状态 chips + 分篇分段进度条 + mono 计数 */}
-                      <div className="flex min-w-0 flex-1 flex-col pt-1">
-                        <h3 className="truncate text-[15px] font-bold tracking-tight">{b.topic}</h3>
-                        <div className="mt-2.5 flex flex-wrap gap-1.5">
-                          <span
-                            className={cn(
-                              "inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px]",
-                              fileCount > 0
-                                ? "border-transparent bg-success/10 text-success"
-                                : "border-border text-muted-foreground",
-                            )}
-                          >
-                            <i className="size-1 rounded-full bg-current" />
-                            已出 {fileCount} / {b.courses.length}
-                          </span>
-                          <span className="inline-flex items-center gap-1.5 rounded-full border border-border px-2.5 py-0.5 text-[11px] text-muted-foreground">
-                            <i className="size-1 rounded-full bg-current" />
-                            已学 {done}
-                          </span>
-                          {busy && (
-                            <span className="inline-flex items-center gap-1.5 rounded-full border border-transparent bg-warning/10 px-2.5 py-0.5 text-[11px] text-warning">
-                              <i className="size-1 rounded-full bg-current" />
-                              备课中
-                            </span>
-                          )}
-                        </div>
-                        <div className="mt-auto">
-                          <div className="flex gap-1">
-                            {partList.map((seg) => (
-                              <span
-                                key={seg.name}
-                                title={`${seg.name} · 已学 ${seg.done}/${seg.total}`}
-                                className="h-[5px] flex-1 overflow-hidden rounded-full bg-secondary"
-                              >
-                                <span
-                                  className="block h-full rounded-full bg-primary transition-all"
-                                  style={{
-                                    width: `${seg.total ? Math.round((100 * seg.done) / seg.total) : 0}%`,
-                                  }}
-                                />
-                              </span>
-                            ))}
-                          </div>
-                          <div className="mt-2 flex items-baseline justify-between">
-                            <span className="text-[11px] tracking-[0.06em] text-muted-foreground">
-                              学习进度 · 按篇
-                            </span>
-                            <span className="font-mono text-xs font-semibold tabular-nums">
-                              {done} / {b.courses.length}
-                            </span>
-                          </div>
-                        </div>
-                      </div>
-                    </div>
-                    {/* 底条:当前课 + 继续读直达(书架一步进阅读器,不必先进书页) */}
-                    <span className="flex items-center justify-between gap-2 border-t border-border/60 bg-secondary/40 px-4 py-2.5">
-                      <span className="min-w-0 truncate text-xs">
-                        {allDone ? (
-                          <span className="text-success">✓ 全书读完</span>
-                        ) : cursor ? (
-                          <span className="text-muted-foreground">
-                            <span className="mr-1.5 text-primary">▶</span>
-                            {cursor.title}
-                          </span>
-                        ) : (
-                          <span className="text-muted-foreground/70">未开课 · 去书页点单备课</span>
-                        )}
-                      </span>
-                      {cursor && cursorFile && (
-                        <Link
-                          to={`/read/${cursorFile}`}
-                          viewTransition
-                          className="shrink-0 rounded-lg border border-primary/35 bg-card px-3 py-1 text-xs font-semibold text-primary shadow-(--shadow-1) transition-colors hover:bg-primary/10"
-                          title={`继续读《${cursor.title}》`}
-                        >
-                          继续读
-                        </Link>
-                      )}
-                    </span>
+                <article key={b.topic} className="library-surface library-book">
+                  <div className="library-book__top">
+                    <Link to={`/books/${encodeURIComponent(b.topic)}`} viewTransition className="library-book__cover-link" aria-label={`打开《${b.topic}》目录`}>
+                      <BookCover title={b.topic} domain={b.domain} parts={partList.length} lessons={b.courses.length} />
+                    </Link>
+                    <Badge variant={busy ? "warning" : allDone || done > 0 ? "success" : "secondary"}>
+                      {busy && <LoaderCircle size={12} className="animate-spin" aria-hidden="true" />}
+                      {busy ? "备课中" : allDone ? "已学完" : done > 0 ? "学习中" : "待开始"}
+                    </Badge>
                   </div>
-                </div>
+                  <div className="library-book__body">
+                    <h3><Link to={`/books/${encodeURIComponent(b.topic)}`} viewTransition>{b.topic}<ArrowUpRight size={17} aria-hidden="true" /></Link></h3>
+                    <p className="library-book__description">{b.domain || "系统课程"} · {partList.length} 篇内容，按学习顺序逐课展开。</p>
+                    <dl className="library-book__numbers"><div><dt>目录</dt><dd>{partList.length} 篇 {b.courses.length} 课</dd></div><div><dt>已出</dt><dd>{fileCount} <small>/ {b.courses.length}</small></dd></div><div><dt>已学</dt><dd>{done} <small>/ {b.courses.length}</small></dd></div></dl>
+                    <div className="library-part-progress" aria-label={`已学 ${done} / ${b.courses.length} 课`}>
+                      {partList.map((seg, index) => <span key={`${seg.name}-${index}`} title={`${seg.name} · 已学 ${seg.done}/${seg.total}`}><i style={{ width: `${seg.total ? Math.round((100 * seg.done) / seg.total) : 0}%` }} /></span>)}
+                    </div>
+                    <div className="library-book__progress-label"><span>分篇学习进度</span><span>{done > 0 && b.courses.length ? `${Math.round((100 * done) / b.courses.length)}%` : "尚未开始"}</span></div>
+                  </div>
+                  <footer className="library-book__footer">
+                    <p>{allDone ? <><CircleCheck size={14} aria-hidden="true" />全书已学完</> : cursor ? <>下一课 · {cursor.title}</> : fileCount === 0 ? "目录已规划 · 尚未生成课件" : "打开目录查看课件"}</p>
+                    <Button variant="ghost" asChild><Link to={cursorFile ? `/read/${cursorFile}` : `/books/${encodeURIComponent(b.topic)}`} viewTransition>{cursorFile ? "继续读" : "查看目录"}<ArrowRight size={15} aria-hidden="true" /></Link></Button>
+                  </footer>
+                </article>
               );
             })}
           </div>
         )}
       </section>
+      {books.length > 0 && <p className="library-footnote"><CircleCheck size={17} aria-hidden="true" />阅读位置会自动保存。课程完成以学习记录和检查点结果为准，打开课件不会自动标记为学会。</p>}
     </div>
   );
 }
@@ -432,6 +272,9 @@ export function CourseDetailPage() {
     book: string;
     step: number;
     total: number;
+    goal: string;
+    why: string;
+    fileCount: number;
     prev: { title: string; file: string } | null;
     next: { title: string; file: string } | null;
   } | null>(null);
@@ -458,10 +301,7 @@ export function CourseDetailPage() {
         }[];
         for (const o of list) {
           const d = (await fetch(`/api/v1/outlines/${encodeURIComponent(o.topic)}`)
-            .then((r) => r.json())) as {
-            topic: string;
-            courses: { id: string; title: string; course_file_id?: string | null; course_file_ids?: string[] }[];
-          };
+            .then((r) => r.json())) as components["schemas"]["OutlineDetail"];
           const idx = d.courses.findIndex(
             (c) =>
               c.course_file_id === courseId ||
@@ -477,6 +317,9 @@ export function CourseDetailPage() {
             book: d.topic,
             step: idx + 1,
             total: d.courses.length,
+            goal: d.courses[idx].goal,
+            why: d.courses[idx].why ?? "",
+            fileCount: (d.courses[idx].course_file_ids ?? []).length,
             prev: idx > 0 ? at(idx - 1) : null,
             next: idx < d.courses.length - 1 ? at(idx + 1) : null,
           });
@@ -663,254 +506,66 @@ export function CourseDetailPage() {
   }
 
   return (
-    <div className="workspace-page workspace-page--detail">
-      <Button variant="ghost" size="sm" asChild className="-ml-2 text-muted-foreground">
-        <Link to="/courses">← 课程库</Link>
-      </Button>
-      {course.meta.topic && (
-        <p className="mt-4 flex items-center gap-1.5 font-mono text-xs text-muted-foreground">
-          <LibraryBig size={12} /> {course.meta.topic}
-        </p>
-      )}
-      <div className="workspace-header mt-3">
-        <div className="min-w-0">
-          <h1 className="workspace-title">{course.title}</h1>
-          <p className="mt-1 font-mono text-xs text-muted-foreground">
-            {course.scenario} · {isV2(course) ? `${units.length} 节` : `${units.length} 页 · ${sumSentences(course)} 句`} · {cps.length} 检查点
-          </p>
+    <div className="workspace-page library-page course-page">
+      <nav className="library-breadcrumb" aria-label="当前位置">
+        <Link to="/courses">学习</Link><ChevronRight size={13} aria-hidden="true" />
+        {neighbors ? <><Link to={`/books/${encodeURIComponent(neighbors.book)}`}>{neighbors.book}</Link><ChevronRight size={13} aria-hidden="true" /></> : course.meta.topic ? <><span>{course.meta.topic}</span><ChevronRight size={13} aria-hidden="true" /></> : null}
+        <span aria-current="page">课程详情</span>
+      </nav>
+      <header className="workspace-header library-page-header">
+        <div className="min-w-0"><h1 className="workspace-title">{course.title}</h1><p className="workspace-description">{course.scenario} · {isV2(course) ? `${units.length} 节内容` : `${units.length} 页 · ${sumSentences(course)} 句`} · {cps.length} 个检查点{neighbors && ` · 书内第 ${stepIdx + 1} / ${neighbors.total} 课`}</p></div>
+        <div className="library-actions">
+          <Button variant="outline" onClick={openDraft} disabled={!prog?.ready || draftBusy} title={sinkTip}><SquarePen size={16} aria-hidden="true" />生成笔记草稿</Button>
+          <Button asChild><Link to={`/read/${course.id}`} viewTransition><BookOpen size={17} aria-hidden="true" />阅读课程</Link></Button>
         </div>
-        <div className="flex flex-wrap gap-2">
-          <Button asChild>
-            <Link to={`/read/${course.id}`} viewTransition>
-              <Play size={15} aria-hidden="true" /> 阅读课程
-            </Link>
-          </Button>
-          <Button
-            variant="outline"
-            onClick={openDraft}
-            disabled={!prog?.ready || draftBusy}
-            title={sinkTip}
-          >
-            <SquarePen size={14} /> 沉淀为笔记
-          </Button>
+      </header>
+
+      {prog && <section className="library-surface course-completion" aria-label="本课学习进度">
+        <div className="course-completion__status">{prog.ready ? <CircleCheck size={25} aria-hidden="true" /> : <BookOpen size={25} aria-hidden="true" />}<div><h2>{prog.ready ? "本课学习已完成" : "继续完成本课学习"}</h2><p>{prog.ready ? "阅读已打卡，检查点已通过，可以生成笔记草稿。" : `${prog.done ? "阅读已打卡" : "阅读尚未打卡"}；${prog.checkpoints_total > 0 ? `检查点已通过 ${prog.checkpoints_passed} / ${prog.checkpoints_total} 个` : "本课没有复述检查点"}。`}</p></div></div>
+        <div className="course-completion__numbers"><span><strong>{units.length}</strong>{isV2(course) ? "节内容" : "页内容"}</span><span><strong>{prog.checkpoints_passed} / {prog.checkpoints_total}</strong>检查点</span>{neighbors && neighbors.fileCount > 1 && <span><strong>{neighbors.fileCount}</strong>片关联课件</span>}</div>
+      </section>}
+
+      <div className="course-layout">
+        <div className="course-main">
+          {neighbors?.goal && <section className="course-section"><div className="library-section-heading"><h2>学习目标</h2></div><div className="course-learning-goal"><Check size={18} aria-hidden="true" /><p>{neighbors.goal}</p></div>{neighbors.why && <p className="course-goal-reason">学习动机：{neighbors.why}</p>}{neighbors.fileCount > 1 && <p className="course-goal-reason">这是所在大纲课的整体目标，由 {neighbors.fileCount} 片互补课件共同覆盖。</p>}</section>}
+
+          <section className="course-section" aria-labelledby="course-outline-title"><div className="library-section-heading"><h2 id="course-outline-title">本课目录</h2><span>{units.length} {isV2(course) ? "节" : "页"} · {cps.length} 个检查点</span></div>
+            <ol className="library-surface course-units">{units.map((u, i) => <li key={u.id}>
+              <span className="course-unit-number">{String(i + 1).padStart(2, "0")}</span><span className="course-unit-kind" aria-hidden="true">{u.kind ? <KindIcon kind={u.kind} /> : <BookOpen size={17} />}</span>
+              <div className="course-unit-name"><h3>{u.title}</h3>{u.sentences > 0 && <span>{u.sentences} 句</span>}</div>
+              {u.hasCheckpoint && <span className="course-unit-checkpoint"><CircleCheck size={15} aria-hidden="true" />含复述检查</span>}
+              <Button variant="ghost" asChild><Link to={`/read/${course.id}?section=${i + 1}`} viewTransition aria-label={`阅读第 ${i + 1} ${isV2(course) ? "节" : "页"}：${u.title}`}>阅读<ArrowRight size={15} aria-hidden="true" /></Link></Button>
+            </li>)}</ol>
+          </section>
+
+          {(course.meta.depends_on?.length ?? 0) > 0 && <section className="course-section"><div className="library-section-heading"><h2>建议先学</h2></div><ul className="course-prerequisites">{course.meta.depends_on!.map((d) => <li key={d.id}><span className="course-prerequisite-icon"><Route size={20} aria-hidden="true" /></span><div><h3><Link to={`/courses/${d.id}`}>{depTitles[d.id] ?? d.id}</Link></h3>{d.reason && <p>{d.reason}</p>}</div><Link to={`/courses/${d.id}`} aria-label={`查看先修课程 ${depTitles[d.id] ?? d.id}`}><ArrowUpRight size={17} aria-hidden="true" /></Link></li>)}</ul></section>}
+
+          {(course.meta.sources?.length || course.meta.source_notes.length) ? <section className="course-section"><div className="library-section-heading"><h2>来源与关联材料</h2></div><div className="library-surface course-sources">
+            {course.meta.sources?.length ? <details open><summary><span><ExternalLink size={17} aria-hidden="true" />公开来源 <small>{course.meta.sources.length} 条</small></span><ChevronDown size={16} aria-hidden="true" /></summary><ol>{course.meta.sources.map((source, index) => <li key={`${source.url}-${index}`}><span className="course-source-number">{String(index + 1).padStart(2, "0")}</span><a href={source.url} target="_blank" rel="noreferrer"><strong>{source.title || source.url}</strong><span>{source.url}</span></a><ExternalLink size={15} aria-hidden="true" /></li>)}</ol></details> : null}
+            {course.meta.source_notes.length > 0 && <details><summary><span><FileText size={17} aria-hidden="true" />关联材料 <small>{course.meta.source_notes.length} 篇</small></span><ChevronDown size={16} aria-hidden="true" /></summary><ul className="course-materials">{course.meta.source_notes.map((note) => <li key={note} title={note}><FileText size={15} aria-hidden="true" />{note.split("/").slice(-1)[0]}</li>)}</ul></details>}
+          </div><p className="library-detail-note">来源记录用于核查依据；列出来源不代表每条断言都已完成人工确认。</p></section> : null}
         </div>
+
+        <aside className="course-aside">
+          <section className="library-surface course-note"><span className="course-note__icon"><NotebookPen size={24} aria-hidden="true" /></span><h2>沉淀为自己的笔记</h2><p>将课件、复述纠偏和答疑整理为草稿。先检查内容与目标位置，再确认是否写回。</p><ol><li><span>1</span>生成并预览草稿</li><li><span>2</span>补充修改意见，可重新生成</li><li><span>3</span>你确认后才写回</li></ol>
+            <Button onClick={openDraft} disabled={!prog?.ready || draftBusy} title={sinkTip}><SquarePen size={16} aria-hidden="true" />{draftBusy ? "草稿生成中…" : draft ? "查看笔记草稿" : "生成笔记草稿"}</Button>
+            <p className="course-note__caption">{prog?.ready ? "预览草稿不会写入知识库" : "完成阅读与全部检查点后开放"}</p>
+          </section>
+          {neighbors && <section className="course-neighbors"><h2>在这本书中</h2><p>{neighbors.book} · 第 {stepIdx + 1} / {neighbors.total} 课</p>{prevCourse && <Link className="course-neighbor" to={`/read/${prevCourse.file}`}><span><ArrowLeft size={15} aria-hidden="true" />上一课</span><strong>{prevCourse.title}</strong></Link>}{nextCourse && <Link className="course-neighbor" to={`/read/${nextCourse.file}`}><span>下一课<ArrowRight size={15} aria-hidden="true" /></span><strong>{nextCourse.title}</strong></Link>}<Button variant="ghost" asChild><Link to={`/books/${encodeURIComponent(neighbors.book)}`}><ListTree size={16} aria-hidden="true" />返回整本目录</Link></Button></section>}
+        </aside>
       </div>
 
-      {/* 学习进度:检查点通过度(有进度数据才显示) */}
-      {prog && prog.checkpoints_total > 0 && (
-        <div className="mt-4 flex items-center gap-3">
-          <div className="h-1.5 w-44 overflow-hidden rounded-full bg-secondary">
-            <div
-              className="h-full rounded-full bg-primary transition-all"
-              style={{ width: `${Math.round((100 * prog.checkpoints_passed) / prog.checkpoints_total)}%` }}
-            />
-          </div>
-          <span className="font-mono text-xs text-muted-foreground">
-            检查点 {prog.checkpoints_passed}/{prog.checkpoints_total}
-            {prog.ready && " · 学完可沉淀"}
-          </span>
-        </div>
-      )}
-
-      {/* 书内位置:循序渐进的「你在这里」+ 前后课导航(直达阅读) */}
-      {neighbors && stepIdx >= 0 && (
-        <div className="mt-4 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
-          <span className="flex items-center gap-1 font-mono">
-            <Route size={12} className="text-primary" /> 《{neighbors.book}》第 {stepIdx + 1} / {neighbors.total} 课
-          </span>
-          {prevCourse && (
-            <span>
-              ← 上一课:
-              <Link to={`/read/${prevCourse.file}`} className="text-primary hover:underline">
-                {prevCourse.title}
-              </Link>
-            </span>
-          )}
-          {nextCourse && (
-            <span>
-              下一课:
-              <Link to={`/read/${nextCourse.file}`} className="text-primary hover:underline">
-                {nextCourse.title}
-              </Link>
-              →
-            </span>
-          )}
-        </div>
-      )}
-
-      {/* 学习顺序:先修依赖(来自 meta.depends_on,人工/备课标注) */}
-      {(course.meta.depends_on?.length ?? 0) > 0 && (
-        <section className="mt-8">
-          <h2 className="mb-3 text-sm font-medium tracking-wide text-muted-foreground">建议先学</h2>
-          <ul className="space-y-1.5">
-            {course.meta.depends_on!.map((d) => (
-              <li key={d.id} className="rounded-lg border border-border bg-card px-4 py-2 text-sm">
-                <Link to={`/courses/${d.id}`} className="text-primary hover:underline">
-                  {depTitles[d.id] ?? d.id}
-                </Link>
-                {d.reason && (
-                  <p className="mt-0.5 text-xs text-muted-foreground">{d.reason}</p>
-                )}
-              </li>
-            ))}
-          </ul>
-        </section>
-      )}
-
-      <section className="mt-8">
-        <h2 className="mb-3 text-sm font-medium tracking-wide text-muted-foreground">本课大纲</h2>
-        <ul className="space-y-1.5">
-          {units.map((u, i) => (
-            <li
-              key={u.id}
-              className="flex items-center gap-3 rounded-lg border border-border bg-card px-4 py-2 text-sm transition-colors hover:border-primary/30"
-            >
-              <span className="font-mono text-xs text-muted-foreground">{i + 1}</span>
-              <span className="text-muted-foreground">
-                {u.kind ? <KindIcon kind={u.kind} /> : <BookOpen size={13} />}
-              </span>
-              <span className="flex-1 truncate">{u.title}</span>
-              {u.hasCheckpoint && (
-                <span title="有复述检查点" className="flex text-primary">
-                  <CircleCheck size={13} />
-                </span>
-              )}
-              {u.sentences > 0 && (
-                <span className="font-mono text-xs text-muted-foreground opacity-60">{u.sentences} 句</span>
-              )}
-            </li>
-          ))}
-        </ul>
-      </section>
-
-      {course.meta.sources?.length ? (
-        <section className="mt-8">
-          <h2 className="mb-3 text-sm font-medium tracking-wide text-muted-foreground">来源(有据可查)</h2>
-          <ul className="space-y-1">
-            {course.meta.sources.map((s, i) => (
-              <li key={i} className="text-xs">
-                <a
-                  href={s.url}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="text-primary hover:underline"
-                >
-                  [{i + 1}] {s.title || s.url}
-                </a>
-              </li>
-            ))}
-          </ul>
-        </section>
-      ) : null}
-
-      {course.meta.source_notes.length ? (
-        <section className="mt-8">
-          <h2 className="mb-3 text-sm font-medium tracking-wide text-muted-foreground">关联材料</h2>
-          <ul className="space-y-1 font-mono text-xs text-muted-foreground">
-            {course.meta.source_notes.map((n) => (
-              <li key={n} title={n}>
-                · {n.split("/").slice(-1)[0]}
-              </li>
-            ))}
-          </ul>
-        </section>
-      ) : null}
-
-      {/* 写回确认闸:预览(路径+待探勾选+全文)→ 人确认 → 才落盘 vault */}
       <Dialog open={draftDialogOpen} onOpenChange={(o) => !o && (written ? finishWritten() : closeDraftDialog())}>
-        <DialogContent className="flex max-h-[85vh] flex-col gap-0 p-0 sm:max-w-2xl">
-          {written ? (
-            <div className="p-8 text-center">
-              <CircleCheck size={36} className="anim-pop mx-auto mb-3 text-success" />
-              <p className="mb-1 font-medium">已写回知识库</p>
-              <p className="mb-4 font-mono text-xs break-all text-muted-foreground">{written}</p>
-              <p className="text-xs text-muted-foreground">巩固区已留空——去 Obsidian 亲手填完它。</p>
-              <Button className="mt-5" onClick={finishWritten}>
-                完成
-              </Button>
-            </div>
-          ) : (
-            <>
-              <DialogHeader className="border-b border-border px-6 py-4">
-                <DialogTitle>写回草稿预览</DialogTitle>
-                {draft && (
-                  <DialogDescription>
-                    {draft.mode === "append" ? "追加到" : "新建"}:{draft.note_path}
-                  </DialogDescription>
-                )}
-                {draftErr && (
-                  <DialogDescription className="text-destructive">{draftErr}</DialogDescription>
-                )}
-              </DialogHeader>
-              {draftBusy && (
-                <div className="flex flex-col items-center gap-3 px-6 py-12">
-                  {/* 确定性进度条(同上传/下载):蒸馏字数 / 估算总量,上限 95% 留给收尾 */}
-                  {(() => {
-                    const pct =
-                      draftStage === "collect"
-                        ? 5
-                        : Math.min(95, Math.round((distillChars / 3200) * 100));
-                    return (
-                      <>
-                        <div className="h-1.5 w-72 overflow-hidden rounded-full bg-secondary">
-                          <div
-                            className="h-full rounded-full bg-primary transition-[width] duration-700 ease-out"
-                            style={{ width: `${pct}%` }}
-                          />
-                        </div>
-                        <p className="text-sm font-medium">
-                          {draftStage === "collect"
-                            ? "汇总三源材料(课件 / 批改纠偏 / 答疑对话)…"
-                            : `AI 蒸馏中 · 已产出 ${distillChars} 字`}
-                        </p>
-                        <p className="font-mono text-xs text-muted-foreground">
-                          {pct}% · 已等待 {draftElapsed} 秒 · 预计还需几分钟
-                        </p>
-                        <Button variant="ghost" size="sm" onClick={cancelDraftGen}>
-                          取消生成
-                        </Button>
-                      </>
-                    );
-                  })()}
-                </div>
-              )}
-              {draft && (
-                <div className="flex-1 overflow-y-auto px-6 py-4">
-                  {draft.todo_edit && (
-                    <div className="mb-4 rounded-lg border border-border bg-background p-3 font-mono text-xs">
-                      <p className="mb-1 text-muted-foreground">待探勾选({draft.todo_edit.file}):</p>
-                      <p className="text-muted-foreground/60">- {draft.todo_edit.old_line.trim()}</p>
-                      <p className="text-success">+ {draft.todo_edit.new_line.trim()}</p>
-                    </div>
-                  )}
-                  <pre className="whitespace-pre-wrap text-xs leading-relaxed">{draft.content}</pre>
-                </div>
-              )}
-              {draft && (
-                <DialogFooter className="flex-col gap-2 border-t border-border px-6 py-4 sm:flex-col">
-                  {/* 重蒸要求:填了再点「重新生成」,意见直达蒸馏 prompt(留空=原样重掷) */}
-                  <Input
-                    value={refine}
-                    onChange={(e) => setRefine(e.target.value)}
-                    placeholder="重蒸要求(可选):如 更精简 / 多给代码示例 / 巩固题只留两道…"
-                    className="h-8 text-xs"
-                    disabled={applying}
-                  />
-                  <div className="flex w-full justify-end gap-2">
-                    <Button variant="ghost" disabled={applying} onClick={() => setDraft(null)}>
-                      取消
-                    </Button>
-                    <Button variant="outline" disabled={applying} onClick={regenerateDraft}>
-                      ↺ 重新生成{refine.trim() ? "(带要求)" : ""}
-                    </Button>
-                    <Button onClick={confirmWrite} disabled={applying}>
-                      {applying ? "写入中…" : "确认写回"}
-                    </Button>
-                  </div>
-                </DialogFooter>
-              )}
-            </>
-          )}
+        <DialogContent className="course-draft-dialog">
+          {written ? <div className="course-draft-success"><CircleCheck size={38} aria-hidden="true" /><DialogHeader><DialogTitle>已写回知识库</DialogTitle><DialogDescription>{written}</DialogDescription></DialogHeader><p>巩固区已留空，可以去 Obsidian 亲手补完。</p><Button onClick={finishWritten}>完成</Button></div> : <>
+            <DialogHeader className="course-draft-header"><DialogTitle>笔记草稿预览</DialogTitle><DialogDescription>{draft ? <>{draft.mode === "append" ? "追加到" : "新建"}：<span className="course-draft-path">{draft.note_path}</span></> : "课件、批改纠偏与答疑将整理为一份草稿，确认前不会写入。"}</DialogDescription>{draftErr && <p role="alert" className="course-draft-error">{draftErr}</p>}</DialogHeader>
+            {draftBusy && <div className="course-draft-loading" role="status"><LoaderCircle size={25} className="animate-spin" aria-hidden="true" />{(() => {
+              const pct = draftStage === "collect" ? 5 : Math.min(95, Math.round((distillChars / 3200) * 100));
+              return <><div className="library-progress"><span style={{ width: `${pct}%` }} /></div><strong>{draftStage === "collect" ? "正在汇总课件、批改纠偏与答疑…" : `正在整理笔记 · 已产出 ${distillChars} 字`}</strong><p>已等待 {draftElapsed} 秒 · 进度约 {pct}%</p><Button variant="ghost" onClick={cancelDraftGen}>取消生成</Button></>;
+            })()}</div>}
+            {draft && <div className="course-draft-body"><p className="course-draft-awaiting"><NotebookPen size={16} aria-hidden="true" />等待你确认，尚未写入知识库</p>{draft.todo_edit && <div className="course-draft-diff"><h3>同步更新待探勾选</h3><p className="course-draft-path">{draft.todo_edit.file}</p><del>{draft.todo_edit.old_line.trim()}</del><ins>{draft.todo_edit.new_line.trim()}</ins></div>}<pre className="course-draft-content">{draft.content}</pre></div>}
+            {draft && <DialogFooter className="course-draft-footer"><label htmlFor="note-refine">修改意见（可选）</label><Input id="note-refine" value={refine} onChange={(e) => setRefine(e.target.value)} placeholder="例如：更精简，或补充一个代码示例" disabled={applying} /><div className="library-actions"><Button variant="ghost" disabled={applying} onClick={() => setDraft(null)}>取消</Button><Button variant="outline" disabled={applying} onClick={regenerateDraft}><RotateCcw size={15} aria-hidden="true" />重新生成{refine.trim() ? "（带要求）" : ""}</Button><Button onClick={confirmWrite} disabled={applying}>{applying ? "写入中…" : "确认写回"}<ArrowRight size={15} aria-hidden="true" /></Button></div></DialogFooter>}
+          </>}
         </DialogContent>
       </Dialog>
     </div>

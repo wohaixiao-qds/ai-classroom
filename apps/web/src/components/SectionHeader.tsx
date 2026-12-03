@@ -2,8 +2,7 @@ import type { LucideIcon } from "lucide-react";
 
 import { cn } from "../lib/utils";
 
-/** 分区标题条(全站统一):三段式(design/library.html .sec)——
- *  图标+标题 | 渐隐细线 | mono 右注;hint 一句提示独立一行在细线下方 */
+/** 分区标题：清晰的标题、数量和说明，避免装饰线压过内容。 */
 export function SectionHeader({
   icon: Icon,
   title,
@@ -19,13 +18,9 @@ export function SectionHeader({
 }) {
   return (
     <div className={cn("mb-4 flex flex-wrap items-center gap-x-3 gap-y-1", className)}>
-      <Icon size={15} className="shrink-0 text-(--text-faint)" aria-hidden="true" />
-      <h2 className="text-base font-bold tracking-wide">{title}</h2>
-      <span
-        aria-hidden="true"
-        className="h-px min-w-8 flex-1 bg-[linear-gradient(90deg,var(--line),transparent)]"
-      />
-      {count !== undefined && <span className="font-mono text-xs text-(--text-faint)">{count}</span>}
+      <Icon size={18} className="shrink-0 text-muted-foreground" aria-hidden="true" />
+      <h2 className="text-lg font-semibold leading-snug">{title}</h2>
+      {count !== undefined && <span className="ml-auto text-sm text-muted-foreground tabular-nums">{count}</span>}
       {hint && <p className="w-full text-sm leading-relaxed text-muted-foreground">{hint}</p>}
     </div>
   );

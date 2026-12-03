@@ -1,7 +1,7 @@
-import { Children, cloneElement, isValidElement, useEffect, useRef, useState } from "react";
+import { Children, cloneElement, isValidElement, useEffect, useState } from "react";
 import type { ReactElement, ReactNode } from "react";
 import Markdown from "react-markdown";
-import { AlertTriangle, CheckCircle2, Info, Lightbulb, RotateCw } from "lucide-react";
+import { AlertTriangle, CheckCircle2, Info, Layers, Lightbulb, MessageSquareText, RotateCw } from "lucide-react";
 import { AnimatePresence } from "motion/react";
 
 import { Badge } from "../../components/ui/badge";
@@ -11,6 +11,7 @@ import type { Block } from "../../types/csl";
 import { linkifyUrls } from "../../utils/linkify";
 import { normalizeBold } from "../../utils/md";
 import { CheckpointOverlay } from "./CheckpointOverlay";
+import "./reader.css";
 
 export interface CheckpointAskPayload {
   question: string;
@@ -51,9 +52,9 @@ function linkifySources(children: ReactNode): ReactNode {
         // 源标记之间的普通文本段:裸 URL 也链化(课件正文常直接甩地址,不链化
         // 长链会被容器右缘切断=「链接没给全」;与答疑消息区同用一份 linkifyUrls)
         if (m.index > last) out.push(...linkifyUrls(node.slice(last, m.index), `${keyBase}-t${i}`));
-        // 「源[N]」簇整体升为 mono 上标(设计稿 sup.src:11px 赭石);簇内标号逐个链化可点
+        // 来源编号逐个链化为可点上标，跳转仍按真实来源 id。
         out.push(
-          <sup key={`${keyBase}-sup${i++}`} className="font-mono text-[11px] leading-none">
+          <sup key={`${keyBase}-sup${i++}`} className="reader-source-marker">
             源
             {Array.from(m[1].matchAll(/\d+/g)).map((num) => (
               <a
@@ -109,7 +110,7 @@ export function Blocks({
 }) {
   let fcCount = 0;
   return (
-    <div className="flex flex-col gap-5">
+    <div className="reader-blocks">
       {blocks.map((b, i) => {
         // 闪卡块 id 渲染期合成:<节id>-fc<序>,与后端 flash_lookup 同约定(M4)
         const blockId = b.type === "flashcards" ? `${sectionId}-fc${fcCount++}` : undefined;
@@ -140,10 +141,9 @@ function BlockView({
 }) {
   switch (block.type) {
     case "p":
-      // prose 管结构默认(列表/引用/标题节奏);中文微排版按 CLREQ:行高 1.9、
-      // 两端对齐、中西文间距(text-autospace,Chrome 123+)、避免孤字(text-wrap pretty)
+      // 正文保持 18px / 1.9；长文左对齐，并保留来源链接与中西文间距。
       return (
-        <div className="prose max-w-none text-[15.5px] prose-p:my-0 prose-p:leading-[1.9] prose-p:text-justify prose-p:text-foreground/90 prose-p:[text-wrap:pretty] prose-strong:text-foreground prose-code:rounded prose-code:bg-[color:var(--code-bg)] prose-code:px-1 prose-code:font-mono prose-code:text-[13px] prose-code:text-primary prose-code:before:content-[''] prose-code:after:content-['']">
+        <div className="reader-paragraph">
           <Markdown components={sourceMdComponents}>{normalizeBold(block.text)}</Markdown>
         </div>
       );
@@ -151,17 +151,17 @@ function BlockView({
       return <MermaidDiagram code={block.code} caption={block.caption} />;
     case "code":
       return (
-        <figure className="overflow-hidden rounded-[12px] border border-border bg-[color:var(--code-bg)]">
-          <div className="flex items-center justify-between border-b border-border bg-card/60 px-3 py-1.5">
-            <Badge variant="secondary" className="font-mono text-[11px]">
+        <figure className="reader-code">
+          <div className="reader-code-heading">
+            <Badge variant="secondary" className="font-mono text-[13px]">
               {block.language}
             </Badge>
           </div>
-          <pre className="overflow-x-auto p-4 font-mono text-[13px] leading-6">
+          <pre>
             <code>{block.code}</code>
           </pre>
           {block.caption && (
-            <figcaption className="border-t border-border px-4 py-2 text-[13px] text-muted-foreground">
+            <figcaption>
               {block.caption}
             </figcaption>
           )}
@@ -170,8 +170,8 @@ function BlockView({
     case "table":
       return (
         <figure>
-          <div className="overflow-x-auto rounded-[12px] border border-border bg-card">
-            <table className="w-full border-collapse text-[14px]">
+          <div className="reader-table-scroll">
+            <table className="reader-table">
               <thead>
                 <tr className="bg-secondary/60">
                   {block.header.map((h, i) => (
@@ -195,35 +195,26 @@ function BlockView({
             </table>
           </div>
           {block.caption && (
-            <figcaption className="mt-1.5 text-[13px] text-muted-foreground">{block.caption}</figcaption>
+            <figcaption className="reader-table-caption">{block.caption}</figcaption>
           )}
         </figure>
       );
     case "callout": {
       const cfg = {
-        tip: { icon: Lightbulb, box: "border-primary/40 bg-primary/5", ink: "text-primary", label: "要点" },
-        // 坑 callout(设计稿 .pitfall):纸黄三色卡 + 左 3px 墨黄粗边 + 墨黄标题字
+        tip: { icon: Lightbulb, ink: "text-primary", label: "要点" },
         warn: {
           icon: AlertTriangle,
-          box: "border-[color:var(--warn-line)] bg-[color:var(--warn-bg)]",
           ink: "text-[color:var(--warn-ink)]",
           label: "注意",
         },
-        note: { icon: Info, box: "border-border bg-secondary/50", ink: "text-primary", label: "注" },
+        note: { icon: Info, ink: "text-primary", label: "注" },
       }[block.kind];
       const Icon = cfg.icon;
       return (
-        <div
-          className={cn(
-            "flex gap-2.5 rounded-xl border px-4 py-3 text-[14px] leading-7",
-            block.kind === "warn" &&
-              "rounded-[10px] border-l-[3px] border-l-[color:var(--warn-ink)] text-[15px] leading-[1.9]",
-            cfg.box,
-          )}
-        >
+        <div className="reader-callout" data-kind={block.kind}>
           <Icon size={16} className={cn("mt-1.5 shrink-0", cfg.ink)} />
           <div>
-            <span className={cn("mr-1.5 font-medium", cfg.ink)}>{cfg.label}:</span>
+            <strong className="mr-2">{cfg.label}：</strong>
             {linkifySources(block.text)}
           </div>
         </div>
@@ -240,26 +231,26 @@ function BlockView({
 function MermaidDiagram({ code, caption }: { code: string; caption: string | null }) {
   const [svg, setSvg] = useState<string | null>(null);
   const [failed, setFailed] = useState(false);
-  const idRef = useRef(`mmd-${Math.random().toString(36).slice(2)}`);
 
   useEffect(() => {
     let alive = true;
+    // Mermaid 按 id 查找并删除旧 SVG；每次 effect 独享 id，避免 StrictMode
+    // 重跑或 code 变化时，旧请求清理 React 已插入的新图。
+    const renderId = `mmd-${crypto.randomUUID()}`;
     setSvg(null);
     setFailed(false);
     (async () => {
       try {
         const m = (await import("mermaid")).default;
-        m.initialize({ startOnLoad: false, securityLevel: "strict", theme: "neutral" });
-        const { svg: out } = await m.render(idRef.current, code);
+        if (!alive) return;
+        m.initialize({ startOnLoad: false, securityLevel: "strict", theme: "neutral", suppressErrorRendering: true });
+        const { svg: out } = await m.render(renderId, code);
         if (alive) setSvg(out);
       } catch {
         if (alive) setFailed(true);
       } finally {
-        // render 抛错时 mermaid 会把「语法错误炸弹」元素挂到 body——必须摘除,
-        // 否则污染页面底部(实测 12.2.0;错误元素 id 为 d{id} 与 {id})
-        for (const eid of [`d${idRef.current}`, idRef.current]) {
-          document.getElementById(eid)?.remove();
-        }
+        // 只清理本次 Mermaid 临时容器，成图 SVG 归 React 持有。
+        document.getElementById(`d${renderId}`)?.remove();
       }
     })();
     return () => {
@@ -268,9 +259,9 @@ function MermaidDiagram({ code, caption }: { code: string; caption: string | nul
   }, [code]);
 
   return (
-    <figure className="overflow-hidden rounded-[12px] border border-border bg-[color:var(--code-bg)]">
+    <figure className="reader-diagram">
       {failed ? (
-        <pre className="overflow-x-auto p-4 font-mono text-[12px] leading-6 text-muted-foreground">
+        <pre className="overflow-x-auto p-4 font-mono text-[13px] leading-6 text-muted-foreground">
           <code>{code}</code>
         </pre>
       ) : svg ? (
@@ -282,7 +273,7 @@ function MermaidDiagram({ code, caption }: { code: string; caption: string | nul
         <div className="flex h-32 items-center justify-center text-sm text-muted-foreground">示意图渲染中…</div>
       )}
       {caption && (
-        <figcaption className="border-t border-border px-4 py-2 text-[13px] text-muted-foreground">
+        <figcaption>
           {caption}
         </figcaption>
       )}
@@ -333,19 +324,10 @@ function QuizCard({
       .catch(() => {});
   }, [block.id, courseId]);
   return (
-    // 复述检查点卡(设计稿 .checkpoint):纸底 + 赭石虚线框 1.5px/圆角 14;
-    // 通过态虚线转绿(--ok),打勾字保持 success,状态一眼可辨
-    <div
-      className={cn(
-        "rounded-[14px] border-[1.5px] border-dashed bg-card px-4 py-3.5 transition-colors duration-300 ease-out",
-        passed
-          ? "border-[color:color-mix(in_srgb,var(--ok)_55%,var(--line))]"
-          : "border-[color:color-mix(in_srgb,var(--accent)_55%,var(--line))]",
-      )}
-    >
-      <p className="mb-2 font-mono text-[11px] tracking-widest text-primary">◆ 复述检查点</p>
-      <p className="text-[15px] leading-7">{block.question}</p>
-      {block.hint && <p className="mt-1 text-[13px] text-muted-foreground">提示: {block.hint}</p>}
+    <div className="reader-checkpoint" data-passed={passed}>
+      <h3 className="reader-checkpoint-heading"><MessageSquareText size={20} aria-hidden="true" />复述检查点</h3>
+      <p className="reader-checkpoint-question">{block.question}</p>
+      {block.hint && <p className="reader-checkpoint-hint">提示: {block.hint}</p>}
       {!passed && lastGaps.length > 0 && (
         <div className="mt-2 rounded-[10px] border border-[color:var(--warn-line)] bg-[color:var(--warn-bg)] px-3 py-2 text-[13px] leading-6">
           <p className="font-medium text-[color:var(--warn-ink)]">上次漏了:</p>
@@ -356,19 +338,19 @@ function QuizCard({
           </ul>
         </div>
       )}
-      <div className="mt-3">
+      <div className="reader-checkpoint-actions">
         {passed ? (
           <span className="anim-pop inline-flex items-center gap-1.5 text-sm text-success">
             <CheckCircle2 size={15} /> 已通过 · {passedResult.score} 分
           </span>
         ) : (
-          <Button size="sm" variant="secondary" onClick={() => setOpen(true)}>
+          <Button size="sm" onClick={() => setOpen(true)}>
             开始复述
           </Button>
         )}
       </div>
       {passedResult && (
-        <div className="mt-2 space-y-1 text-[13px] leading-6">
+        <div className="reader-checkpoint-result">
           <p>
             <span className="font-medium text-foreground/80">我的回答:</span>
             <span className="text-muted-foreground">{passedResult.answer}</span>
@@ -444,16 +426,16 @@ function FlashCards({
     }).catch(() => {});
   };
   return (
-    <div className="grid gap-3 sm:grid-cols-2">
+    <div className="reader-flashcards">
       {cards.map((c, i) => {
         const isFlipped = flipped.has(i);
         const verdict = reported.get(i);
         return (
-          <div key={i} className="rounded-[12px] border border-border bg-card px-4 py-3.5">
+          <div key={i} className="reader-flashcard">
             <button
               type="button"
               onClick={() => toggle(i)}
-              className="block w-full text-left [perspective:900px]"
+              className="reader-flashcard-flip"
               aria-label={isFlipped ? `${c.back}。返回问题` : `${c.front}。查看答案`}
             >
               {/* 正反两面网格同格堆叠(容器高度=较高面),内层 preserve-3d 旋转翻面 */}
@@ -464,17 +446,17 @@ function FlashCards({
                 )}
               >
                 <div className="[grid-area:1/1] backface-hidden" aria-hidden={isFlipped}>
-                  <p className="font-mono text-[11px] tracking-widest text-muted-foreground">问</p>
-                  <p className="mt-1 text-[14px] leading-7">{c.front}</p>
+                  <p className="reader-flashcard-label"><Layers size={15} aria-hidden="true" /> 闪卡 · 问题</p>
+                  <p className="reader-flashcard-text">{c.front}</p>
                   {!verdict && (
-                    <span className="mt-2 inline-flex items-center gap-1 text-[12px] text-muted-foreground">
+                    <span className="mt-2 inline-flex items-center gap-1 text-[13px] text-muted-foreground">
                       <RotateCw size={11} /> 翻面
                     </span>
                   )}
                 </div>
                 <div className="[grid-area:1/1] backface-hidden rotate-y-180" aria-hidden={!isFlipped}>
-                  <p className="font-mono text-[11px] tracking-widest text-primary">答</p>
-                  <p className="mt-1 text-[14px] leading-7">{c.back}</p>
+                  <p className="reader-flashcard-label text-primary"><Layers size={15} aria-hidden="true" /> 闪卡 · 答案</p>
+                  <p className="reader-flashcard-text">{c.back}</p>
                 </div>
               </div>
             </button>
@@ -489,7 +471,7 @@ function FlashCards({
                   </Button>
                 </div>
               ) : (
-                <p className="anim-rise mt-2.5 text-[12px] text-muted-foreground">
+                <p className="anim-rise mt-2.5 text-[13px] text-muted-foreground">
                   {verdict ? "✓ 已记入,按间隔排下次复习" : "↺ 明天再来过这张"}
                 </p>
               ))}

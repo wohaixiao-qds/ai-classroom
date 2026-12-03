@@ -26,8 +26,8 @@ export function PageError({
   back?: ReactNode;
 }) {
   return (
-    <div className="flex h-full flex-col items-center justify-center gap-3">
-      <p className="text-sm text-destructive">{message}</p>
+    <div className="flex min-h-48 flex-col items-center justify-center gap-3 px-5 py-10 text-center" role="alert">
+      <p className="max-w-lg break-words text-sm leading-relaxed text-destructive">{message}</p>
       {onRetry && (
         <Button variant="secondary" size="sm" onClick={onRetry}>
           重试
@@ -55,13 +55,13 @@ export function EmptyState({
   return (
     <div
       className={cn(
-        "flex flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-border py-10 text-center",
+        "flex flex-col items-center justify-center gap-3 rounded-xl border border-border bg-card px-5 py-10 text-center",
         className,
       )}
     >
-      <Icon size={20} className="text-muted-foreground/60" />
-      <p className="text-sm text-foreground/80">{title}</p>
-      {hint && <p className="max-w-md text-xs leading-relaxed text-muted-foreground">{hint}</p>}
+      <Icon size={24} className="text-primary" aria-hidden="true" />
+      <p className="text-base font-medium">{title}</p>
+      {hint && <p className="max-w-md text-sm leading-relaxed text-muted-foreground">{hint}</p>}
       {children}
     </div>
   );

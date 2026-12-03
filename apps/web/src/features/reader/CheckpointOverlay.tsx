@@ -1,47 +1,20 @@
 import { useEffect, useState } from "react";
 import Markdown from "react-markdown";
-import { ArrowRight, CheckCircle2, ChevronDown, CircleAlert, LoaderCircle, Sparkles } from "lucide-react";
-import { motion } from "motion/react";
-
+import { ArrowRight, CheckCircle2, ChevronDown, CircleAlert, LoaderCircle, MessageSquareText, RotateCw } from "lucide-react";
 
 import { Button } from "../../components/ui/button";
 import { Textarea } from "../../components/ui/textarea";
 import { Collapse } from "../../components/Collapse";
-import { useCountUp } from "../../hooks/useCountUp";
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "../../components/ui/dialog";
+import "./reader.css";
 import { normalizeBold } from "../../utils/md";
 import { cn } from "../../lib/utils";
 
-/** 结算环(A 案核心):分数环 + 数字滚上,useCountUp 同帧驱动弧线与数字
- *  (reduced-motion 直达终值);pass=success 色,未过=warning 色。 */
-function ScoreRing({ score, passed }: { score: number; passed: boolean }) {
-  const shown = useCountUp(score);
-  const r = 30;
-  const c = 2 * Math.PI * r;
-  const pct = Math.max(0, Math.min(100, shown ?? score));
-  return (
-    <div className="relative size-20 shrink-0" role="img" aria-label={`得分 ${score} 分`}>
-      <svg viewBox="0 0 72 72" className="size-20 -rotate-90">
-        <circle cx="36" cy="36" r={r} fill="none" stroke="var(--line)" strokeWidth="6" />
-        <circle
-          cx="36"
-          cy="36"
-          r={r}
-          fill="none"
-          stroke={passed ? "var(--success)" : "var(--warning)"}
-          strokeWidth="6"
-          strokeLinecap="round"
-          strokeDasharray={c}
-          strokeDashoffset={c * (1 - pct / 100)}
-        />
-      </svg>
-      <div className="absolute inset-0 flex flex-col items-center justify-center">
-        <span className="text-2xl font-bold leading-none">{Math.round(pct)}</span>
-        <span className={cn("mt-0.5 text-[10px]", passed ? "text-success" : "text-warning")}>
-          {passed ? "通过" : "未过"}
-        </span>
-      </div>
-    </div>
-  );
+/** 分数与判定同时呈现，保留具体反馈作为主要内容。 */
+function ScoreResult({ score, passed }: { score: number; passed: boolean }) {
+  return <div className={cn("reader-checkpoint-dialog-score", passed ? "text-success" : "text-warning")}>
+    <strong>{score}</strong><span>分 · {passed ? "通过" : "未通过"}</span>
+  </div>;
 }
 
 /** 三段反馈行(✓对/✗缺/→下一步,配 GRADE_OUTPUT_SPEC 三行制)。
@@ -63,7 +36,7 @@ function parseFeedback(comment: string): { icon: "good" | "gap" | "next"; text: 
 /** 复述检查点弹层:复述文本 → POST /grade 百分制批改。
  *  score≥70 判 pass(答案+精准版都保留进笔记);<70 判 fail——重新复述,
  *  或「问 AI 老师」带着检查点上下文答疑,学过一轮后再复述保底 70。
- *  批改文本按 markdown 渲染;遮罩走 --overlay;进出动画由父级 AnimatePresence 驱动。 */
+ *  批改文本按 markdown 渲染；共用 Dialog 保持焦点管理和键盘关闭行为。 */
 export function CheckpointOverlay({
   question,
   hint,
@@ -147,25 +120,17 @@ export function CheckpointOverlay({
   };
 
   return (
-    <motion.div
-      initial={{ opacity: 0 }}
-      animate={{ opacity: 1 }}
-      exit={{ opacity: 0 }}
-      transition={{ duration: 0.15, ease: [0.22, 0.9, 0.3, 1] }}
-      className="fixed inset-0 z-60 flex items-center justify-center bg-overlay backdrop-blur-sm"
-    >
-      <motion.div
-        initial={{ opacity: 0, scale: 0.96, y: 10 }}
-        animate={{ opacity: 1, scale: 1, y: 0 }}
-        exit={{ opacity: 0, scale: 0.97, y: 6 }}
-        transition={{ duration: 0.25, ease: [0.22, 0.9, 0.3, 1] }}
-        className={cn(
-          "mx-8 max-h-[85vh] overflow-y-auto rounded-2xl border border-border bg-card p-8 shadow-(--shadow-paper)",
-          result ? "max-w-2xl" : "max-w-lg", // 结果态放宽:左右对照需要宽度
-        )}
+    <Dialog open onOpenChange={(open) => { if (!open && !busy) onClose?.(); }}>
+      <DialogContent
+        className="reader-checkpoint-dialog sm:max-w-[720px]"
+        onEscapeKeyDown={(event) => { if (busy) event.preventDefault(); }}
+        onPointerDownOutside={(event) => { if (busy) event.preventDefault(); }}
       >
-        <p className="mb-3 font-mono text-xs tracking-widest text-primary">◆ 复述检查点</p>
-        <h3 className="mb-2 text-lg leading-relaxed">{question}</h3>
+        <DialogHeader className="mb-5 text-left">
+          <DialogTitle className="reader-checkpoint-dialog-heading"><MessageSquareText size={22} aria-hidden="true" />复述检查点</DialogTitle>
+          <DialogDescription className="font-sans text-[13px] leading-[1.9]">用自己的话说明要点。你的回答草稿会自动保存。</DialogDescription>
+        </DialogHeader>
+        <h3 className="reader-checkpoint-dialog-question">{question}</h3>
         {hint && <p className="mb-6 text-sm text-muted-foreground">提示: {hint}</p>}
 
         {!result ? (
@@ -182,7 +147,7 @@ export function CheckpointOverlay({
               }}
               rows={4}
               placeholder="用你自己的话写下来——说清才算学会"
-              className="mb-4 leading-relaxed"
+              className="mb-4 min-h-36 text-base leading-[1.9]"
             />
             {onAskTutor && (
               <div className="mb-3 flex justify-end">
@@ -211,9 +176,9 @@ export function CheckpointOverlay({
           </>
         ) : (
           <>
-            {/* A:结算环 + 三段反馈(✓对在哪/✗缺在哪/→下一步);无标记行回退整段 markdown */}
-            <div className="mb-4 flex items-center gap-4">
-              <ScoreRing score={result.score} passed={passed} />
+            {/* 分数与三段反馈并列保留；无结构化标记时回退完整 markdown。 */}
+            <div className="mb-6 grid gap-5">
+              <ScoreResult score={result.score} passed={passed} />
               {feedbackRows ? (
                 <div className="min-w-0 flex-1 space-y-1.5">
                   {feedbackRows.map((r) => (
@@ -244,7 +209,7 @@ export function CheckpointOverlay({
                   type="button"
                   onClick={() => setCompareOpen(!compareOpen)}
                   aria-expanded={compareOpen}
-                  className="flex items-center gap-1 text-xs text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/40"
+                  className="flex items-center gap-1 text-[13px] text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/40"
                 >
                   <ChevronDown
                     size={13}
@@ -255,16 +220,16 @@ export function CheckpointOverlay({
                 <Collapse open={compareOpen} className="mt-2">
                   <div className="grid gap-2 sm:grid-cols-2">
                     <div className="rounded-[10px] border border-border bg-background p-3">
-                      <p className="mb-1 text-[11px] font-medium text-muted-foreground">你的复述</p>
-                      <p className="text-sm leading-relaxed whitespace-pre-wrap break-words">
+                      <p className="mb-2 text-[13px] font-medium text-muted-foreground">你的复述</p>
+                      <p className="text-base leading-[1.9] whitespace-pre-wrap break-words">
                         {answer}
                       </p>
                     </div>
                     <div className="rounded-[10px] border border-[color:color-mix(in_srgb,var(--accent)_30%,transparent)] bg-[color:var(--accent-soft)] p-3">
-                      <p className="mb-1 flex items-center gap-1 text-[11px] font-medium text-primary">
-                        <Sparkles size={11} /> 标准表述
+                      <p className="mb-2 flex items-center gap-1 text-[13px] font-medium text-primary">
+                        <CheckCircle2 size={14} aria-hidden="true" /> 参考表述
                       </p>
-                      <span className="chat-md block text-sm leading-relaxed">
+                      <span className="chat-md block text-base leading-[1.9]">
                         {/* grader 偶尔把「🎯精准版:」标签抄进字段,UI 已有标签,剥掉防重复 */}
                         <Markdown>
                           {normalizeBold(result.precise.replace(/^\s*🎯?\s*精准版\s*[:：]?\s*/, ""))}
@@ -288,7 +253,7 @@ export function CheckpointOverlay({
                     setResult(null);
                   }}
                 >
-                  ↺ 重新复述
+                  <RotateCw size={15} aria-hidden="true" />重新复述
                 </Button>
               )}
               <Button
@@ -308,17 +273,17 @@ export function CheckpointOverlay({
                 }}
                 disabled={!passed}
               >
-                通过后继续 →
+                通过后继续 <ArrowRight size={15} aria-hidden="true" />
               </Button>
             </div>
             {!passed && (
-              <p className="mt-3 text-[11px] text-muted-foreground">
+              <p className="mt-4 text-[13px] leading-[1.9] text-muted-foreground">
                 70 分及格;没懂就问 AI 老师——学过一轮后再复述,核心说清即过。
               </p>
             )}
           </>
         )}
-      </motion.div>
-    </motion.div>
+      </DialogContent>
+    </Dialog>
   );
 }

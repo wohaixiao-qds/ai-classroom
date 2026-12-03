@@ -85,7 +85,7 @@ export function WishlistPanel({ refreshKey, onFocusJob }: {
     if (event.target !== event.currentTarget) return;
     const expanded = event.currentTarget.open;
     if (expanded !== open) { setLoading(true); setError(""); setOpen(expanded); }
-  }} className="min-w-0 rounded-2xl border border-border bg-card shadow-(--shadow-1)">
+  }} className="studio-wishlist min-w-0 rounded-2xl border border-border bg-card">
     <summary className="min-h-11 cursor-pointer px-4 py-4 sm:px-6">
       <span className="inline-flex flex-wrap items-center gap-2 font-medium"><ListTodo size={18} aria-hidden="true" />待学清单<Badge variant="secondary" className="rounded-full px-2.5 tabular-nums"><i aria-hidden="true" className="size-1 rounded-full bg-current" />{data ? `${data.pending_count} 条待学` : error ? "读取失败" : "待读取"}</Badge></span>
       <span className="mt-1 block text-sm text-muted-foreground">先收集想学的内容，需要时再开始生成。</span>
