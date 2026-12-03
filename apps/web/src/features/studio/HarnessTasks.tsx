@@ -12,6 +12,8 @@ import type { components } from "../../types/api.gen";
 import { CurriculumResearch } from "./CurriculumResearch";
 import { HarnessContractDialog, HarnessContractView } from "./HarnessContractDialog";
 import { HarnessPreview } from "./HarnessPreview";
+import { OutlineStages } from "./OutlineStages";
+import { SystemOutline } from "./SystemOutline";
 import { harnessErrorMessage, HarnessRequestError, harnessRequest, jsonRequest } from "./harnessRequest";
 
 type Summary = components["schemas"]["HarnessTaskSummary"];
@@ -27,12 +29,6 @@ const STATUS: Record<string, string> = {
 };
 const WORK: Record<string, string> = { research: "调研与材料", plan: "课程规划", section: "小节正文", review: "审查", final_review: "整课终审", publication_preview: "候选预览" };
 const WORK_STATUS: Record<string, string> = { pending: "待执行", running: "执行中", candidate_saved: "候选已保存", awaiting_review: "候选待审", accepted: "成果已接受", needs_revision: "候选需修订", retry_wait: "等待接续", blocked: "阻塞", invalidated: "已失效" };
-const OUTLINE_WORK: Record<string, string> = {
-  curriculum_research: "系统课程调研",
-  outline_compose: "大纲编排",
-  outline_review: "大纲验收",
-  outline_preview: "大纲审阅确认",
-};
 const DECISION: Record<string, string> = { reuse: "复用已接受成果", review_only: "仅补审候选", revise: "首稿、接续或受限修订", blocked: "暂不可执行", inspect: "需检查完整性" };
 const STAGES = [
   { label: "调研", kinds: ["research"] }, { label: "规划", kinds: ["plan"] },
@@ -140,19 +136,20 @@ function TaskDetail({ taskId, onChanged }: { taskId: string; onChanged: () => vo
   const has = (capability: Detail["capabilities"][number]) => detail.capabilities.includes(capability);
   const budgetValid = Number.isSafeInteger(Number(increment)) && Number(increment) > 0 && authorizedBy.trim() && reason.trim() && confirmed;
   return <div className="min-w-0 space-y-5 border-t border-border p-4 sm:p-5" aria-label="契约任务运行详情">
-    {task.artifact_type === "system_outline" && <section aria-label="系统课程大纲输入" className="space-y-3 rounded-xl border border-border p-4 text-sm">
+    {task.artifact_type === "system_outline" && <><OutlineStages detail={detail} /><details className="space-y-3 rounded-xl border border-border p-4 text-sm"><summary className="min-h-11 cursor-pointer font-medium">已确认学习定位与本次执行边界</summary><section aria-label="系统课程大纲输入" className="space-y-3 pt-3">
       <h4 className="font-medium">系统课程大纲 · 已确认定位</h4>
       {detail.outline_intent && <><p><span className="text-muted-foreground">主题：</span>{detail.outline_intent.topic}</p><p><span className="text-muted-foreground">已有基础：</span>{detail.outline_intent.audience_background || "未限定，由调研保留未知项"}</p><p><span className="text-muted-foreground">范围：</span>{detail.outline_intent.included.join("；")}</p><p><span className="text-muted-foreground">排除：</span>{(detail.outline_intent.excluded ?? []).join("；") || "无"}</p><p><span className="text-muted-foreground">版本/环境：</span>{[...(detail.outline_intent.technical_versions ?? []), ...(detail.outline_intent.environment_conditions ?? [])].join("；") || "未限定"}</p></>}
       <p className="text-muted-foreground">本 Task 的上限是 {seconds(resources.task_authorized_seconds)} 和 {resources.attempt_limit ?? "未声明"} 次模型请求；这些是整 Task 共享上限，不是每个节点各自的额度。阶段执行、审阅与确认入口会随实现逐步开放。</p>
-      <ol className="grid gap-2 sm:grid-cols-2">{detail.work_items.map((item) => <li key={item.work_item_id} className="rounded-lg border border-border p-3"><p className="font-medium">{OUTLINE_WORK[item.work_key] || item.work_key}</p><p className="mt-1 text-muted-foreground">{WORK_STATUS[item.status] || item.status}</p><p className="mt-1 text-xs">{item.candidate_hash ? `候选 SHA-256：${item.candidate_hash}` : "尚无候选产物"}</p>{item.stop_code && <p className="mt-1 break-all font-mono text-xs text-warning">{item.stop_code}</p>}</li>)}</ol>
       <p role="status" className="text-muted-foreground">{detail.next_step}</p>
-    </section>}
-    {detail.curriculum_research && <CurriculumResearch taskId={task.task_id} research={detail.curriculum_research} />}
+    </section></details></>}
+    {detail.outline_candidate && <SystemOutline view={detail.outline_candidate} />}
+    {detail.outline_candidate_error && <p role="alert" className="text-sm text-destructive">{detail.outline_candidate_error}</p>}
+    {detail.curriculum_research && <details className="rounded-xl border border-border p-3"><summary className="min-h-11 cursor-pointer text-sm font-medium">系统课程调研 · 已保存报告与来源</summary><CurriculumResearch taskId={task.task_id} research={detail.curriculum_research} /></details>}
     {detail.curriculum_research_error && <p role="alert" className="text-sm text-destructive">{detail.curriculum_research_error}</p>}
-    <div className="grid min-w-0 gap-3 sm:grid-cols-2">
+    {task.artifact_type !== "system_outline" && <div className="grid min-w-0 gap-3 sm:grid-cols-2">
       <div className="min-w-0 space-y-2 rounded-xl border border-border p-4"><h4 className="text-sm font-medium">工作版本 {task.revision_no}</h4><p className="text-sm text-muted-foreground">契约版本 {task.contract_version} · {task.active_revision_id === task.revision_id ? "此工作版本已确认并成为当前课程" : controlledPause ? "首个合格小节已提交；按启动约定暂停，等待同预算继续" : task.status === "awaiting_user" ? "此候选已被拒绝；可重新预览决定或建立新版本" : detail.preview ? "已有通过门槛的确切候选，等待用户决定" : "候选准备进度见下方阶段"}</p>{has("preview") && detail.preview && <Button className="min-h-11" disabled={busy !== null} onClick={() => setPreview(detail.preview)}><FileCheck2 size={16} />预览候选</Button>}</div>
       <div className="min-w-0 space-y-2 rounded-xl border border-border p-4"><h4 className="text-sm font-medium">当前确认版</h4>{task.active_revision_id ? <><p className="text-sm text-muted-foreground">{task.active_revision_id === task.revision_id ? "当前工作版本已由用户确认" : "新版本准备或拒绝期间，原确认版持续可读"}</p><Button variant="outline" className="min-h-11" asChild><Link to={`/read/${encodeURIComponent(task.active_revision_id)}`}><BookOpen size={16} />阅读已确认课程</Link></Button></> : <p className="text-sm text-muted-foreground">尚无已确认课程；保存或接受候选不会自动发布。</p>}</div>
-    </div>
+    </div>}
 
     {task.artifact_type !== "system_outline" && <section aria-label="阶段进度" className="space-y-3"><h4 className="text-sm font-medium">阶段进度</h4><ol className="grid min-w-0 grid-cols-2 gap-2 sm:grid-cols-5">{STAGES.map((stage) => {
       const items = detail.work_items.filter((item) => stage.kinds.includes(item.kind));
@@ -170,7 +167,7 @@ function TaskDetail({ taskId, onChanged }: { taskId: string; onChanged: () => vo
       {detail.execution_policy.pause_after_first_accepted_section && <p>{controlledPause ? "首节提交边界暂停已触发，owner已释放，可按原预算继续。" : "启动约定：首个小节通过并提交后、下一次模型请求前暂停一次。"}</p>}
     </section>}
 
-    {detail.autonomy && <section aria-label="自主续行政策" className="space-y-2 rounded-xl border border-border p-4 text-sm">
+    {task.artifact_type !== "system_outline" && detail.autonomy && <section aria-label="自主续行政策" className="space-y-2 rounded-xl border border-border p-4 text-sm">
       <h4 className="font-medium">自主续行 · {detail.autonomy.policy_version}</h4>
       <p>活动时间硬上限 {seconds(resources.current_authorized_seconds)} · 模型请求 {resources.model_request_attempts}/{resources.attempt_limit ?? "未声明"}</p>
       <p>已在原账本内调剂：规划 {detail.autonomy.plan_extensions} 次，逐节 {detail.autonomy.section_extensions} 次。每次须有真实候选改善，并为剩余正文与终审保留资源。</p>
@@ -194,7 +191,7 @@ function TaskDetail({ taskId, onChanged }: { taskId: string; onChanged: () => vo
       </details>
     </section>}
 
-    <section aria-label="资源余额" className="space-y-3 rounded-xl border border-border p-4"><h4 className="text-sm font-medium">资源余额</h4><dl className="grid min-w-0 gap-4 sm:grid-cols-3"><div><dt className="text-sm text-muted-foreground">本次授权可用时间</dt><dd className="mt-1 font-medium tabular-nums">{resources.balance_verified ? seconds(resources.remaining_active_seconds) : "余额待核验"}</dd></div><div><dt className="text-sm text-muted-foreground">本次已用 / 授权</dt><dd className="mt-1 text-sm tabular-nums">{seconds(resources.current_used_seconds)} / {seconds(resources.current_authorized_seconds)}</dd></div><div><dt className="text-sm text-muted-foreground">任务累计已用 / 累计授权</dt><dd className="mt-1 text-sm tabular-nums">{seconds(resources.task_used_seconds)} / {seconds(resources.task_authorized_seconds)}</dd></div></dl><p className="text-sm text-muted-foreground tabular-nums">逻辑调用 {resources.logical_calls} 次 · 底层请求 {resources.request_attempts} 次（含工具HTTP） · 在途预占 {seconds(resources.reserved_active_seconds)}</p>{resources.usage_unknown && <p role="status" className="text-sm text-warning">存在未知用量或未闭合记录；未知不等于零，原预占与账本保留。</p>}<p className="text-xs text-muted-foreground">等待用户和排队不计活动时间；{resources.attempt_limit !== null ? `本任务已声明全链 ${resources.attempt_limit} 次模型请求硬上限。` : "全链调用次数与用量上限仍待校准。"}追加资源不会清空既有累计或局部修订额度。</p></section>
+    <details open={task.artifact_type !== "system_outline"} className="rounded-xl border border-border p-3"><summary className="min-h-11 cursor-pointer text-sm font-medium">资源、用量与共享账本</summary><section aria-label="资源余额" className="space-y-3 rounded-xl border border-border p-4"><h4 className="text-sm font-medium">资源余额</h4><dl className="grid min-w-0 gap-4 sm:grid-cols-3"><div><dt className="text-sm text-muted-foreground">本次授权可用时间</dt><dd className="mt-1 font-medium tabular-nums">{resources.balance_verified ? seconds(resources.remaining_active_seconds) : "余额待核验"}</dd></div><div><dt className="text-sm text-muted-foreground">本次已用 / 授权</dt><dd className="mt-1 text-sm tabular-nums">{seconds(resources.current_used_seconds)} / {seconds(resources.current_authorized_seconds)}</dd></div><div><dt className="text-sm text-muted-foreground">任务累计已用 / 累计授权</dt><dd className="mt-1 text-sm tabular-nums">{seconds(resources.task_used_seconds)} / {seconds(resources.task_authorized_seconds)}</dd></div></dl><p className="text-sm text-muted-foreground tabular-nums">逻辑调用 {resources.logical_calls} 次 · 底层请求 {resources.request_attempts} 次（含工具HTTP） · 在途预占 {seconds(resources.reserved_active_seconds)}</p>{resources.usage_unknown && <p role="status" className="text-sm text-warning">存在未知用量或未闭合记录；未知不等于零，原预占与账本保留。</p>}<p className="text-xs text-muted-foreground">等待用户和排队不计活动时间；{resources.attempt_limit !== null ? `本任务已声明全链 ${resources.attempt_limit} 次模型请求硬上限。` : "全链调用次数与用量上限仍待校准。"}追加资源不会清空既有累计或局部修订额度。</p></section></details>
 
     <section aria-label="停止原因与下一步" className="space-y-3"><h4 className="text-sm font-medium">停止原因与下一步</h4>{detail.stop_code && <p role="status" className="break-all font-mono text-sm text-warning">{detail.stop_code}</p>}<p className="whitespace-pre-wrap text-sm leading-relaxed [overflow-wrap:anywhere]">{detail.next_step}</p><div className="flex flex-wrap gap-2">
       {has("continue") && <Button className="min-h-11" disabled={busy !== null} onClick={() => {
@@ -267,7 +264,7 @@ export function HarnessTasks({ focusTaskId }: { focusTaskId?: string | null }) {
     {!loading && !error && !tasks.length && <div className="rounded-xl border border-dashed border-border p-5 text-sm leading-relaxed text-muted-foreground"><p>还没有契约或系统课程大纲任务。</p><p className="mt-1">系统大纲从上方“新建系统课程大纲”入口开始；下方旧课程契约入口仍按独立课程工作流创建任务。</p></div>}
     {tasks.map((task) => {
       const open = selected === task.task_id;
-      return <article key={task.task_id} className="min-w-0 overflow-hidden rounded-2xl border border-border bg-card shadow-(--shadow-1)"><button type="button" className="flex min-h-11 w-full items-start gap-3 p-4 text-left sm:p-5" aria-expanded={open} aria-controls={`harness-task-${task.task_id}`} onClick={() => setSelected(open ? null : task.task_id)}><span className="min-w-0 flex-1"><span className="block font-medium [overflow-wrap:anywhere]">{task.goal}</span><span className="mt-1 block text-sm text-muted-foreground [overflow-wrap:anywhere]">{task.artifact_type === "system_outline" ? "系统课程大纲" : "课程任务"} · 候选版本 {task.revision_no} · 契约版本 {task.contract_version} · {task.project_key}</span></span><Badge variant={task.status === "delivered" ? "success" : task.status === "blocked" || task.status === "failed" ? "warning" : "secondary"} className="mt-0.5">{STATUS[task.status] || task.status}</Badge>{open ? <ChevronUp size={16} className="mt-1 shrink-0" /> : <ChevronDown size={16} className="mt-1 shrink-0" />}</button>{open && <div id={`harness-task-${task.task_id}`}><TaskDetail taskId={task.task_id} onChanged={() => void load()} /></div>}</article>;
+      return <article key={task.task_id} className="min-w-0 overflow-hidden rounded-2xl border border-border bg-card shadow-(--shadow-1)"><button type="button" className="flex min-h-11 w-full items-start gap-3 p-4 text-left sm:p-5" aria-expanded={open} aria-controls={`harness-task-${task.task_id}`} onClick={() => setSelected(open ? null : task.task_id)}><span className="min-w-0 flex-1"><span className="block font-medium [overflow-wrap:anywhere]">{task.goal}</span><span className="mt-1 block text-sm text-muted-foreground [overflow-wrap:anywhere]">{task.artifact_type === "system_outline" ? "系统课程大纲" : "课程任务"} · 候选版本 {task.revision_no} · 契约版本 {task.contract_version}{task.artifact_type !== "system_outline" && <> · {task.project_key}</>}</span></span><Badge variant={task.status === "delivered" ? "success" : task.status === "blocked" || task.status === "failed" ? "warning" : "secondary"} className="mt-0.5">{task.artifact_type === "system_outline" && task.status === "running" ? "查看阶段进度" : STATUS[task.status] || task.status}</Badge>{open ? <ChevronUp size={16} className="mt-1 shrink-0" /> : <ChevronDown size={16} className="mt-1 shrink-0" />}</button>{open && <div id={`harness-task-${task.task_id}`}><TaskDetail taskId={task.task_id} onChanged={() => void load()} /></div>}</article>;
     })}
     {createOpen && <HarnessContractDialog mode="create" onClose={() => setCreateOpen(false)} onSubmit={create} />}
   </section>;

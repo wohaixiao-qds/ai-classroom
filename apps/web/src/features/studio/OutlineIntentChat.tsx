@@ -199,9 +199,10 @@ export function OutlineIntentChat({ onTask }: { onTask: (taskId: string) => void
         {uncertain && !busy && <Button type="button" variant="outline" className="min-h-11" onClick={() => void send(true)}>核对并重放原发送</Button>}
       </div>
       {uncertain && <p className="text-sm text-muted-foreground">原发送身份已保留；重放沿同一请求，不重复消耗已登记的模型尝试。</p>}
+      {frozen && <p className="text-sm leading-relaxed text-muted-foreground">定位已确认，原对话保留。大纲调整意见的提交入口尚未开放；请在下方查看当前目录与进度。</p>}
     </form>
     {error && <p role="alert" className="break-words text-sm text-destructive">{error}</p>}
-    {session && <details open className="max-w-4xl rounded-xl border border-border p-4">
+    {session && <details open={!frozen} className="max-w-4xl rounded-xl border border-border p-4">
       <summary className="cursor-pointer py-1 font-medium">已整理的学习定位 · 版本 {session.version} · {session.ready ? "可阅读确认摘要" : "草案待补充"}</summary>
       <dl className="mt-4 grid gap-4">
         {Object.entries(session.draft).filter(([, value]) => value !== null).map(([key, value]) => {
@@ -220,13 +221,13 @@ export function OutlineIntentChat({ onTask }: { onTask: (taskId: string) => void
       {!session.draft.audience_background && <p className="mt-3 text-sm text-muted-foreground">已有基础：未知，不自动假定零基础。</p>}
       {session.missing.length > 0 && <p className="mt-3 text-sm text-muted-foreground">待明确：{session.missing.join("、")}</p>}
       <p className="mt-3 text-sm text-muted-foreground">{session.unavailable_reason}</p>
-      <p className="mt-3 break-words text-sm text-muted-foreground">任务模型：{session.task_model_policy?.model ?? session.policy?.model}；参数沿 provider defaults，SDK 重试 0、应用备用与跨渠道 fallback 关闭。共享政策 {String(session.task_resource_policy.version)}：全任务 {String(session.task_resource_policy.active_seconds)} 活动秒 / {String(session.task_resource_policy.model_attempts)} 次模型尝试，系统调研作者最多 {String(session.task_resource_policy.research_author_turns)} 轮；聊天用量单列。本片只开放系统调研，后续编排尚未实现。</p>
+      <p className="mt-3 break-words text-sm text-muted-foreground">任务模型：{session.task_model_policy?.model ?? session.policy?.model}；参数沿 provider defaults，SDK 重试 0、应用备用与跨渠道 fallback 关闭。共享政策 {String(session.task_resource_policy.version)}：全任务 {String(session.task_resource_policy.active_seconds)} 活动秒 / {String(session.task_resource_policy.model_attempts)} 次模型尝试，系统调研作者最多 {String(session.task_resource_policy.research_author_turns)} 轮；聊天用量单列。大纲按实际调研、编排、独立验收阶段推进；单课契约映射、最终确认和章节生成尚未开放。</p>
       {!session.confirmation && <Button type="button" disabled={!session.can_start || busy || loading || uncertain || confirmUncertain} onClick={() => void confirm()} className="mt-3 min-h-11">{confirming ? "正在确认并启动…" : "确认定位并开始调研"}</Button>}
       {confirmUncertain && !busy && !session.confirmation && <Button type="button" variant="outline" className="mt-3 min-h-11" onClick={() => void confirm(true)}>核对并重放原确认</Button>}
       {session.confirmation && <div role="status" className="mt-3 space-y-2 break-words text-sm">
         <p>定位版本 {session.confirmation.version} 已确认，原对话保留；修改目标需沿任务版本边界。</p>
         <p>首次启动：{session.confirmation.status === "creating" && session.confirmation.error ? "创建未完成，原确认和错误已保留" : ({ creating: "创建中，可重放原确认核对", created: "已创建，尚未完成派发", dispatching: "启动结果待核对，请查看同一任务", started: "已派发，当前状态见任务", failed: "启动失败，Task 与批准已保留" })[session.confirmation.status]}</p>
-        {session.confirmation.task_id && <p>Task：<a href="#harness-tasks" className="break-all text-primary underline underline-offset-4" onClick={() => onTask(session.confirmation!.task_id!)}>{session.confirmation.task_id} · 查看调研进度与合法下一步</a></p>}
+        {session.confirmation.task_id && <p><a href="#harness-tasks" className="text-primary underline underline-offset-4" onClick={() => onTask(session.confirmation!.task_id!)}>查看同一任务的大纲目录与实时进度</a></p>}
         {["creating", "created"].includes(session.confirmation.status) && <Button type="button" variant="outline" disabled={busy} className="min-h-11" onClick={() => void confirm(true)}>沿原确认核对创建与启动</Button>}
         {session.confirmation.error && <p role="alert" className="text-destructive">{session.confirmation.error}</p>}
         <details className="text-muted-foreground"><summary className="min-h-11 cursor-pointer content-center">确认与首次执行身份</summary>

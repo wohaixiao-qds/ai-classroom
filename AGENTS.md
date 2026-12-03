@@ -23,7 +23,7 @@
 - `docs/agent设计-现状梳理-2026-11.md` —— 当前 Agent 实现快照；阶段计划中的播放器与早期类型目录不再作为现状
 - `docs/Agent Harness统一设计.md` —— **当前整体 Harness 权威设计**：Scaffolding / Runtime / Eval、统一学习契约、运行实体、Gate、预算、恢复、发布和八次全链 Eval
 - `docs/Agent Harness开发计划.md` —— **当前整体 Harness 权威开发计划**：H0～H10切片、依赖、文件地图、测试矩阵、真实验收和回滚
-- `docs/系统课程大纲Harness设计大纲-2026-12-02.md` —— 系统课程/专题书大纲设计及开发计划；§13为O1～O5唯一进度表，§13.5～§13.10细化切片、文件地图、页面验收与待决交接D1；不接外部知识库，H8不纳入本轮依赖或验收，不替代统一Harness设计
+- `docs/系统课程大纲Harness设计大纲-2026-12-02.md` —— 系统课程/专题书大纲设计及开发计划；§13为O1～O5唯一进度表，§13.5～§13.10细化切片、文件地图、页面验收与D1交接；不接外部知识库，H8不纳入本轮依赖或验收，不替代统一Harness设计
 - `docs/备课Agent增量交付与故障恢复设计.md` —— 历史 Prep 专项参考，已被统一 Harness 设计取代；回读旧 Prep 恢复约束时使用
 - `docs/备课Agent增量交付与故障恢复开发计划.md` —— 历史 Prep 专项参考，不能作为整体 Harness 的实施授权或状态来源
 
@@ -103,6 +103,8 @@
 - [ ] commit message 符合 Conventional Commits？
 
 ## 3.2 当前状态（每完成一个任务更新本节）
+
+- ✅ **追加(2026-12-03)·OUTLINE-HARNESS-DEV-04 O2.2编排＋O3.1首稿独立审查真实通过，生成中心布局完成**：唯一写入窗口在main沿原RAG Task `7476c1c99d134e29807fd349ba581ddc` / Revision `3140bd7ad46d4ae1990e8ecc05606006` / 唯一BudgetRun `f424bac9149845ea95f50dc4b0af87c3`只读复用accepted Research/hash`915e0dd6…`。D1沿既有枚举和四节点、无表迁移：compose交付awaiting_review后Attempt可succeeded，精确hash/输入/producer结算收据仅供独立review认领；完整审查才原子接受两项，不全局放宽依赖。正常Studio继续同预算，北京时间16:00:58→16:04:00，compose Attempt `742b54a223c4407ba3acb2a437a422d1`、review Attempt `dc13efe331374774841aca4198dc6cf2`/PID53902均succeeded；作者1/20轮交4篇6课，18/18审查supported、findings0，compose/review均accepted，候选/接受hash`b992ae95…`、review报告`d862fa36…`。新增2次Hy4/180.323943活动秒，input171489/output30017/cache读写0；累计23/360、1183.715874/9000活动秒，模型usage完整，旧22工具HTTP及unknown保留，聊天另列。owner空、worker结算退出；Task整体running因O3.2/O4未开放，preview pending，不代表整纲完成。已实现稳定ID/类型化原子patch、具名问题/兼容复用/依赖失效与合法回Research；仅交付恢复有0模型入口，但已知收据落盘而SQL未提交时固定文件冲突会阻断重交付，恢复成功归档也因无新作者检查点而缺失，须在后续恢复验收前处理，不能宣称恢复完整。正常两Attempt成功归档存在；首稿即通过，返修/缺证回交/部分审查恢复/交付恢复/复发/服务故障均未自然覆盖，不补付费分支。模型在途源码冻结，结算后同窗完成Studio对话区、真实阶段图和常显可读目录，展开课程/组织节点与来源原文、刷新仍读同版本；章节生成和大纲修改对话准确禁用，用户未确认、正文未生成。桌面1412和窄屏480CSS无溢出；临时视口已恢复默认并实读目录（2560CSS无溢出）；375CSS及活动动画分支未验。12后端模块Ruff/strict mypy、正常OpenAPI生成、TS、Studio oxlint、布局后Vite构建及diff通过，仅继承大chunk提示。唯一进度见原设计§13，证据`.debug/outline-dev04-chain-result-20261203.json`；原Harness主题接受成果/29模型未变。停止在本片，O3.2全节点单课契约映射、O4用户审阅确认/恢复、O5完整交付仍待办；无新Task/预算/补额、确认/子课/发布/学习页/知识库/远程推送，H8他人清单不编辑或夹带。
 
 - ✅ **追加(2026-12-03)·OUTLINE-HARNESS-DEV-03 RAG调研误停修复及原身份真实接受**：用户批准后本窗口独占main继续，未另开Task。纠正此前“准确停止”：旧检查级ID把同entry首次出现的5.7%证据缺口误作旧BM25问题复发；真实末次关闭4项/新1/复发0/净+3，不是额度耗尽或重复忽视反馈。新增具体finding身份、resolved/persisted/newly_detected/recurred与整体审查真实证据/兼容结论；只作用系统调研，其他Agent与D1状态语义不变。四次旧review按原检查点/verdict/reason回溯标注，精确收据005b0ba0…绑定2519/hash42d5c10a…与政策13a9e70d…→3821e05c…；原no_progress2/失败/历史不改，派生末次0，作者仍13/20起步、额外轮0。正常Studio继续原RAG Task7476c1…/Revision3140bd…/唯一BudgetRunf424ba…，Attempt27246a7e…/PID34324于15:10:24→15:12:45 succeeded；真实作者第14轮按原报告hash补绑已有excerpt-373b…，未程序代改报告/直接accepted。仅1变化条目+8整体项真实审查（11条完整证据上下文），10条未变supported精确复用，19/19supported/待审0、4个Gate passed，WorkItem452bd6…accepted，候选/接受hash915e0dd6…一致，报告hash6185a0cd…/checkpoint2526 completed。新增3次Hy4、Attempt活动140.427069秒（模型请求140.178532）、input111744/output21511/cache读写0；累计21/360、1003.391931/9000活动秒，模型usage完整，原22工具HTTP/4失败unknown保留，聊天单列。owner空/worker已退出/结算完成，Task整体running但下游pending且未实现不可执行，不宣称整纲完成。成功归档自动回调自然覆盖、0新增复盘模型，旧失败与pending候选教训仍在；原Harness主题accepted/hasha0099d19…/29模型/21supported未变。Ruff/4模块strict mypy、OpenAPI生成、TS/Studio oxlint/Vite构建/页面及diff通过；大chunk继承提示，新非supported结构/真正复发/严重回归/故障分支/窄屏未自然覆盖。原设计§7/§13唯一表与页面说明同步，证据`.debug/outline-dev03-rag-fix-result-20261203.json`及正常收据账本；不扩O2.2、不新增Task/预算/轮、不推送/发布/子课/知识库，H8他人清单不编辑或夹带。
 

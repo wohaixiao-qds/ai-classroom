@@ -339,6 +339,7 @@ def run(cp: CurriculumCheckpoint) -> dict[str, Any]:
                 "report": state["report"], "report_hash": state["report_hash"],
                 "issues": state["issues"], "specific_issues":
                     (state.get("issue_progress") or [{}])[-1].get("findings", []),
+                "outline_feedback": state.get("outline_feedback", []),
                 "policy_correction": state.get("policy_correction"),
                 "remaining_author_turns":
                     state["turn_limit"] - state["turns"],

@@ -2073,6 +2073,10 @@ def _work_item_decisions(
             "plan_policy": item.get("plan_policy"),
             "plan_budget_compatibility": item.get("plan_budget_compatibility"),
             "section_policy": item.get("section_policy"),
+            "outline_policy": item.get("outline_policy"),
+            "outline_dependency_hash": item.get("outline_dependency_hash"),
+            "outline_delivery_hash": item.get("outline_delivery_hash"),
+            "outline_request_hash": item.get("outline_request_hash"),
         }
         reason = inspection_reason
         decision = "inspect" if reason else "blocked"
@@ -2080,7 +2084,8 @@ def _work_item_decisions(
         if not isinstance(dependencies, list):
             reason = "work_item_dependencies_invalid"
         elif any(
-            dependency not in by_id or by_id[dependency].get("status") != "accepted"
+            dependency not in by_id or (by_id[dependency].get("status") != "accepted"
+                and item.get("outline_delivered_dependency") != dependency)
             for dependency in dependencies
         ):
             reason = "work_item_dependency_not_accepted"
@@ -2100,6 +2105,9 @@ def _work_item_decisions(
                 decision, reason = "reuse", None
             else:
                 decision, reason = "inspect", "accepted_evidence_binding_incomplete"
+        elif (item.get("work_key") == "outline_compose"
+                and item.get("status") == "awaiting_review"):
+            decision, reason = "blocked", "outline_awaiting_independent_review"
         elif item.get("status") in ("candidate_saved", "awaiting_review"):
             if (
                 item.get("artifact_integrity") == "passed"
@@ -2458,7 +2466,8 @@ class HarnessExecution:
             if revision["revision_id"] != self.identity.revision_id:
                 raise RecoveryPlanError("Prep review policy Revision changed after claim")
             policy = revision["manifest"].get("prep_review_retry_policy")
-            if (self.attempt.get("work_item_kind") in {"plan", "section", "final_review"}
+            if (revision["manifest"].get("artifact_type") != "system_outline"
+                    and self.attempt.get("work_item_kind") in {"plan", "section", "final_review"}
                     and (self._work_plan.get("local_resources") or {}).get("retry_policy")
                     != policy):
                 raise RecoveryPlanError("Prep review policy changed after claim")
@@ -2595,6 +2604,9 @@ class HarnessExecution:
             and any(item["kind"] == "plan" and item["status"] == "needs_revision"
                     for item in harness_store.get_runtime_snapshot(
                         self.identity.task_id)["work_items"]))
+        outline_handback = (outcome == "blocked" and terminal is not None
+            and terminal.get("reason_code") == "outline_named_revision_required"
+            and work["work_key"] == "outline_review")
         if (snapshot.get("resource_policy", {}).get("version") == "hy4-autonomy-v1"
                 and (local_revision or final_handback or plan_handback)):
             pending = enrich_plan_snapshot(enrich_research_snapshot(
@@ -2622,6 +2634,7 @@ class HarnessExecution:
             usage_complete=usage_complete,
             terminal=terminal,
             next_task_status=("running" if local_revision or final_handback or plan_handback
+                              or outline_handback
                               else None),
         )
 
@@ -2822,17 +2835,95 @@ def attach_harness_execution(
 
 
 def _archive_curriculum_success(execution: HarnessExecution, outcome: str | None) -> None:
-    if outcome != "succeeded" or execution.attempt["work_item_kind"] != "research":
+    if outcome != "succeeded":
         return
     revision = harness_store.get_current_revision(execution.identity.task_id)
     if revision["manifest"].get("artifact_type") != "system_outline":
         return
-    from app.services.curriculum_learning import archive_settled_success
+    from app.services.curriculum_learning import archive_outline_success, archive_settled_success
 
     try:
-        archive_settled_success(execution.identity.task_id, execution.identity.attempt_id)
+        work = harness_store.get_work_item(execution.identity.work_item_id)
+        if work["work_key"] == "curriculum_research":
+            archive_settled_success(execution.identity.task_id, execution.identity.attempt_id)
+        else:
+            archive_outline_success(execution.identity.task_id, execution.identity.attempt_id)
     except Exception as exc:
         print(f"O2.1成功归档失败，已结算结果不变：{type(exc).__name__}: {exc}", flush=True)
+
+
+def _run_outline_stage(execution: HarnessExecution) -> WorkItemResult:
+    from app.agent.system_outline import compose, review
+    from app.core import harness_outline_store
+    from app.core.artifacts import atomic_json
+    from app.core.deadline import DeadlineExceeded
+    from app.core.llm import describe_call_error
+    from app.services.curriculum_learning import finish
+    from app.services.system_outline import OutlineCheckpoint
+
+    work = harness_store.get_work_item(execution.identity.work_item_id)
+    if work["work_key"] == "outline_compose" and work["status"] == "candidate_saved":
+        receipt = harness_outline_store.deliver(attempt_id=execution.identity.attempt_id,
+                                                owner_token=execution.owner_token)
+        return WorkItemResult(value=receipt,
+            terminal={"stage_code": "outline_delivery_resumed_without_model"})
+    cp = OutlineCheckpoint(execution.identity, execution.owner_token, execution.work_plan)
+    try:
+        if harness_store.get_work_item(execution.identity.work_item_id)["status"] == "running":
+            cp.persist()
+        if cp.role == "outline_compose":
+            state = compose(cp)
+            artifact = {"artifact_type": "system_outline", "outline": state["outline"],
+                        "outline_hash": state["outline_hash"], "inputs": cp.inputs}
+            reference = _attempt_artifact_ref(execution.identity)
+            path = _safe_artifact_path(harness_store._ARTIFACT_ROOT, reference)
+            atomic_json(path, artifact, expected_hash="missing", before_commit=cp.guard)
+            harness_store.save_candidate(attempt_id=execution.identity.attempt_id,
+                owner_token=execution.owner_token, artifact_ref=reference,
+                artifact_hash=file_hash(path))
+            receipt = harness_outline_store.deliver(attempt_id=execution.identity.attempt_id,
+                                                    owner_token=execution.owner_token)
+            return WorkItemResult(value=receipt,
+                terminal={"stage_code": "outline_delivered_for_review"})
+        if cp.role != "outline_review":
+            raise RecoveryPlanError("outline preview/confirmation is not implemented in this slice")
+        producer, artifact = harness_outline_store.read_inputs(
+            attempt_id=execution.identity.attempt_id, owner_token=execution.owner_token)
+        report = review(cp, artifact, producer["candidate_hash"])
+        reference = _attempt_artifact_ref(execution.identity)
+        path = _safe_artifact_path(harness_store._ARTIFACT_ROOT, reference)
+        atomic_json(path, report, expected_hash="missing", before_commit=cp.guard)
+        if cp.state["findings"]:
+            finish(cp, outcome="blocked", failure_code="content_needs_revision", admission={
+                "candidate_hash": producer["candidate_hash"], "report_hash": file_hash(path),
+                "findings": cp.state["findings"]})
+        result = harness_outline_store.complete_review(attempt_id=execution.identity.attempt_id,
+            owner_token=execution.owner_token, expected_candidate_hash=producer["candidate_hash"],
+            report_ref=reference, report_hash=file_hash(path))
+        if result["passed"]:
+            return WorkItemResult(value=result, terminal={"stage_code": "outline_review_passed"})
+        latest = cp.state["issue_progress"][-1]
+        no_progress = latest["no_progress"] >= 2 or bool(latest["recurred"] or latest["regressed"])
+        return WorkItemResult(value=result, outcome="blocked", terminal={
+            "reason_code": "no_progress" if no_progress else "outline_named_revision_required",
+            "stop_code": "no_progress" if no_progress else "content_needs_revision"})
+    except Exception as exc:
+        diagnostic = describe_call_error(exc)
+        reason = ("shared_resource_exhausted" if isinstance(exc, BudgetExceeded) else
+            "upstream_unavailable" if diagnostic or isinstance(exc, DeadlineExceeded) else
+            "no_progress" if "no_progress:" in str(exc) else
+            "local_resource_exhausted" if "local_resource_exhausted:" in str(exc) else
+            "review_incomplete" if "review_incomplete:" in str(exc) else "tool_protocol_error")
+        cp.state["issues"].append(reason + ":" + str(exc)[:2000])
+        if harness_store.get_work_item(execution.identity.work_item_id)["status"] == "running":
+            cp.persist()
+        try:
+            finish(cp, outcome="blocked", failure_code=reason, admission={"error": str(exc)[:2000]},
+                   allow_model=reason not in {"upstream_unavailable", "shared_resource_exhausted"})
+        except Exception as archive_error:
+            print(f"大纲复盘失败，原业务停止保留：{type(archive_error).__name__}", flush=True)
+        return WorkItemResult(value={"issues": cp.state["issues"]}, outcome="blocked",
+            terminal={"reason_code": reason, "stop_code": reason, "error_type": type(exc).__name__})
 
 
 def _execute_harness_step(
@@ -2844,7 +2935,10 @@ def _execute_harness_step(
                "final_review": run_final_review_work_item,
                "publication_preview": run_publication_preview_work_item}
     with execution:
-        if kind == "research":
+        revision = harness_store.get_current_revision(execution.identity.task_id)
+        if revision["manifest"].get("artifact_type") == "system_outline" and kind != "research":
+            result = _run_outline_stage(execution)
+        elif kind == "research":
             inputs = research_inputs
             if not isinstance(inputs, dict) or set(inputs) != {"topic", "subtopic", "context"}:
                 raise RecoveryPlanError("Research handoff requires explicit scoped inputs")

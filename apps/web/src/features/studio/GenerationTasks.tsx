@@ -244,7 +244,7 @@ export function GenerationTasks({ refreshKey, focusJob, outlineTaskId }: {
     </article>;
   };
   return <div className="space-y-8"><HarnessTasks focusTaskId={outlineTaskId} /><section ref={region} aria-label="生成任务" className="space-y-3">
-    <SectionHeader icon={ListChecks} title="生成任务" count={jobs.length} hint="查看真实节点与验收依据；进行中的任务优先展示。" />
+    <SectionHeader icon={ListChecks} title="其他生成任务" count={jobs.length} hint="历史课程生成任务；系统大纲进度与目录见上方。" />
     {error && <div role="alert" className="flex flex-wrap items-center gap-2 text-sm text-destructive">{error}<Button variant="outline" size="sm" onClick={() => void load()}>重新加载</Button></div>}
     {loading && <p role="status" className="text-sm text-muted-foreground">正在读取任务…</p>}
     {!loading && !error && !jobs.length && <p className="rounded-xl border border-dashed border-border p-5 text-sm text-muted-foreground">输入想学的主题后，调研、大纲、备课和验收进展会逐步出现在这里。</p>}

@@ -195,7 +195,9 @@ def _verify_artifact(artifact_ref: str, expected_hash: str) -> bytes:
 
 def _verify_work_item_artifact(work: sqlite3.Row) -> None:
     status = work["status"]
-    revision_candidate = status == "needs_revision" and work["kind"] == "section"
+    revision_candidate = (status == "needs_revision" and work["candidate_hash"] is not None
+                          and (work["kind"] == "section" or work["work_key"] in {
+                              "curriculum_research", "outline_compose", "outline_review"}))
     if status not in ("candidate_saved", "awaiting_review", "accepted") and not revision_candidate:
         return
     if status == "accepted":
@@ -218,7 +220,10 @@ def _verify_work_item_dependencies(connection: sqlite3.Connection, work: sqlite3
         f"SELECT * FROM harness_work_items WHERE work_item_id IN ({placeholders})",
         dependency_ids,
     ).fetchall()
-    accepted_ids = {row["work_item_id"] for row in dependencies if row["status"] == "accepted"}
+    from app.core.harness_outline_store import delivered_dependency
+
+    accepted_ids = {row["work_item_id"] for row in dependencies
+                    if row["status"] == "accepted" or delivered_dependency(connection, work, row)}
     if accepted_ids != set(dependency_ids):
         raise HarnessConflict("WorkItem dependencies are not all accepted")
     for dependency in dependencies:
@@ -1538,13 +1543,18 @@ def _verified_checkpoint(
         raise HarnessValidationError("Checkpoint envelope is unreadable") from error
     if (not isinstance(envelope, dict) or type(envelope.get("schema_version")) is not int
             or envelope["schema_version"] != 1
-            or envelope.get("kind") not in {"research", "plan", "section"}
+            or envelope.get("kind") not in {"research", "plan", "section", "final_review"}
             or work["kind"] != envelope.get("kind")):
         raise HarnessValidationError("Checkpoint envelope schema or kind is invalid")
     binding, context, state = (envelope.get(key) for key in ("binding", "context", "state"))
     if not all(isinstance(value, dict) for value in (binding, context, state)):
         raise HarnessValidationError("Checkpoint envelope is incomplete")
     assert isinstance(binding, dict) and isinstance(context, dict) and isinstance(state, dict)
+    if state.get("artifact_type") == "system_outline_stage":
+        from app.services.system_outline import verify_checkpoint
+
+        verify_checkpoint(connection, checkpoint, work, envelope)
+        return envelope
     origin = connection.execute(
         "SELECT * FROM harness_attempts WHERE attempt_id=?", (checkpoint["attempt_id"],),
     ).fetchone()
@@ -1587,6 +1597,12 @@ def _verified_checkpoint(
                         for key in ("stage_calls", "write_attempts", "transport_retries",
                                     "protocol_retries", "elapsed_s", "charged_unknown_time_s"))
             )
+            if (manifest.get("artifact_type") == "system_outline"
+                    and work["work_key"] == "curriculum_research"
+                    and actor["work_key"] == "outline_review"):
+                from app.core.harness_outline_store import verify_research_handoff
+
+                cross_stage = verify_research_handoff(envelope, prior, dict(predecessor))
     if (origin is None or origin["task_id"] != revision["task_id"]
             or origin["revision_id"] != work["revision_id"]
             or (origin["work_item_id"] != work["work_item_id"] and not cross_stage)
@@ -2641,7 +2657,14 @@ def _finish_attempt_in_transaction(
         (attempt["budget_run_id"],),
     ).fetchone()
     assert work is not None and budget is not None
-    if outcome == "succeeded" and work["status"] != "accepted":
+    outline_delivered = False
+    if (outcome == "succeeded" and work["work_key"] == "outline_compose"
+            and work["status"] == "awaiting_review"):
+        from app.core.harness_outline_store import delivery
+
+        delivery(connection, work, settling_attempt_id=attempt_id)
+        outline_delivered = True
+    if outcome == "succeeded" and work["status"] != "accepted" and not outline_delivered:
         reason = (
             "candidate_artifact_missing"
             if work["status"] == "running"

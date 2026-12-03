@@ -26,8 +26,8 @@ export function CurriculumResearch({ taskId, research }: { taskId: string; resea
 
   return <section aria-label="独立系统调研报告" className="min-w-0 space-y-4 rounded-xl border border-border p-4">
     <h4 className="font-medium">系统课程调研 · 独立报告</h4>
-    <p className="break-words text-sm text-muted-foreground">阶段：{research.phase}；作者轮次 {research.author_turns}/{research.author_turn_limit}；{research.sources.length} 份真实来源。报告保存后仍须完整审查；编排尚未开放。</p>
-    {!research.policy_compatible && <p role="alert" className="text-sm text-warning">以下为已保存的历史调研；执行政策已变化，不能据此自动继续。</p>}
+    <p className="break-words text-sm text-muted-foreground">阶段：{research.phase}；作者轮次 {research.author_turns}/{research.author_turn_limit}；{research.sources.length} 份真实来源。报告与大纲分别保存、分别审查。</p>
+    {!research.policy_compatible && <p role="status" className="text-sm text-warning">历史调研执行政策已有变化；原接受成果仍按原字节与收据只读复用。重新执行调研仍须合法兼容判断。</p>}
     <p className="break-words text-sm">Store 状态：{research.admission.status}；程序 Gate：{research.admission.gate_passed === true ? "已通过" : research.admission.gate_passed === false ? "未通过" : "未登记"}；语义接受：{research.admission.semantic_verdict ?? "未登记"}；当前待审 {research.pending_review_count} 项。</p>
     {research.policy_correction && <details className="rounded-lg border border-border p-3 text-sm">
       <summary className="min-h-11 cursor-pointer font-medium">原检查点的审查政策兼容决定</summary>

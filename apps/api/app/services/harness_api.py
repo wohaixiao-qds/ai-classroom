@@ -362,12 +362,17 @@ def detail_task(task_id: str) -> dict[str, Any]:
             stop_code = "worker_interrupted_inspect"
             next_step = "调研进程已退出，须先显式核对结算；不会显示为正在运行或自动重派。"
         elif owner is not None:
-            stop_code, next_step = None, "系统课程调研正在运行；查看报告和来源，不重复派发。"
-        elif accepted_research:
-            stop_code = "curriculum_stage_not_implemented"
-            next_step = "独立系统调研已接受；大纲编排与独立审查尚未开放，不会进入单课Prep。"
+            stop_code = None
+            next_step = "系统课程大纲正在执行；已保存目录可读，查看实际阶段与具名反馈。"
+        elif any(w["work_key"] == "outline_review" and w["status"] == "accepted"
+                 for w in snapshot["work_items"]):
+            stop_code = "outline_contract_mapping_not_implemented"
+            next_step = "目录独立审查已通过；下一片补单课契约映射与用户审阅，本片不确认或生成正文。"
         elif "continue" in capabilities:
-            next_step = "可沿当前Task/BudgetRun继续独立系统课程调研；不会启动单课或发布。"
+            stop_code = None
+            next_step = "可沿原报告、Task与共享预算继续大纲编排/独立审查/具名返修。"
+        elif accepted_research:
+            next_step = "系统课程大纲暂不可继续；已接受研究与已保存目录保留，检查具体停止原因。"
         else:
             next_step = "系统课程调研受阻；保留报告、来源与实际用量，请核对具体原因。"
     elif task["status"] == "delivered":
@@ -393,12 +398,19 @@ def detail_task(task_id: str) -> dict[str, Any]:
     else:
         next_step = "工作项受阻；核对停止原因及契约，补证或建立新版本，不能自动唤醒。"
     curriculum_research, curriculum_error = None, None
+    outline_candidate, outline_error = None, None
     if artifact_type == "system_outline":
         try:
             curriculum_research = outline_research_view(task_id)
         except (ValueError, KeyError, store.HarnessValidationError) as error:
             curriculum_error = (
                 "调研检查点完整性未通过，保留任务诊断并禁止据此继续：" + str(error)[:500])
+        try:
+            from app.services.system_outline import view
+
+            outline_candidate = view(task_id)
+        except (ValueError, KeyError, store.HarnessValidationError) as error:
+            outline_error = "大纲候选完整性未通过：" + str(error)[:500]
     return {"task": task_view,
         "contract": task["contract"], "plan": plan, "work_items": work_views,
         "resources": _resources(task, plan), "capabilities": capabilities,
@@ -407,6 +419,7 @@ def detail_task(task_id: str) -> dict[str, Any]:
             else _research_view(snapshot["work_items"])),
         "curriculum_research": curriculum_research,
         "curriculum_research_error": curriculum_error,
+        "outline_candidate": outline_candidate, "outline_candidate_error": outline_error,
         "autonomy": _autonomy_view(snapshot),
         "execution_policy": snapshot["revision"]["manifest"].get("execution_policy"),
         "artifact_type": artifact_type,
@@ -470,8 +483,7 @@ def continue_task(task_id: str, request: HarnessPlanRequest) -> dict[str, Any]:
                                             if key != "approval"}}}
     result = executor.start_harness_step(plan, idempotency_key=request.idempotency_key,
                                         research_inputs=inputs,
-                                        run_to_preview=(manifest.get("artifact_type")
-                                                        != "system_outline"))
+                                        run_to_preview=True)
     return _result(task_id, result, "已提交执行请求；重复请求不会派发第二个 worker。")
 
 

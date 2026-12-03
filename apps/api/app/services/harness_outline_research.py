@@ -364,6 +364,15 @@ def record_react_correction(*, work_item_id: str, expected_checkpoint_hash: str,
 def _restore_state(latest: dict[str, Any], revision: dict[str, Any]) -> tuple[
         dict[str, Any], dict[str, Any] | None]:
     binding = latest["envelope"]["binding"]
+    if binding.get("outline_review_handoff"):
+        # The store verified the actual cross-node review and immutable predecessor.
+        # This is a new attributable repair identity, not a rewrite of an old policy receipt.
+        receipt = binding["outline_review_handoff"]
+        report = json.loads(store._verify_artifact(receipt["report_ref"], receipt["report_hash"]))
+        if (report["research_candidate_hash"] != receipt["research_candidate_hash"]
+                or binding["policy_hash"] != policy_hash()):
+            raise ValueError("outline research handoff policy/input changed")
+        return validate_state(latest["envelope"]), None
     if _review_correction_path(binding).exists():
         return _restore_review_state(latest, revision), None
     path = _correction_path(binding)
@@ -468,6 +477,9 @@ class CurriculumCheckpoint:
         self.continuation: dict[str, Any] | None = None
         if latest:
             self.state, self.continuation = _restore_state(latest, revision)
+            if latest["envelope"]["binding"].get("outline_review_handoff"):
+                self.binding["outline_review_handoff"] = latest["envelope"]["binding"][
+                    "outline_review_handoff"]
         else:
             self.state = {
             "artifact_type": "curriculum_research", "research_context_hash": digest(context),
@@ -483,12 +495,12 @@ class CurriculumCheckpoint:
         correction_path = _correction_path(self.binding)
         self.correction = (json.loads(correction_path.read_bytes())
                            if correction_path.exists() else None)
-        if self.correction:
+        if self.correction and not self.binding.get("outline_review_handoff"):
             self.binding["react_correction_hash"] = digest(self.correction)
         review_path = _review_correction_path(self.binding)
         self.review_correction = (json.loads(review_path.read_bytes())
                                   if review_path.exists() else None)
-        if self.review_correction:
+        if self.review_correction and not self.binding.get("outline_review_handoff"):
             self.binding["review_policy_correction_hash"] = digest(self.review_correction)
         if self.continuation:
             self.binding["author_continuation_hash"] = digest(self.continuation)
@@ -499,7 +511,8 @@ class CurriculumCheckpoint:
             raise ValueError("curriculum context changed")
         if (context.get("outline_intent") != revision["manifest"]["outline_intent"]
                 or self.state["turn_limit"]
-                != (26 if self.continuation else
+                != (self.state["turn_limit"] if self.binding.get("outline_review_handoff") else
+                    26 if self.continuation else
                     revision["manifest"]["resource_policy"]["research_author_turns"])):
             raise ValueError("curriculum input or author authorization changed")
 

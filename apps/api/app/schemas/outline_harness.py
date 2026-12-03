@@ -6,7 +6,15 @@ from typing import Any, Literal
 
 from pydantic import Field, field_validator, model_validator
 
-from app.schemas.harness import HarnessSchema
+from app.schemas.harness import (
+    Applicability,
+    EvidenceRequirement,
+    HarnessSchema,
+    LearningOperation,
+    LearningScope,
+    PassCriterion,
+    Prerequisite,
+)
 
 
 class OutlineOutcome(HarnessSchema):
@@ -265,6 +273,146 @@ class CurriculumResearchReport(HarnessSchema):
 class CurriculumResearchSubmit(HarnessSchema):
     expected_report_hash: str | None
     report: CurriculumResearchReport
+
+
+class OutlineArrangement(HarnessSchema):
+    plan: str = Field(min_length=1, max_length=3000)
+    research_entry_ids: list[str] = Field(max_length=60)
+    delegated_to: list[str] = Field(max_length=40)
+
+
+class OutlineNode(HarnessSchema):
+    id: str = Field(pattern=r"^[a-zA-Z][a-zA-Z0-9_-]{0,79}$")
+    role: Literal["group", "course"]
+    parent_id: str | None
+    title: str = Field(min_length=1, max_length=300)
+    goal: str = Field(min_length=1, max_length=2000)
+    why: str = Field(min_length=1, max_length=2000)
+    requirement_ids: list[str] = Field(min_length=1, max_length=60)
+    scope: LearningScope
+    prerequisite_ids: list[str] = Field(max_length=40)
+    concepts: OutlineArrangement
+    methods: OutlineArrangement
+    experiences: OutlineArrangement
+    source_ids: list[str] = Field(max_length=60, description="已接受报告中的entry ID")
+    operations: list[LearningOperation] = Field(max_length=20)
+    pass_criteria: list[PassCriterion] = Field(max_length=20)
+    depth: Literal["basic", "intermediate", "advanced"]
+    prerequisites: list[Prerequisite] = Field(max_length=20)
+    evidence_requirements: list[EvidenceRequirement] = Field(max_length=20)
+    applicability: Applicability
+    known_gaps: list[str] = Field(max_length=20)
+
+
+class SystemOutline(HarnessSchema):
+    title: str = Field(min_length=1, max_length=300)
+    overview: str = Field(min_length=1, max_length=4000)
+    nodes: list[OutlineNode] = Field(min_length=1, max_length=60)
+    reading_order: list[str] = Field(min_length=1, max_length=60)
+    version_conditions: list[str] = Field(min_length=1, max_length=40)
+    known_gaps: list[str] = Field(max_length=40)
+
+
+class OutlineSubmit(HarnessSchema):
+    expected_outline_hash: str | None
+    outline: SystemOutline
+
+
+class OutlineNodeFields(HarnessSchema):
+    role: Literal["group", "course"] | None = None
+    title: str | None = None
+    goal: str | None = None
+    why: str | None = None
+    parent_id: str | None = None
+    requirement_ids: list[str] | None = None
+    scope: LearningScope | None = None
+    prerequisite_ids: list[str] | None = None
+    concepts: OutlineArrangement | None = None
+    methods: OutlineArrangement | None = None
+    experiences: OutlineArrangement | None = None
+    source_ids: list[str] | None = None
+    operations: list[LearningOperation] | None = None
+    pass_criteria: list[PassCriterion] | None = None
+    depth: Literal["basic", "intermediate", "advanced"] | None = None
+    prerequisites: list[Prerequisite] | None = None
+    evidence_requirements: list[EvidenceRequirement] | None = None
+    applicability: Applicability | None = None
+    known_gaps: list[str] | None = None
+
+
+class OutlineNodeChange(HarnessSchema):
+    id: str
+    fields: OutlineNodeFields
+
+
+class OutlinePatch(HarnessSchema):
+    expected_outline_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
+    changes: list[OutlineNodeChange] = Field(default_factory=list, max_length=60)
+    added: list[OutlineNode] = Field(default_factory=list, max_length=60)
+    removed: list[str] = Field(default_factory=list, max_length=60)
+    reading_order: list[str] | None = None
+    overview: str | None = None
+    title: str | None = None
+    version_conditions: list[str] | None = None
+    known_gaps: list[str] | None = None
+
+
+class OutlineRead(HarnessSchema):
+    node_id: str | None = None
+
+
+class OutlineFinding(HarnessSchema):
+    issue_key: str = Field(min_length=1, max_length=160)
+    node_id: str | None
+    requirement_id: str | None
+    field: str = Field(min_length=1, max_length=200)
+    assertion: str = Field(min_length=1, max_length=3000)
+    defect: Literal["evidence_missing", "factual_conflict", "applicability", "coverage",
+                    "teaching_order", "scope", "method_detail"]
+    evidence_ids: list[str] = Field(max_length=40)
+    evidence_target: str = Field(min_length=1, max_length=1000)
+    repair_action: Literal["bind_existing_evidence", "research_missing_evidence", "correct_claim",
+        "clarify_applicability", "assign_goal", "revise_scope", "reorder_prerequisites",
+        "clarify_teaching_plan", "specify_method", "align_operations_and_criteria"]
+    repair_target: str = Field(min_length=1, max_length=200)
+    responsible_work_key: Literal["curriculum_research", "outline_compose"]
+
+
+class OutlineReviewItem(HarnessSchema):
+    id: str
+    verdict: Literal["supported", "partial", "unsupported", "uncertain"]
+    reason: str = Field(min_length=1, max_length=4000)
+    findings: list[OutlineFinding] = Field(max_length=20)
+
+
+class OutlineReviewResponse(HarnessSchema):
+    candidate_hash: str
+    input_hash: str
+    rules_version: str
+    items: list[OutlineReviewItem]
+
+
+class OutlineCandidateView(HarnessSchema):
+    status: Literal["no_saved_outline", "composing", "submitted", "reviewing",
+                    "needs_revision", "system_review_passed", "confirmed"]
+    status_text: str
+    outline: SystemOutline | None
+    outline_hash: str | None
+    candidate_hash: str | None
+    research_candidate_hash: str
+    review_items: list[OutlineReviewItem]
+    findings: list[dict[str, Any]]
+    issue_progress: list[dict[str, Any]]
+    review_batches: list[dict[str, Any]]
+    author_turns: int
+    author_turn_limit: int
+    observations: list[dict[str, Any]]
+    issues: list[str]
+    sources: list[dict[str, Any]]
+    learning_history: list[dict[str, Any]] = Field(default_factory=list)
+    confirmation_available: Literal[False] = False
+    chapter_generation_available: Literal[False] = False
+    contract_mapping_complete: Literal[False] = False
 
 
 class CurriculumSearch(HarnessSchema):

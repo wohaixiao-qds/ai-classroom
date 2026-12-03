@@ -2603,6 +2603,9 @@ export interface components {
             curriculum_research?: components["schemas"]["CurriculumResearchView"] | null;
             /** Curriculum Research Error */
             curriculum_research_error?: string | null;
+            outline_candidate?: components["schemas"]["OutlineCandidateView"] | null;
+            /** Outline Candidate Error */
+            outline_candidate_error?: string | null;
         };
         /** HarnessTaskSummary */
         HarnessTaskSummary: {
@@ -3046,6 +3049,82 @@ export interface components {
             /** Status */
             status?: string | null;
         };
+        /** OutlineArrangement */
+        OutlineArrangement: {
+            /** Plan */
+            plan: string;
+            /** Research Entry Ids */
+            research_entry_ids: string[];
+            /** Delegated To */
+            delegated_to: string[];
+        };
+        /** OutlineCandidateView */
+        OutlineCandidateView: {
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "no_saved_outline" | "composing" | "submitted" | "reviewing" | "needs_revision" | "system_review_passed" | "confirmed";
+            /** Status Text */
+            status_text: string;
+            outline: components["schemas"]["SystemOutline"] | null;
+            /** Outline Hash */
+            outline_hash: string | null;
+            /** Candidate Hash */
+            candidate_hash: string | null;
+            /** Research Candidate Hash */
+            research_candidate_hash: string;
+            /** Review Items */
+            review_items: components["schemas"]["OutlineReviewItem"][];
+            /** Findings */
+            findings: {
+                [key: string]: unknown;
+            }[];
+            /** Issue Progress */
+            issue_progress: {
+                [key: string]: unknown;
+            }[];
+            /** Review Batches */
+            review_batches: {
+                [key: string]: unknown;
+            }[];
+            /** Author Turns */
+            author_turns: number;
+            /** Author Turn Limit */
+            author_turn_limit: number;
+            /** Observations */
+            observations: {
+                [key: string]: unknown;
+            }[];
+            /** Issues */
+            issues: string[];
+            /** Sources */
+            sources: {
+                [key: string]: unknown;
+            }[];
+            /** Learning History */
+            learning_history?: {
+                [key: string]: unknown;
+            }[];
+            /**
+             * Confirmation Available
+             * @default false
+             * @constant
+             */
+            confirmation_available: false;
+            /**
+             * Chapter Generation Available
+             * @default false
+             * @constant
+             */
+            chapter_generation_available: false;
+            /**
+             * Contract Mapping Complete
+             * @default false
+             * @constant
+             */
+            contract_mapping_complete: false;
+        };
         /** OutlineChatAttempt */
         OutlineChatAttempt: {
             /** Number */
@@ -3330,6 +3409,40 @@ export interface components {
                 [key: string]: unknown;
             }[];
         };
+        /** OutlineFinding */
+        OutlineFinding: {
+            /** Issue Key */
+            issue_key: string;
+            /** Node Id */
+            node_id: string | null;
+            /** Requirement Id */
+            requirement_id: string | null;
+            /** Field */
+            field: string;
+            /** Assertion */
+            assertion: string;
+            /**
+             * Defect
+             * @enum {string}
+             */
+            defect: "evidence_missing" | "factual_conflict" | "applicability" | "coverage" | "teaching_order" | "scope" | "method_detail";
+            /** Evidence Ids */
+            evidence_ids: string[];
+            /** Evidence Target */
+            evidence_target: string;
+            /**
+             * Repair Action
+             * @enum {string}
+             */
+            repair_action: "bind_existing_evidence" | "research_missing_evidence" | "correct_claim" | "clarify_applicability" | "assign_goal" | "revise_scope" | "reorder_prerequisites" | "clarify_teaching_plan" | "specify_method" | "align_operations_and_criteria";
+            /** Repair Target */
+            repair_target: string;
+            /**
+             * Responsible Work Key
+             * @enum {string}
+             */
+            responsible_work_key: "curriculum_research" | "outline_compose";
+        };
         /** OutlineIntent */
         OutlineIntent: {
             /** Topic */
@@ -3447,6 +3560,53 @@ export interface components {
              */
             request_parameters: "provider_defaults";
         };
+        /** OutlineNode */
+        OutlineNode: {
+            /** Id */
+            id: string;
+            /**
+             * Role
+             * @enum {string}
+             */
+            role: "group" | "course";
+            /** Parent Id */
+            parent_id: string | null;
+            /** Title */
+            title: string;
+            /** Goal */
+            goal: string;
+            /** Why */
+            why: string;
+            /** Requirement Ids */
+            requirement_ids: string[];
+            scope: components["schemas"]["LearningScope"];
+            /** Prerequisite Ids */
+            prerequisite_ids: string[];
+            concepts: components["schemas"]["OutlineArrangement"];
+            methods: components["schemas"]["OutlineArrangement"];
+            experiences: components["schemas"]["OutlineArrangement"];
+            /**
+             * Source Ids
+             * @description 已接受报告中的entry ID
+             */
+            source_ids: string[];
+            /** Operations */
+            operations: components["schemas"]["LearningOperation"][];
+            /** Pass Criteria */
+            pass_criteria: components["schemas"]["PassCriterion"][];
+            /**
+             * Depth
+             * @enum {string}
+             */
+            depth: "basic" | "intermediate" | "advanced";
+            /** Prerequisites */
+            prerequisites: components["schemas"]["Prerequisite"][];
+            /** Evidence Requirements */
+            evidence_requirements: components["schemas"]["EvidenceRequirement"][];
+            applicability: components["schemas"]["Applicability"];
+            /** Known Gaps */
+            known_gaps: string[];
+        };
         /** OutlineOutcome */
         OutlineOutcome: {
             /** Id */
@@ -3472,6 +3632,20 @@ export interface components {
             status: "confirmed" | "unknown";
             /** Reason */
             reason: string;
+        };
+        /** OutlineReviewItem */
+        OutlineReviewItem: {
+            /** Id */
+            id: string;
+            /**
+             * Verdict
+             * @enum {string}
+             */
+            verdict: "supported" | "partial" | "unsupported" | "uncertain";
+            /** Reason */
+            reason: string;
+            /** Findings */
+            findings: components["schemas"]["OutlineFinding"][];
         };
         /** OutlineSource */
         OutlineSource: {
@@ -3868,6 +4042,21 @@ export interface components {
             statuses: {
                 [key: string]: number;
             };
+        };
+        /** SystemOutline */
+        SystemOutline: {
+            /** Title */
+            title: string;
+            /** Overview */
+            overview: string;
+            /** Nodes */
+            nodes: components["schemas"]["OutlineNode"][];
+            /** Reading Order */
+            reading_order: string[];
+            /** Version Conditions */
+            version_conditions: string[];
+            /** Known Gaps */
+            known_gaps: string[];
         };
         /** TableBlock */
         TableBlock: {

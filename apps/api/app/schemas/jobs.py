@@ -6,7 +6,7 @@ from typing import Annotated, Any, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.schemas.harness import HarnessExecutionPolicy, LearningContract
-from app.schemas.outline_harness import CurriculumResearchView, OutlineIntent
+from app.schemas.outline_harness import CurriculumResearchView, OutlineCandidateView, OutlineIntent
 
 Kind = Literal["request_prep", "request_research", "outline_prep"]
 
@@ -289,6 +289,8 @@ class HarnessTaskDetail(HarnessHTTPModel):
     outline_intent: OutlineIntent | None = None
     curriculum_research: CurriculumResearchView | None = None
     curriculum_research_error: str | None = None
+    outline_candidate: OutlineCandidateView | None = None
+    outline_candidate_error: str | None = None
 
 
 class HarnessOperationResult(HarnessHTTPModel):
