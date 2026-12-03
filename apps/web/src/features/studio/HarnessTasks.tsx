@@ -9,6 +9,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Input } from "../../components/ui/input";
 import { Textarea } from "../../components/ui/textarea";
 import type { components } from "../../types/api.gen";
+import { CurriculumResearch } from "./CurriculumResearch";
 import { HarnessContractDialog, HarnessContractView } from "./HarnessContractDialog";
 import { HarnessPreview } from "./HarnessPreview";
 import { harnessErrorMessage, HarnessRequestError, harnessRequest, jsonRequest } from "./harnessRequest";
@@ -26,6 +27,12 @@ const STATUS: Record<string, string> = {
 };
 const WORK: Record<string, string> = { research: "调研与材料", plan: "课程规划", section: "小节正文", review: "审查", final_review: "整课终审", publication_preview: "候选预览" };
 const WORK_STATUS: Record<string, string> = { pending: "待执行", running: "执行中", candidate_saved: "候选已保存", awaiting_review: "候选待审", accepted: "成果已接受", needs_revision: "候选需修订", retry_wait: "等待接续", blocked: "阻塞", invalidated: "已失效" };
+const OUTLINE_WORK: Record<string, string> = {
+  curriculum_research: "系统课程调研",
+  outline_compose: "大纲编排",
+  outline_review: "大纲验收",
+  outline_preview: "大纲审阅确认",
+};
 const DECISION: Record<string, string> = { reuse: "复用已接受成果", review_only: "仅补审候选", revise: "首稿、接续或受限修订", blocked: "暂不可执行", inspect: "需检查完整性" };
 const STAGES = [
   { label: "调研", kinds: ["research"] }, { label: "规划", kinds: ["plan"] },
@@ -133,16 +140,25 @@ function TaskDetail({ taskId, onChanged }: { taskId: string; onChanged: () => vo
   const has = (capability: Detail["capabilities"][number]) => detail.capabilities.includes(capability);
   const budgetValid = Number.isSafeInteger(Number(increment)) && Number(increment) > 0 && authorizedBy.trim() && reason.trim() && confirmed;
   return <div className="min-w-0 space-y-5 border-t border-border p-4 sm:p-5" aria-label="契约任务运行详情">
+    {task.artifact_type === "system_outline" && <section aria-label="系统课程大纲输入" className="space-y-3 rounded-xl border border-border p-4 text-sm">
+      <h4 className="font-medium">系统课程大纲 · 已确认定位</h4>
+      {detail.outline_intent && <><p><span className="text-muted-foreground">主题：</span>{detail.outline_intent.topic}</p><p><span className="text-muted-foreground">已有基础：</span>{detail.outline_intent.audience_background || "未限定，由调研保留未知项"}</p><p><span className="text-muted-foreground">范围：</span>{detail.outline_intent.included.join("；")}</p><p><span className="text-muted-foreground">排除：</span>{(detail.outline_intent.excluded ?? []).join("；") || "无"}</p><p><span className="text-muted-foreground">版本/环境：</span>{[...(detail.outline_intent.technical_versions ?? []), ...(detail.outline_intent.environment_conditions ?? [])].join("；") || "未限定"}</p></>}
+      <p className="text-muted-foreground">本 Task 的上限是 {seconds(resources.task_authorized_seconds)} 和 {resources.attempt_limit ?? "未声明"} 次模型请求；这些是整 Task 共享上限，不是每个节点各自的额度。阶段执行、审阅与确认入口会随实现逐步开放。</p>
+      <ol className="grid gap-2 sm:grid-cols-2">{detail.work_items.map((item) => <li key={item.work_item_id} className="rounded-lg border border-border p-3"><p className="font-medium">{OUTLINE_WORK[item.work_key] || item.work_key}</p><p className="mt-1 text-muted-foreground">{WORK_STATUS[item.status] || item.status}</p><p className="mt-1 text-xs">{item.candidate_hash ? `候选 SHA-256：${item.candidate_hash}` : "尚无候选产物"}</p>{item.stop_code && <p className="mt-1 break-all font-mono text-xs text-warning">{item.stop_code}</p>}</li>)}</ol>
+      <p role="status" className="text-muted-foreground">{detail.next_step}</p>
+    </section>}
+    {detail.curriculum_research && <CurriculumResearch taskId={task.task_id} research={detail.curriculum_research} />}
+    {detail.curriculum_research_error && <p role="alert" className="text-sm text-destructive">{detail.curriculum_research_error}</p>}
     <div className="grid min-w-0 gap-3 sm:grid-cols-2">
       <div className="min-w-0 space-y-2 rounded-xl border border-border p-4"><h4 className="text-sm font-medium">工作版本 {task.revision_no}</h4><p className="text-sm text-muted-foreground">契约版本 {task.contract_version} · {task.active_revision_id === task.revision_id ? "此工作版本已确认并成为当前课程" : controlledPause ? "首个合格小节已提交；按启动约定暂停，等待同预算继续" : task.status === "awaiting_user" ? "此候选已被拒绝；可重新预览决定或建立新版本" : detail.preview ? "已有通过门槛的确切候选，等待用户决定" : "候选准备进度见下方阶段"}</p>{has("preview") && detail.preview && <Button className="min-h-11" disabled={busy !== null} onClick={() => setPreview(detail.preview)}><FileCheck2 size={16} />预览候选</Button>}</div>
       <div className="min-w-0 space-y-2 rounded-xl border border-border p-4"><h4 className="text-sm font-medium">当前确认版</h4>{task.active_revision_id ? <><p className="text-sm text-muted-foreground">{task.active_revision_id === task.revision_id ? "当前工作版本已由用户确认" : "新版本准备或拒绝期间，原确认版持续可读"}</p><Button variant="outline" className="min-h-11" asChild><Link to={`/read/${encodeURIComponent(task.active_revision_id)}`}><BookOpen size={16} />阅读已确认课程</Link></Button></> : <p className="text-sm text-muted-foreground">尚无已确认课程；保存或接受候选不会自动发布。</p>}</div>
     </div>
 
-    <section aria-label="阶段进度" className="space-y-3"><h4 className="text-sm font-medium">阶段进度</h4><ol className="grid min-w-0 grid-cols-2 gap-2 sm:grid-cols-5">{STAGES.map((stage) => {
+    {task.artifact_type !== "system_outline" && <section aria-label="阶段进度" className="space-y-3"><h4 className="text-sm font-medium">阶段进度</h4><ol className="grid min-w-0 grid-cols-2 gap-2 sm:grid-cols-5">{STAGES.map((stage) => {
       const items = detail.work_items.filter((item) => stage.kinds.includes(item.kind));
       const accepted = items.filter((item) => item.status === "accepted").length;
       return <li key={stage.label} className="min-w-0 rounded-lg border border-border p-3"><p className="text-sm font-medium">{stage.label}</p><p className="mt-1 text-sm text-muted-foreground">{items.length ? `${accepted}/${items.length} 已接受` : "待上游规划"}</p>{items.some((item) => item.status === "running") && <p className="mt-1 text-xs text-primary">执行中</p>}</li>;
-    })}</ol></section>
+    })}</ol></section>}
 
     {detail.execution_policy && <section aria-label="任务执行边界" className="min-w-0 space-y-2 rounded-xl border border-border p-4 text-sm [overflow-wrap:anywhere]">
       <h4 className="font-medium">任务执行边界 · {detail.execution_policy.version}</h4>
@@ -234,14 +250,14 @@ export function HarnessTasks() {
     setNotice(result.note); setSelected(result.task_id); setCreateOpen(false); await load();
   }
   return <section aria-label="契约生成任务" className="min-w-0 space-y-3">
-    <div className="flex flex-wrap items-start justify-between gap-3"><SectionHeader icon={ListChecks} title="契约生成任务" count={tasks.length} hint="完整契约确认后，按共享预算调研、备课、审查与预览；候选确认后才成为当前课程。" className="mb-0 min-w-0 flex-1" /><Button className="min-h-11" onClick={() => setCreateOpen(true)}><Plus size={16} />新建契约任务</Button></div>
+    <div className="flex flex-wrap items-start justify-between gap-3"><SectionHeader icon={ListChecks} title="契约与大纲任务" count={tasks.length} hint="课程契约任务与系统课程大纲共用 Task、Revision、WorkItem 和资源账本；两类产物保持独立。" className="mb-0 min-w-0 flex-1" /><Button className="min-h-11" onClick={() => setCreateOpen(true)}><Plus size={16} />新建课程契约任务</Button></div>
     {notice && <p role="status" className="text-sm text-primary [overflow-wrap:anywhere]">{notice}</p>}
     {loading && <p role="status" className="text-sm text-muted-foreground">正在读取契约任务…</p>}
     {error && <div role="alert" className="space-y-2 text-sm text-destructive"><p className="[overflow-wrap:anywhere]">{error}</p><Button variant="outline" className="min-h-11" onClick={() => void load()}>重新加载契约任务</Button></div>}
-    {!loading && !error && !tasks.length && <div className="rounded-xl border border-dashed border-border p-5 text-sm leading-relaxed text-muted-foreground"><p>还没有契约任务。</p><p className="mt-1">新建时请明确学习结果、范围、操作、通过标准和证据要求，再核对完整契约并授权。</p></div>}
+    {!loading && !error && !tasks.length && <div className="rounded-xl border border-dashed border-border p-5 text-sm leading-relaxed text-muted-foreground"><p>还没有契约或系统课程大纲任务。</p><p className="mt-1">系统大纲从上方“新建系统课程大纲”入口开始；下方旧课程契约入口仍按独立课程工作流创建任务。</p></div>}
     {tasks.map((task) => {
       const open = selected === task.task_id;
-      return <article key={task.task_id} className="min-w-0 overflow-hidden rounded-2xl border border-border bg-card shadow-(--shadow-1)"><button type="button" className="flex min-h-11 w-full items-start gap-3 p-4 text-left sm:p-5" aria-expanded={open} aria-controls={`harness-task-${task.task_id}`} onClick={() => setSelected(open ? null : task.task_id)}><span className="min-w-0 flex-1"><span className="block font-medium [overflow-wrap:anywhere]">{task.goal}</span><span className="mt-1 block text-sm text-muted-foreground [overflow-wrap:anywhere]">候选版本 {task.revision_no} · 契约版本 {task.contract_version} · {task.project_key}</span></span><Badge variant={task.status === "delivered" ? "success" : task.status === "blocked" || task.status === "failed" ? "warning" : "secondary"} className="mt-0.5">{STATUS[task.status] || task.status}</Badge>{open ? <ChevronUp size={16} className="mt-1 shrink-0" /> : <ChevronDown size={16} className="mt-1 shrink-0" />}</button>{open && <div id={`harness-task-${task.task_id}`}><TaskDetail taskId={task.task_id} onChanged={() => void load()} /></div>}</article>;
+      return <article key={task.task_id} className="min-w-0 overflow-hidden rounded-2xl border border-border bg-card shadow-(--shadow-1)"><button type="button" className="flex min-h-11 w-full items-start gap-3 p-4 text-left sm:p-5" aria-expanded={open} aria-controls={`harness-task-${task.task_id}`} onClick={() => setSelected(open ? null : task.task_id)}><span className="min-w-0 flex-1"><span className="block font-medium [overflow-wrap:anywhere]">{task.goal}</span><span className="mt-1 block text-sm text-muted-foreground [overflow-wrap:anywhere]">{task.artifact_type === "system_outline" ? "系统课程大纲" : "课程任务"} · 候选版本 {task.revision_no} · 契约版本 {task.contract_version} · {task.project_key}</span></span><Badge variant={task.status === "delivered" ? "success" : task.status === "blocked" || task.status === "failed" ? "warning" : "secondary"} className="mt-0.5">{STATUS[task.status] || task.status}</Badge>{open ? <ChevronUp size={16} className="mt-1 shrink-0" /> : <ChevronDown size={16} className="mt-1 shrink-0" />}</button>{open && <div id={`harness-task-${task.task_id}`}><TaskDetail taskId={task.task_id} onChanged={() => void load()} /></div>}</article>;
     })}
     {createOpen && <HarnessContractDialog mode="create" onClose={() => setCreateOpen(false)} onSubmit={create} />}
   </section>;

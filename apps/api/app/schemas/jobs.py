@@ -6,6 +6,7 @@ from typing import Annotated, Any, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.schemas.harness import HarnessExecutionPolicy, LearningContract
+from app.schemas.outline_harness import CurriculumResearchView, OutlineIntent
 
 Kind = Literal["request_prep", "request_research", "outline_prep"]
 
@@ -182,12 +183,14 @@ class HarnessTaskSummary(HarnessHTTPModel):
     revision_no: int
     active_revision_id: str | None
     contract_version: int
+    artifact_type: Literal["course", "system_outline"] = "course"
     created_at: str
     updated_at: str
 
 
 class HarnessWorkView(HarnessHTTPModel):
     work_item_id: str
+    work_key: str
     kind: str
     status: str
     decision: str
@@ -282,6 +285,10 @@ class HarnessTaskDetail(HarnessHTTPModel):
     research: HarnessResearchView | None = None
     autonomy: HarnessAutonomyView | None = None
     execution_policy: HarnessExecutionPolicy | None = None
+    artifact_type: Literal["course", "system_outline"] = "course"
+    outline_intent: OutlineIntent | None = None
+    curriculum_research: CurriculumResearchView | None = None
+    curriculum_research_error: str | None = None
 
 
 class HarnessOperationResult(HarnessHTTPModel):

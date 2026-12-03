@@ -1,0 +1,320 @@
+"""Contracts for an explicitly confirmed system-course outline Task."""
+
+from __future__ import annotations
+
+from typing import Any, Literal
+
+from pydantic import Field, field_validator, model_validator
+
+from app.schemas.harness import HarnessSchema
+
+
+class OutlineOutcome(HarnessSchema):
+    id: str = Field(min_length=1, max_length=128)
+    action: str = Field(min_length=1, max_length=2000)
+    evidence_of_mastery: str = Field(min_length=1, max_length=2000)
+
+
+class OutlinePrerequisite(HarnessSchema):
+    name: str = Field(min_length=1, max_length=500)
+    status: Literal["confirmed", "unknown"]
+    reason: str = Field(min_length=1, max_length=1000)
+
+
+class OutlineIntent(HarnessSchema):
+    topic: str = Field(min_length=1, max_length=300)
+    learning_goal: str = Field(min_length=1, max_length=2000)
+    audience_background: str = Field(default="", max_length=2000)
+    included: list[str] = Field(min_length=1, max_length=40)
+    excluded: list[str] = Field(default_factory=list, max_length=40)
+    outcomes: list[OutlineOutcome] = Field(min_length=1, max_length=20)
+    prerequisites: list[OutlinePrerequisite] = Field(default_factory=list, max_length=20)
+    mainline_preference: str = Field(default="", max_length=2000)
+    technical_versions: list[str] = Field(default_factory=list, max_length=20)
+    environment_conditions: list[str] = Field(default_factory=list, max_length=20)
+    depth: Literal["basic", "intermediate", "advanced"] = "intermediate"
+    time_preference: str | None = Field(default=None, max_length=500)
+
+    @field_validator("included", "excluded", "technical_versions", "environment_conditions")
+    @classmethod
+    def nonempty_unique_values(cls, values: list[str]) -> list[str]:
+        cleaned = [value.strip() for value in values]
+        if any(not value for value in cleaned) or len(cleaned) != len(set(cleaned)):
+            raise ValueError("values must be non-empty and unique")
+        return cleaned
+
+    @field_validator("outcomes")
+    @classmethod
+    def unique_outcome_ids(cls, values: list[OutlineOutcome]) -> list[OutlineOutcome]:
+        ids = [value.id for value in values]
+        if len(ids) != len(set(ids)):
+            raise ValueError("outcome ids must be unique")
+        return values
+
+    @model_validator(mode="after")
+    def included_excluded_do_not_overlap(self) -> OutlineIntent:
+        included = {value.casefold() for value in self.included}
+        overlap = sorted(included.intersection(value.casefold() for value in self.excluded))
+        if overlap:
+            raise ValueError("included and excluded scope conflict")
+        return self
+
+
+class OutlineModelPolicy(HarnessSchema):
+    version: Literal["magpie-hy4-single-v1"] = "magpie-hy4-single-v1"
+    model: Literal["workbuddy/hy4flash-free"] = "workbuddy/hy4flash-free"
+    application_backup: Literal["disabled"] = "disabled"
+    cross_channel_fallback: Literal["disabled"] = "disabled"
+    request_parameters: Literal["provider_defaults"] = "provider_defaults"
+
+
+class OutlineIntentPreviewRequest(HarnessSchema):
+    intent: OutlineIntent
+
+
+class OutlineIntentPreview(HarnessSchema):
+    intent: OutlineIntent
+    intent_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
+    suggested_positioning: str
+    resource_policy: dict[str, Any]
+    model_policy: OutlineModelPolicy
+
+
+class OutlineTaskCreate(HarnessSchema):
+    intent: OutlineIntent
+    expected_intent_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
+    confirmed: Literal[True]
+    confirmed_by: str = Field(min_length=1, max_length=2000)
+    idempotency_key: str = Field(min_length=1, max_length=128)
+
+
+class OutlineTaskCreated(HarnessSchema):
+    ok: Literal[True] = True
+    created: bool
+    task_id: str
+    status: str
+    note: str
+
+
+IntentField = Literal[
+    "topic", "learning_goal", "audience_background", "included", "excluded", "outcomes",
+    "prerequisites", "mainline_preference", "technical_versions", "environment_conditions",
+    "depth", "time_preference",
+]
+
+
+class OutlineIntentPatch(HarnessSchema):
+    """Partial conversation state; no invented defaults from the final intent."""
+
+    topic: str | None = Field(default=None, max_length=300)
+    learning_goal: str | None = Field(default=None, max_length=2000)
+    audience_background: str | None = Field(default=None, max_length=2000)
+    included: list[str] | None = Field(default=None, max_length=40)
+    excluded: list[str] | None = Field(default=None, max_length=40)
+    outcomes: list[OutlineOutcome] | None = Field(default=None, max_length=20)
+    prerequisites: list[OutlinePrerequisite] | None = Field(default=None, max_length=20)
+    mainline_preference: str | None = Field(default=None, max_length=2000)
+    technical_versions: list[str] | None = Field(default=None, max_length=20)
+    environment_conditions: list[str] | None = Field(default=None, max_length=20)
+    depth: Literal["basic", "intermediate", "advanced"] | None = None
+    time_preference: str | None = Field(default=None, max_length=500)
+
+
+class OutlineFieldSource(HarnessSchema):
+    kind: Literal["user_statement", "assistant_suggestion", "unknown"]
+    message_ids: list[str] = Field(min_length=1, max_length=40)
+
+
+class OutlineDraftSource(OutlineFieldSource):
+    value_hash: str
+
+
+class OutlineChatReply(HarnessSchema):
+    reply: str = Field(min_length=1, max_length=6000)
+    patch: OutlineIntentPatch
+    sources: dict[IntentField, OutlineFieldSource]
+    ready: bool
+    question: str | None = Field(max_length=1000)
+
+
+class OutlineChatSessionCreate(HarnessSchema):
+    idempotency_key: str = Field(min_length=1, max_length=128)
+
+
+class OutlineChatSend(HarnessSchema):
+    request_id: str = Field(min_length=1, max_length=128)
+    expected_version: int = Field(ge=0)
+    text: str = Field(min_length=1, max_length=6000)
+
+
+class OutlineChatPolicy(HarnessSchema):
+    version: Literal["outline-intent-chat-v1"] = "outline-intent-chat-v1"
+    model: Literal["workbuddy/hy4flash-free"] = "workbuddy/hy4flash-free"
+    max_attempts_per_message: Literal[2] = 2
+    timeout_seconds: Literal[240] = 240
+    max_output_tokens: Literal[16384] = 16384
+    max_context_characters: Literal[60000] = 60000
+    sdk_retries: Literal[0] = 0
+    application_backup: Literal["disabled"] = "disabled"
+    cross_channel_fallback: Literal["disabled"] = "disabled"
+    request_parameters: Literal["provider_defaults"] = "provider_defaults"
+
+
+class OutlineChatUsage(HarnessSchema):
+    input_tokens: int | None = None
+    output_tokens: int | None = None
+    cache_read_input_tokens: int | None = None
+    cache_creation_input_tokens: int | None = None
+
+
+class OutlineChatAttempt(HarnessSchema):
+    number: int
+    kind: Literal["normal", "format_correction"]
+    model: str
+    request_hash: str
+    status: str
+    active_seconds: float
+    usage: OutlineChatUsage
+    usage_complete: bool
+    diagnostic: str | None = None
+    response_hash: str | None = None
+    response_text: str | None = None
+    policy: OutlineChatPolicy = Field(default_factory=OutlineChatPolicy)
+
+
+class OutlineChatMessage(HarnessSchema):
+    request_id: str
+    sequence: int
+    text: str
+    reply: str | None
+    status: Literal["running", "correcting", "succeeded", "failed", "cancelled"]
+    error: str | None
+    attempts: list[OutlineChatAttempt]
+
+
+class OutlineChatSession(HarnessSchema):
+    session_id: str
+    version: int
+    draft: OutlineIntentPatch
+    draft_hash: str
+    sources: dict[IntentField, list[OutlineDraftSource]]
+    question: str | None
+    missing: list[str]
+    ready: bool
+    can_start: Literal[False] = False
+    unavailable_reason: str = "独立系统调研与一次确认启动尚未接通，当前仅整理定位。"
+    policy: OutlineChatPolicy = Field(default_factory=OutlineChatPolicy)
+    messages: list[OutlineChatMessage]
+
+
+class CurriculumExperience(HarnessSchema):
+    public_actor: str = Field(min_length=1, max_length=500)
+    published_at: str = Field(min_length=1, max_length=200)
+    scenario: str = Field(min_length=1, max_length=2000)
+    action: str = Field(min_length=1, max_length=2000)
+    result: str = Field(min_length=1, max_length=2000)
+    limitations: str = Field(min_length=1, max_length=2000)
+
+
+class CurriculumResearchEntry(HarnessSchema):
+    id: str = Field(pattern=r"^[a-zA-Z][a-zA-Z0-9_-]{0,79}$")
+    kind: Literal["knowledge", "capability", "method", "experience"]
+    statement: str = Field(min_length=1, max_length=3000)
+    basis: Literal["source_fact", "design_judgment"]
+    requirement_ids: list[str] = Field(min_length=1, max_length=60)
+    prerequisite_ids: list[str] = Field(max_length=40)
+    excerpt_ids: list[str] = Field(min_length=1, max_length=12)
+    applicability: str = Field(min_length=1, max_length=1500)
+    experience: CurriculumExperience | None
+
+
+class CurriculumResearchReport(HarnessSchema):
+    """Research reference structure, deliberately independent of a final course directory."""
+
+    title: str = Field(min_length=1, max_length=300)
+    overview: str = Field(min_length=1, max_length=4000)
+    entries: list[CurriculumResearchEntry] = Field(min_length=1, max_length=60)
+    known_gaps: list[str] = Field(max_length=40)
+    version_conditions: list[str] = Field(min_length=1, max_length=40)
+
+
+class CurriculumResearchSubmit(HarnessSchema):
+    expected_report_hash: str | None
+    report: CurriculumResearchReport
+
+
+class CurriculumSearch(HarnessSchema):
+    query: str = Field(min_length=1, max_length=500)
+
+
+class CurriculumFetch(HarnessSchema):
+    url: str = Field(min_length=1, max_length=2000)
+
+
+class CurriculumRead(CurriculumFetch):
+    offset: int = Field(default=0, ge=0)
+    length: int = Field(default=4000, ge=1, le=8000)
+    query: str | None = Field(default=None, min_length=1, max_length=200)
+
+
+class CurriculumReviewItem(HarnessSchema):
+    id: str
+    verdict: Literal["supported", "partial", "unsupported"]
+    reason: str = Field(min_length=1, max_length=2500)
+    field: str = Field(min_length=1, max_length=200)
+
+
+class CurriculumReviewResponse(HarnessSchema):
+    items: list[CurriculumReviewItem] = Field(min_length=1, max_length=140)
+
+
+class CurriculumSourceView(HarnessSchema):
+    url: str
+    sha256: str
+    characters: int
+    capture_status: str
+
+
+class CurriculumExcerptView(HarnessSchema):
+    id: str
+    url: str
+    sha256: str
+    start: int
+    end: int
+
+
+class CurriculumAdmissionView(HarnessSchema):
+    status: str
+    candidate_hash: str | None
+    accepted_hash: str | None
+    gate_passed: bool | None
+    semantic_verdict: str | None
+    gate_report_hash: str | None
+    review_report_hash: str | None
+
+
+class CurriculumResearchView(HarnessSchema):
+    phase: str
+    report: CurriculumResearchReport | None
+    report_hash: str | None
+    sources: list[CurriculumSourceView]
+    last_read: dict[str, Any] | None
+    issues: list[str]
+    review_items: list[CurriculumReviewItem]
+    pending_review_count: int
+    policy_compatible: bool
+    excerpts: list[CurriculumExcerptView]
+    admission: CurriculumAdmissionView
+    author_turns: int
+    author_turn_limit: int
+    requirement_ids: list[str]
+
+
+class CurriculumSnapshotView(HarnessSchema):
+    url: str
+    sha256: str
+    offset: int
+    end: int
+    total: int
+    text: str
+    capture_status: str

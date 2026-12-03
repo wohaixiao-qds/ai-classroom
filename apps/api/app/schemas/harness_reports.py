@@ -185,7 +185,7 @@ class StageAdmissionReport(HarnessReportSchema):
     """Immutable Gate and semantic-review result for a non-publication stage."""
 
     schema_version: Literal[1] = 1
-    stage: Literal["research", "planning", "section"]
+    stage: Literal["research", "planning", "section", "curriculum_research"]
     candidate_hash: str = Field(pattern=_SHA256)
     context_hash: str = Field(pattern=_SHA256)
     material_hash: str = Field(pattern=_SHA256)

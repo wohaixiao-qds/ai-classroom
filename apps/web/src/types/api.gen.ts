@@ -723,6 +723,91 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/harness/outlines/chats": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Outline Chat Create */
+        post: operations["outline_chat_create_api_v1_harness_outlines_chats_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/harness/outlines/chats/{session_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Outline Chat Read */
+        get: operations["outline_chat_read_api_v1_harness_outlines_chats__session_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/harness/outlines/chats/{session_id}/messages": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Outline Chat Send */
+        post: operations["outline_chat_send_api_v1_harness_outlines_chats__session_id__messages_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/harness/outlines/chats/{session_id}/messages/{request_id}/stop": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Outline Chat Stop */
+        post: operations["outline_chat_stop_api_v1_harness_outlines_chats__session_id__messages__request_id__stop_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/harness/tasks/{task_id}/curriculum-snapshot": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Curriculum Snapshot */
+        get: operations["curriculum_snapshot_api_v1_harness_tasks__task_id__curriculum_snapshot_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/harness/contracts/preview": {
         parameters: {
             query?: never;
@@ -734,6 +819,40 @@ export interface paths {
         put?: never;
         /** Contract Preview */
         post: operations["contract_preview_api_v1_harness_contracts_preview_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/harness/outlines/intent-preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Outline Intent Preview */
+        post: operations["outline_intent_preview_api_v1_harness_outlines_intent_preview_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/harness/outlines/tasks": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Outline Task Create */
+        post: operations["outline_task_create_api_v1_harness_outlines_tasks_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1408,6 +1527,166 @@ export interface components {
             passed_count: number;
             /** Items */
             items: components["schemas"]["CumulativeItem"][];
+        };
+        /** CurriculumAdmissionView */
+        CurriculumAdmissionView: {
+            /** Status */
+            status: string;
+            /** Candidate Hash */
+            candidate_hash: string | null;
+            /** Accepted Hash */
+            accepted_hash: string | null;
+            /** Gate Passed */
+            gate_passed: boolean | null;
+            /** Semantic Verdict */
+            semantic_verdict: string | null;
+            /** Gate Report Hash */
+            gate_report_hash: string | null;
+            /** Review Report Hash */
+            review_report_hash: string | null;
+        };
+        /** CurriculumExcerptView */
+        CurriculumExcerptView: {
+            /** Id */
+            id: string;
+            /** Url */
+            url: string;
+            /** Sha256 */
+            sha256: string;
+            /** Start */
+            start: number;
+            /** End */
+            end: number;
+        };
+        /** CurriculumExperience */
+        CurriculumExperience: {
+            /** Public Actor */
+            public_actor: string;
+            /** Published At */
+            published_at: string;
+            /** Scenario */
+            scenario: string;
+            /** Action */
+            action: string;
+            /** Result */
+            result: string;
+            /** Limitations */
+            limitations: string;
+        };
+        /** CurriculumResearchEntry */
+        CurriculumResearchEntry: {
+            /** Id */
+            id: string;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "knowledge" | "capability" | "method" | "experience";
+            /** Statement */
+            statement: string;
+            /**
+             * Basis
+             * @enum {string}
+             */
+            basis: "source_fact" | "design_judgment";
+            /** Requirement Ids */
+            requirement_ids: string[];
+            /** Prerequisite Ids */
+            prerequisite_ids: string[];
+            /** Excerpt Ids */
+            excerpt_ids: string[];
+            /** Applicability */
+            applicability: string;
+            experience: components["schemas"]["CurriculumExperience"] | null;
+        };
+        /**
+         * CurriculumResearchReport
+         * @description Research reference structure, deliberately independent of a final course directory.
+         */
+        CurriculumResearchReport: {
+            /** Title */
+            title: string;
+            /** Overview */
+            overview: string;
+            /** Entries */
+            entries: components["schemas"]["CurriculumResearchEntry"][];
+            /** Known Gaps */
+            known_gaps: string[];
+            /** Version Conditions */
+            version_conditions: string[];
+        };
+        /** CurriculumResearchView */
+        CurriculumResearchView: {
+            /** Phase */
+            phase: string;
+            report: components["schemas"]["CurriculumResearchReport"] | null;
+            /** Report Hash */
+            report_hash: string | null;
+            /** Sources */
+            sources: components["schemas"]["CurriculumSourceView"][];
+            /** Last Read */
+            last_read: {
+                [key: string]: unknown;
+            } | null;
+            /** Issues */
+            issues: string[];
+            /** Review Items */
+            review_items: components["schemas"]["CurriculumReviewItem"][];
+            /** Pending Review Count */
+            pending_review_count: number;
+            /** Policy Compatible */
+            policy_compatible: boolean;
+            /** Excerpts */
+            excerpts: components["schemas"]["CurriculumExcerptView"][];
+            admission: components["schemas"]["CurriculumAdmissionView"];
+            /** Author Turns */
+            author_turns: number;
+            /** Author Turn Limit */
+            author_turn_limit: number;
+            /** Requirement Ids */
+            requirement_ids: string[];
+        };
+        /** CurriculumReviewItem */
+        CurriculumReviewItem: {
+            /** Id */
+            id: string;
+            /**
+             * Verdict
+             * @enum {string}
+             */
+            verdict: "supported" | "partial" | "unsupported";
+            /** Reason */
+            reason: string;
+            /** Field */
+            field: string;
+        };
+        /** CurriculumSnapshotView */
+        CurriculumSnapshotView: {
+            /** Url */
+            url: string;
+            /** Sha256 */
+            sha256: string;
+            /** Offset */
+            offset: number;
+            /** End */
+            end: number;
+            /** Total */
+            total: number;
+            /** Text */
+            text: string;
+            /** Capture Status */
+            capture_status: string;
+        };
+        /** CurriculumSourceView */
+        CurriculumSourceView: {
+            /** Url */
+            url: string;
+            /** Sha256 */
+            sha256: string;
+            /** Characters */
+            characters: number;
+            /** Capture Status */
+            capture_status: string;
         };
         /**
          * DiagramBlock
@@ -2153,6 +2432,16 @@ export interface components {
             research?: components["schemas"]["HarnessResearchView"] | null;
             autonomy?: components["schemas"]["HarnessAutonomyView"] | null;
             execution_policy?: components["schemas"]["HarnessExecutionPolicy"] | null;
+            /**
+             * Artifact Type
+             * @default course
+             * @enum {string}
+             */
+            artifact_type: "course" | "system_outline";
+            outline_intent?: components["schemas"]["OutlineIntent"] | null;
+            curriculum_research?: components["schemas"]["CurriculumResearchView"] | null;
+            /** Curriculum Research Error */
+            curriculum_research_error?: string | null;
         };
         /** HarnessTaskSummary */
         HarnessTaskSummary: {
@@ -2172,6 +2461,12 @@ export interface components {
             active_revision_id: string | null;
             /** Contract Version */
             contract_version: number;
+            /**
+             * Artifact Type
+             * @default course
+             * @enum {string}
+             */
+            artifact_type: "course" | "system_outline";
             /** Created At */
             created_at: string;
             /** Updated At */
@@ -2207,6 +2502,8 @@ export interface components {
         HarnessWorkView: {
             /** Work Item Id */
             work_item_id: string;
+            /** Work Key */
+            work_key: string;
             /** Kind */
             kind: string;
             /** Status */
@@ -2588,6 +2885,176 @@ export interface components {
             /** Status */
             status?: string | null;
         };
+        /** OutlineChatAttempt */
+        OutlineChatAttempt: {
+            /** Number */
+            number: number;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "normal" | "format_correction";
+            /** Model */
+            model: string;
+            /** Request Hash */
+            request_hash: string;
+            /** Status */
+            status: string;
+            /** Active Seconds */
+            active_seconds: number;
+            usage: components["schemas"]["OutlineChatUsage"];
+            /** Usage Complete */
+            usage_complete: boolean;
+            /** Diagnostic */
+            diagnostic?: string | null;
+            /** Response Hash */
+            response_hash?: string | null;
+            /** Response Text */
+            response_text?: string | null;
+            policy?: components["schemas"]["OutlineChatPolicy"];
+        };
+        /** OutlineChatMessage */
+        OutlineChatMessage: {
+            /** Request Id */
+            request_id: string;
+            /** Sequence */
+            sequence: number;
+            /** Text */
+            text: string;
+            /** Reply */
+            reply: string | null;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "running" | "correcting" | "succeeded" | "failed" | "cancelled";
+            /** Error */
+            error: string | null;
+            /** Attempts */
+            attempts: components["schemas"]["OutlineChatAttempt"][];
+        };
+        /** OutlineChatPolicy */
+        OutlineChatPolicy: {
+            /**
+             * Version
+             * @default outline-intent-chat-v1
+             * @constant
+             */
+            version: "outline-intent-chat-v1";
+            /**
+             * Model
+             * @default workbuddy/hy4flash-free
+             * @constant
+             */
+            model: "workbuddy/hy4flash-free";
+            /**
+             * Max Attempts Per Message
+             * @default 2
+             * @constant
+             */
+            max_attempts_per_message: 2;
+            /**
+             * Timeout Seconds
+             * @default 240
+             * @constant
+             */
+            timeout_seconds: 240;
+            /**
+             * Max Output Tokens
+             * @default 16384
+             * @constant
+             */
+            max_output_tokens: 16384;
+            /**
+             * Max Context Characters
+             * @default 60000
+             * @constant
+             */
+            max_context_characters: 60000;
+            /**
+             * Sdk Retries
+             * @default 0
+             * @constant
+             */
+            sdk_retries: 0;
+            /**
+             * Application Backup
+             * @default disabled
+             * @constant
+             */
+            application_backup: "disabled";
+            /**
+             * Cross Channel Fallback
+             * @default disabled
+             * @constant
+             */
+            cross_channel_fallback: "disabled";
+            /**
+             * Request Parameters
+             * @default provider_defaults
+             * @constant
+             */
+            request_parameters: "provider_defaults";
+        };
+        /** OutlineChatSend */
+        OutlineChatSend: {
+            /** Request Id */
+            request_id: string;
+            /** Expected Version */
+            expected_version: number;
+            /** Text */
+            text: string;
+        };
+        /** OutlineChatSession */
+        OutlineChatSession: {
+            /** Session Id */
+            session_id: string;
+            /** Version */
+            version: number;
+            draft: components["schemas"]["OutlineIntentPatch"];
+            /** Draft Hash */
+            draft_hash: string;
+            /** Sources */
+            sources: {
+                [key: string]: components["schemas"]["OutlineDraftSource"][];
+            };
+            /** Question */
+            question: string | null;
+            /** Missing */
+            missing: string[];
+            /** Ready */
+            ready: boolean;
+            /**
+             * Can Start
+             * @default false
+             * @constant
+             */
+            can_start: false;
+            /**
+             * Unavailable Reason
+             * @default 独立系统调研与一次确认启动尚未接通，当前仅整理定位。
+             */
+            unavailable_reason: string;
+            policy?: components["schemas"]["OutlineChatPolicy"];
+            /** Messages */
+            messages: components["schemas"]["OutlineChatMessage"][];
+        };
+        /** OutlineChatSessionCreate */
+        OutlineChatSessionCreate: {
+            /** Idempotency Key */
+            idempotency_key: string;
+        };
+        /** OutlineChatUsage */
+        OutlineChatUsage: {
+            /** Input Tokens */
+            input_tokens?: number | null;
+            /** Output Tokens */
+            output_tokens?: number | null;
+            /** Cache Read Input Tokens */
+            cache_read_input_tokens?: number | null;
+            /** Cache Creation Input Tokens */
+            cache_creation_input_tokens?: number | null;
+        };
         /** OutlineCourse */
         OutlineCourse: {
             /** Id */
@@ -2639,6 +3106,18 @@ export interface components {
              */
             source_status: "recorded" | "historical_unrecorded";
         };
+        /** OutlineDraftSource */
+        OutlineDraftSource: {
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "user_statement" | "assistant_suggestion" | "unknown";
+            /** Message Ids */
+            message_ids: string[];
+            /** Value Hash */
+            value_hash: string;
+        };
         /** OutlineEdit */
         OutlineEdit: {
             /** Courses */
@@ -2646,10 +3125,148 @@ export interface components {
                 [key: string]: unknown;
             }[];
         };
+        /** OutlineIntent */
+        OutlineIntent: {
+            /** Topic */
+            topic: string;
+            /** Learning Goal */
+            learning_goal: string;
+            /**
+             * Audience Background
+             * @default
+             */
+            audience_background: string;
+            /** Included */
+            included: string[];
+            /** Excluded */
+            excluded?: string[];
+            /** Outcomes */
+            outcomes: components["schemas"]["OutlineOutcome"][];
+            /** Prerequisites */
+            prerequisites?: components["schemas"]["OutlinePrerequisite"][];
+            /**
+             * Mainline Preference
+             * @default
+             */
+            mainline_preference: string;
+            /** Technical Versions */
+            technical_versions?: string[];
+            /** Environment Conditions */
+            environment_conditions?: string[];
+            /**
+             * Depth
+             * @default intermediate
+             * @enum {string}
+             */
+            depth: "basic" | "intermediate" | "advanced";
+            /** Time Preference */
+            time_preference?: string | null;
+        };
+        /**
+         * OutlineIntentPatch
+         * @description Partial conversation state; no invented defaults from the final intent.
+         */
+        OutlineIntentPatch: {
+            /** Topic */
+            topic?: string | null;
+            /** Learning Goal */
+            learning_goal?: string | null;
+            /** Audience Background */
+            audience_background?: string | null;
+            /** Included */
+            included?: string[] | null;
+            /** Excluded */
+            excluded?: string[] | null;
+            /** Outcomes */
+            outcomes?: components["schemas"]["OutlineOutcome"][] | null;
+            /** Prerequisites */
+            prerequisites?: components["schemas"]["OutlinePrerequisite"][] | null;
+            /** Mainline Preference */
+            mainline_preference?: string | null;
+            /** Technical Versions */
+            technical_versions?: string[] | null;
+            /** Environment Conditions */
+            environment_conditions?: string[] | null;
+            /** Depth */
+            depth?: ("basic" | "intermediate" | "advanced") | null;
+            /** Time Preference */
+            time_preference?: string | null;
+        };
+        /** OutlineIntentPreview */
+        OutlineIntentPreview: {
+            intent: components["schemas"]["OutlineIntent"];
+            /** Intent Hash */
+            intent_hash: string;
+            /** Suggested Positioning */
+            suggested_positioning: string;
+            /** Resource Policy */
+            resource_policy: {
+                [key: string]: unknown;
+            };
+            model_policy: components["schemas"]["OutlineModelPolicy"];
+        };
+        /** OutlineIntentPreviewRequest */
+        OutlineIntentPreviewRequest: {
+            intent: components["schemas"]["OutlineIntent"];
+        };
+        /** OutlineModelPolicy */
+        OutlineModelPolicy: {
+            /**
+             * Version
+             * @default magpie-hy4-single-v1
+             * @constant
+             */
+            version: "magpie-hy4-single-v1";
+            /**
+             * Model
+             * @default workbuddy/hy4flash-free
+             * @constant
+             */
+            model: "workbuddy/hy4flash-free";
+            /**
+             * Application Backup
+             * @default disabled
+             * @constant
+             */
+            application_backup: "disabled";
+            /**
+             * Cross Channel Fallback
+             * @default disabled
+             * @constant
+             */
+            cross_channel_fallback: "disabled";
+            /**
+             * Request Parameters
+             * @default provider_defaults
+             * @constant
+             */
+            request_parameters: "provider_defaults";
+        };
+        /** OutlineOutcome */
+        OutlineOutcome: {
+            /** Id */
+            id: string;
+            /** Action */
+            action: string;
+            /** Evidence Of Mastery */
+            evidence_of_mastery: string;
+        };
         /** OutlinePrepReq */
         OutlinePrepReq: {
             /** Title */
             title: string;
+        };
+        /** OutlinePrerequisite */
+        OutlinePrerequisite: {
+            /** Name */
+            name: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "confirmed" | "unknown";
+            /** Reason */
+            reason: string;
         };
         /** OutlineSource */
         OutlineSource: {
@@ -2668,6 +3285,38 @@ export interface components {
             snapshot_sha256: string;
             /** Excerpt */
             excerpt: string;
+        };
+        /** OutlineTaskCreate */
+        OutlineTaskCreate: {
+            intent: components["schemas"]["OutlineIntent"];
+            /** Expected Intent Hash */
+            expected_intent_hash: string;
+            /**
+             * Confirmed
+             * @constant
+             */
+            confirmed: true;
+            /** Confirmed By */
+            confirmed_by: string;
+            /** Idempotency Key */
+            idempotency_key: string;
+        };
+        /** OutlineTaskCreated */
+        OutlineTaskCreated: {
+            /**
+             * Ok
+             * @default true
+             * @constant
+             */
+            ok: true;
+            /** Created */
+            created: boolean;
+            /** Task Id */
+            task_id: string;
+            /** Status */
+            status: string;
+            /** Note */
+            note: string;
         };
         /**
          * ParagraphBlock
@@ -4672,6 +5321,172 @@ export interface operations {
             };
         };
     };
+    outline_chat_create_api_v1_harness_outlines_chats_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["OutlineChatSessionCreate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OutlineChatSession"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    outline_chat_read_api_v1_harness_outlines_chats__session_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OutlineChatSession"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    outline_chat_send_api_v1_harness_outlines_chats__session_id__messages_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["OutlineChatSend"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OutlineChatSession"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    outline_chat_stop_api_v1_harness_outlines_chats__session_id__messages__request_id__stop_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+                request_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OutlineChatSession"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    curriculum_snapshot_api_v1_harness_tasks__task_id__curriculum_snapshot_get: {
+        parameters: {
+            query: {
+                url: string;
+                offset?: number;
+                length?: number;
+            };
+            header?: never;
+            path: {
+                task_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CurriculumSnapshotView"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     contract_preview_api_v1_harness_contracts_preview_post: {
         parameters: {
             query?: never;
@@ -4692,6 +5507,72 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HarnessContractReview"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    outline_intent_preview_api_v1_harness_outlines_intent_preview_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["OutlineIntentPreviewRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OutlineIntentPreview"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    outline_task_create_api_v1_harness_outlines_tasks_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["OutlineTaskCreate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OutlineTaskCreated"];
                 };
             };
             /** @description Validation Error */

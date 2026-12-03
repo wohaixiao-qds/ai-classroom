@@ -5,7 +5,7 @@ from __future__ import annotations
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.core import harness_store
+from app.core import harness_store, outline_intent_store
 from app.routes.catalog import router as catalog_router
 from app.routes.chat import router as chat_router
 from app.routes.eval import router as eval_router
@@ -24,6 +24,7 @@ app = FastAPI(title="AI 课堂 API", version="0.1.0")
 def initialize_harness_index() -> None:
     """Apply only the additive Harness index migration for the normal app DB."""
     harness_store.initialize()
+    outline_intent_store.initialize()
 
 # 本地前端 dev 端口
 app.add_middleware(

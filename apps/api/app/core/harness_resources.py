@@ -27,6 +27,14 @@ HY4_AUTONOMY = {
     "reserve_basis": "observed-per-claim-or-conservative-estimate-v1",
 }
 
+OUTLINE_MODEL_POLICY: dict[str, str] = {
+    "version": "magpie-hy4-single-v1",
+    "model": "workbuddy/hy4flash-free",
+    "application_backup": "disabled",
+    "cross_channel_fallback": "disabled",
+    "request_parameters": "provider_defaults",
+}
+
 
 def resource_policy() -> dict[str, str | int] | None:
     if settings.harness_resource_policy == "legacy-v1":

@@ -35,7 +35,7 @@ from app.agent.tools import (  # noqa: F401  # web_search 供 _require_search �
 from app.core.call_budget import model_usage_complete
 from app.core.config import settings
 from app.core.job_progress import emit_progress
-from app.core.llm import get_llm_client
+from app.core.llm import effective_model, get_llm_client
 from app.core.prompts import parse_json_reply
 from app.core.trace import digest, observed, run_context, trace_research, update_run
 from app.services.evidence import (
@@ -399,7 +399,7 @@ def review_framework_semantics(d: dict[str, Any]) -> dict[str, Any]:
         snapshots="\n\n".join(snap_texts), courses=courses_desc,
     )
     base = {
-        "reviewer": f"model:{settings.llm_model}",
+        "reviewer": f"model:{effective_model()}",
         "prompt_hash": digest(prompt),
         "content_hash": digest(d.get("courses")),
         "reviewed_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
@@ -409,7 +409,7 @@ def review_framework_semantics(d: dict[str, Any]) -> dict[str, Any]:
             get_llm_client()
             .with_options(timeout=240.0)
             .messages.create(
-                model=settings.llm_model,
+                model=effective_model(),
                 max_tokens=16384,
                 messages=[{"role": "user", "content": prompt}],
             )
@@ -529,7 +529,7 @@ def _coverage_review_request(
             "明确要求真实记录时,说明性/自造示例不能冒充;不要擅自新增契约以外的目标。"
         )
     request: dict[str, Any] = {
-        "model": settings.llm_model,
+        "model": effective_model(),
         "max_tokens": 16384,
         "messages": [{"role": "user", "content": prompt}],
     }
@@ -1463,7 +1463,7 @@ def _material_loop(
             for attempt in (1, 2):
                 try:
                     response = client.messages.create(
-                        model=settings.llm_model, max_tokens=32768, messages=messages,
+                        model=effective_model(), max_tokens=32768, messages=messages,
                         tools=tools, timeout=timeout,
                     )
                     break
@@ -1734,7 +1734,7 @@ def _loop(
         for transport_attempt in (1, 2):  # 应用层只重试 1 次,总等待 ≈2×timeout
             try:
                 resp = client.messages.create(
-                    model=settings.llm_model,
+                    model=effective_model(),
                     max_tokens=token_budget,
                     messages=messages,
                     tools=[] if (last_turn or deliver_mode) else tools,
@@ -2263,6 +2263,16 @@ def research_framework(topic: str, *, source: str = "user") -> dict[str, Any]:
     d["review_status"] = review.get("status", "review_error")
     _save(d, f"{_slug(topic)}.framework.json")
     return d
+
+
+def research_system_curriculum(
+    intent: dict[str, Any], *, checkpoint: Any, source: str = "harness",
+) -> dict[str, Any]:
+    """Assemble the dedicated Research loop, never the legacy framework output."""
+    from app.agent.curriculum_research import run
+    if intent != checkpoint.context["outline_intent"]:
+        raise ValueError("system curriculum intent does not match its checkpoint")
+    return run(checkpoint)
 
 
 def research_material(

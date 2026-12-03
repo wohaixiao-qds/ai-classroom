@@ -6,13 +6,26 @@ All responses are projections; owner capabilities and source material stay local
 from __future__ import annotations
 
 import re
+import unicodedata
 from datetime import UTC, datetime
 from typing import Any
 
 from app.core import harness_store as store
 from app.core.config import settings
+from app.core.harness_resources import HY4_AUTONOMY, OUTLINE_MODEL_POLICY
 from app.core.harness_sources import FixedSourcesError
-from app.schemas.harness import LearningContract, approve_contract, contract_digest
+from app.core.trace import digest
+from app.schemas.harness import (
+    Applicability,
+    EvidenceRequirement,
+    LearningContract,
+    LearningOperation,
+    LearningScope,
+    PassCriterion,
+    Prerequisite,
+    approve_contract,
+    contract_digest,
+)
 from app.schemas.jobs import (
     HarnessBudgetRequest,
     HarnessCancelRequest,
@@ -22,6 +35,12 @@ from app.schemas.jobs import (
     HarnessReconcileRequest,
     HarnessRevisionRequest,
     HarnessTaskCreate,
+)
+from app.schemas.outline_harness import (
+    OutlineIntent,
+    OutlineIntentPreview,
+    OutlineModelPolicy,
+    OutlineTaskCreate,
 )
 from app.services import executor
 from app.services import harness_runtime as runtime
@@ -54,11 +73,102 @@ def _summary(task: dict[str, Any], revision_no: int | None = None) -> dict[str, 
             "revision_no": revision_no if revision_no is not None else task["revision_no"],
             "active_revision_id": task.get("active_revision_id"),
             "contract_version": task["contract_version"],
+            "artifact_type": task.get("artifact_type", "course"),
             "created_at": task["created_at"], "updated_at": task["updated_at"]}
 
 
 def list_tasks(limit: int = 100) -> list[dict[str, Any]]:
     return [_summary(task) for task in store.list_tasks(limit)]
+
+
+def _outline_contract(intent: OutlineIntent) -> LearningContract:
+    topic_hash = digest({"topic": unicodedata.normalize("NFKC", intent.topic).casefold().strip()})
+    conditions = [*intent.technical_versions, *intent.environment_conditions]
+    if not conditions:
+        conditions = [
+            "目标版本与运行环境未限定；调研须记录公开资料可确认的适用条件和未知项。"
+        ]
+    return LearningContract(
+        contract_id=f"outline-{topic_hash[:24]}",
+        version=1,
+        goal=intent.learning_goal,
+        scope=LearningScope(included=intent.included, excluded=intent.excluded),
+        operations=[LearningOperation(id=row.id, action=row.action,
+            evidence_of_mastery=row.evidence_of_mastery) for row in intent.outcomes],
+        pass_criteria=[PassCriterion(id=row.id, description=row.evidence_of_mastery)
+                       for row in intent.outcomes],
+        depth=intent.depth,
+        prerequisites=[Prerequisite(name=row.name, status=row.status, reason=row.reason)
+                       for row in intent.prerequisites],
+        evidence_requirements=[EvidenceRequirement(
+            id="public-source-support",
+            description=("大纲事实和公开实践须能定位到真实公开来源、场景及已知版本限制；"
+                         "未找到时保留具体缺口，不推断为已支持。"),
+            required=True,
+            source_types=["official_documentation", "public_engineering_experience"],
+        )],
+        applicability=Applicability(conditions=conditions, limitations=[
+            "本 Task 只生成、审查和确认系统课程大纲，不生成整书正文、不发布课程、不写入外部知识库。"
+        ]),
+    )
+
+
+def preview_outline_intent(intent: OutlineIntent) -> dict[str, Any]:
+    _outline_contract(intent)
+    audience = intent.audience_background.strip() or "尚未限定的起点"
+    outcome = intent.outcomes[0].action
+    versions = "、".join(intent.technical_versions) or "由调研标记实际版本差异"
+    suggestion = (f"建议定位：面向{audience}，围绕“{intent.topic}”达到“{outcome}”；"
+                  f"版本范围{versions}。这是可编辑建议，确认目标后才创建系统课程任务。")
+    return OutlineIntentPreview(
+        intent=intent,
+        intent_hash=digest(intent.model_dump(mode="json")),
+        suggested_positioning=suggestion,
+        resource_policy=HY4_AUTONOMY,
+        model_policy=OutlineModelPolicy(),
+    ).model_dump(mode="json")
+
+
+def create_outline_task(request: OutlineTaskCreate) -> dict[str, Any]:
+    intent = request.intent
+    intent_hash = digest(intent.model_dump(mode="json"))
+    if intent_hash != request.expected_intent_hash:
+        raise HarnessAPIError("outline_intent_hash_mismatch",
+                              "定位内容已变化，请重新预览并确认当前版本。")
+    contract = _outline_contract(intent)
+    contract = approve_contract(contract, confirmed_by=request.confirmed_by,
+                                confirmed_at=datetime.now(UTC))
+    project_hash = digest({"topic": unicodedata.normalize(
+        "NFKC", intent.topic).casefold().strip()})
+    try:
+        result = runtime.start_approved_harness_task(
+            project_key=f"system-outline-{project_hash[:24]}",
+            contract=contract,
+            authorized_by=request.confirmed_by,
+            authorization_reason=(
+                "用户在生成中心明确确认系统课程目标；仅授权大纲节点与单 Task 资源策略。"
+            ),
+            idempotency_key=request.idempotency_key,
+            artifact_type="system_outline",
+            outline_intent=intent.model_dump(mode="json"),
+            model_policy=OUTLINE_MODEL_POLICY,
+            resource_policy_override=HY4_AUTONOMY,
+        )
+    except FixedSourcesError as error:
+        raise HarnessAPIError(str(error), "任务输入校验失败，未创建任务。") from error
+    return _result(result["task_id"], result,
+                   "已按确认的定位创建系统课程大纲 Task；尚未派发模型请求。")
+
+
+def _artifact_type(task_id: str) -> str:
+    snapshot = store.get_runtime_snapshot(task_id)
+    return str(snapshot["revision"]["manifest"].get("artifact_type", "course"))
+
+
+def _require_course_task(task_id: str) -> None:
+    if _artifact_type(task_id) != "course":
+        raise HarnessAPIError("outline_action_not_available",
+                              "系统课程大纲使用独立阶段入口；当前通用课程操作不可用。")
 
 
 def _research_view(work_items: list[dict[str, Any]]) -> dict[str, Any] | None:
@@ -184,6 +294,9 @@ def _autonomy_view(snapshot: dict[str, Any]) -> dict[str, Any] | None:
 def detail_task(task_id: str) -> dict[str, Any]:
     snapshot = store.get_runtime_snapshot(task_id)
     task = snapshot["task"]
+    manifest = snapshot["revision"].get("manifest", {})
+    task_view = _summary(task, snapshot["revision"]["revision_no"])
+    task_view["artifact_type"] = manifest.get("artifact_type", "course")
     plan = runtime.preview_recovery_plan(task_id)
     if (plan["expected_owner_epoch"] != task["owner_epoch"]
             or plan["revision_id"] != task["current_revision_id"]
@@ -193,26 +306,29 @@ def detail_task(task_id: str) -> dict[str, Any]:
     work_views = []
     for work in snapshot["work_items"]:
         decision = decisions[work["work_item_id"]]
-        work_views.append({"work_item_id": work["work_item_id"], "kind": work["kind"],
+        work_views.append({"work_item_id": work["work_item_id"], "work_key": work["work_key"],
+            "kind": work["kind"],
             "status": work["status"], "decision": decision["decision"],
             "inherit_reason": decision["reason_code"] or "accepted_bytes_and_receipts_verified",
             "candidate_hash": work["candidate_hash"], "accepted_hash": work["accepted_hash"],
             "stop_code": _safe_code(work.get("block_reason"))})
     capabilities = []
-    if plan["status"] == "ready_to_continue" and plan["next_action"] == "continue":
+    artifact_type = str(snapshot["revision"]["manifest"].get("artifact_type", "course"))
+    if (plan["status"] == "ready_to_continue" and plan["next_action"] == "continue"):
         capabilities.append("continue")
     if plan["status"] == "budget_exhausted":
         capabilities.append("new_budget")
     delivered = (task["status"] == "delivered"
                  and task["active_revision_id"] == task["current_revision_id"])
-    if delivered or (task["status"] not in {"cancelled", "failed"}
+    if artifact_type == "course" and (delivered or (task["status"] not in {"cancelled", "failed"}
             and plan["status"] != "inspect_required"
-            and not any(row["decision"] == "inspect" for row in plan["work_items"])):
+            and not any(row["decision"] == "inspect" for row in plan["work_items"]))):
         capabilities.append("new_revision")
     if task["status"] not in {"cancelled", "delivered", "failed"}:
         capabilities.append("cancel")
     preview = None
-    if task["status"] in {"ready_to_preview", "awaiting_user", "delivered"}:
+    if artifact_type == "course" and task["status"] in {
+            "ready_to_preview", "awaiting_user", "delivered"}:
         try:
             identity, _raw = store.read_preview_candidate(task_id)
         except (store.HarnessConflict, store.HarnessValidationError):
@@ -237,7 +353,24 @@ def detail_task(task_id: str) -> dict[str, Any]:
         for key in ("stop_code", "reason_code", "stage_code")
         if _safe_code(terminal.get(key))), None)
     stop_code = terminal_code or _safe_code(plan["reason_code"])
-    if task["status"] == "delivered":
+    if artifact_type == "system_outline":
+        accepted_research = any(w["work_key"] == "curriculum_research"
+                                and w["status"] == "accepted" for w in snapshot["work_items"])
+        if task["status"] == "cancelled":
+            stop_code, next_step = "user_cancelled", "任务已取消；保留调研成果与历史账本。"
+        elif reconcile:
+            stop_code = "worker_interrupted_inspect"
+            next_step = "调研进程已退出，须先显式核对结算；不会显示为正在运行或自动重派。"
+        elif owner is not None:
+            stop_code, next_step = None, "系统课程调研正在运行；查看报告和来源，不重复派发。"
+        elif accepted_research:
+            stop_code = "curriculum_stage_not_implemented"
+            next_step = "独立系统调研已接受；大纲编排与独立审查尚未开放，不会进入单课Prep。"
+        elif "continue" in capabilities:
+            next_step = "可沿当前Task/BudgetRun继续独立系统课程调研；不会启动单课或发布。"
+        else:
+            next_step = "系统课程调研受阻；保留报告、来源与实际用量，请核对具体原因。"
+    elif task["status"] == "delivered":
         stop_code, next_step = None, "已确认的活动版本可用于阅读和答疑。"
     elif task["status"] == "cancelled":
         stop_code, next_step = "user_cancelled", "任务已取消；保留成果、未知用量与历史账本。"
@@ -259,13 +392,49 @@ def detail_task(task_id: str) -> dict[str, Any]:
                      "可使用当前 BudgetRun 剩余额度继续；已接受成果复核后继承。")
     else:
         next_step = "工作项受阻；核对停止原因及契约，补证或建立新版本，不能自动唤醒。"
-    return {"task": _summary(task, snapshot["revision"]["revision_no"]),
+    curriculum_research, curriculum_error = None, None
+    if artifact_type == "system_outline":
+        try:
+            curriculum_research = outline_research_view(task_id)
+        except (ValueError, KeyError, store.HarnessValidationError) as error:
+            curriculum_error = (
+                "调研检查点完整性未通过，保留任务诊断并禁止据此继续：" + str(error)[:500])
+    return {"task": task_view,
         "contract": task["contract"], "plan": plan, "work_items": work_views,
         "resources": _resources(task, plan), "capabilities": capabilities,
         "stop_code": stop_code, "next_step": next_step, "preview": preview,
-        "reconcile_attempt": reconcile, "research": _research_view(snapshot["work_items"]),
+        "reconcile_attempt": reconcile, "research": (None if artifact_type == "system_outline"
+            else _research_view(snapshot["work_items"])),
+        "curriculum_research": curriculum_research,
+        "curriculum_research_error": curriculum_error,
         "autonomy": _autonomy_view(snapshot),
-        "execution_policy": snapshot["revision"]["manifest"].get("execution_policy")}
+        "execution_policy": snapshot["revision"]["manifest"].get("execution_policy"),
+        "artifact_type": artifact_type,
+        "outline_intent": manifest.get("outline_intent")}
+
+
+def outline_research_view(task_id: str) -> dict[str, Any] | None:
+    from app.services.harness_outline_research import view
+    return view(task_id)
+
+
+def outline_snapshot(task_id: str, url: str, offset: int, length: int) -> dict[str, Any]:
+    from app.services.evidence import snapshot_window
+    from app.services.harness_outline_research import current_state
+    if _artifact_type(task_id) != "system_outline":
+        raise HarnessAPIError("outline_required", "该任务不是系统课程调研。")
+    try:
+        state = current_state(task_id)
+    except (ValueError, KeyError, store.HarnessValidationError) as error:
+        raise HarnessAPIError("curriculum_snapshot_integrity", "调研快照完整性未通过。") from error
+    page = state["pages"].get(url) if state else None
+    if page is None:
+        raise HarnessAPIError("source_not_saved", "该来源尚无本任务已登记快照。")
+    body = page["body"]
+    start, end, _ = snapshot_window(body, offset, length)
+    return {"url": url, "sha256": page["sha256"], "offset": start, "end": end,
+            "total": len(body), "text": body[start:end],
+            "capture_status": page["capture"].get("status", "unknown")}
 
 
 def _plan(task_id: str, request: HarnessPlanRequest | HarnessRevisionRequest) -> dict[str, Any]:
@@ -276,19 +445,38 @@ def _plan(task_id: str, request: HarnessPlanRequest | HarnessRevisionRequest) ->
 
 def continue_task(task_id: str, request: HarnessPlanRequest) -> dict[str, Any]:
     plan = _plan(task_id, request)
+    snapshot = store.get_runtime_snapshot(task_id)
+    manifest = snapshot["revision"]["manifest"]
     contract = store.get_task(task_id)["contract"]
-    inputs = {"topic": contract["goal"], "subtopic": "；".join(contract["scope"]["included"]),
-              "context": {"outline_topic": contract["goal"],
-                  "prerequisites": [row["name"] for row in contract["prerequisites"]
-                                    if row["status"] == "confirmed"],
-                  "learning_contract": {key: value for key, value in contract.items()
-                                        if key != "approval"}}}
+    if manifest.get("artifact_type") == "system_outline":
+        intent = manifest.get("outline_intent")
+        if not isinstance(intent, dict):
+            raise HarnessAPIError("outline_intent_missing", "系统课程定位产物缺失，不能继续。")
+        inputs = {"topic": intent["topic"], "subtopic": "系统课程领域结构",
+                  "context": {"outline_intent": intent,
+                              "learning_goal": contract["goal"],
+                              "scope": contract["scope"],
+                              "harness_contract_ref": {
+                                  "contract_id": manifest["contract_id"],
+                                  "version": manifest["contract_version"],
+                                  "contract_hash": manifest["contract_hash"],
+                              }}}
+    else:
+        inputs = {"topic": contract["goal"], "subtopic": "；".join(contract["scope"]["included"]),
+                  "context": {"outline_topic": contract["goal"],
+                      "prerequisites": [row["name"] for row in contract["prerequisites"]
+                                        if row["status"] == "confirmed"],
+                      "learning_contract": {key: value for key, value in contract.items()
+                                            if key != "approval"}}}
     result = executor.start_harness_step(plan, idempotency_key=request.idempotency_key,
-                                        research_inputs=inputs, run_to_preview=True)
+                                        research_inputs=inputs,
+                                        run_to_preview=(manifest.get("artifact_type")
+                                                        != "system_outline"))
     return _result(task_id, result, "已提交执行请求；重复请求不会派发第二个 worker。")
 
 
 def new_budget(task_id: str, request: HarnessBudgetRequest) -> dict[str, Any]:
+    _require_course_task(task_id)
     result = runtime.authorize_new_budget_from_plan(_plan(task_id, request),
         authorized_by=request.authorized_by, authorization_reason=request.reason,
         active_time_increment_seconds=request.active_time_increment_seconds,
@@ -297,6 +485,7 @@ def new_budget(task_id: str, request: HarnessBudgetRequest) -> dict[str, Any]:
 
 
 def new_revision(task_id: str, request: HarnessRevisionRequest) -> dict[str, Any]:
+    _require_course_task(task_id)
     result = runtime.create_new_revision_from_plan(_plan(task_id, request),
         _confirmed_contract(request), authorized_by=request.confirmed_by,
         authorization_reason=request.reason, idempotency_key=request.idempotency_key)
@@ -314,6 +503,7 @@ def reconcile_task(task_id: str, request: HarnessReconcileRequest) -> dict[str, 
 
 
 def decide_preview(task_id: str, request: HarnessPreviewDecision) -> dict[str, Any]:
+    _require_course_task(task_id)
     values = request.model_dump(exclude={"decision", "reason", "decided_by"})
     if request.decision == "confirmed":
         result = runtime.confirm_preview(task_id=task_id, confirmed_by=request.decided_by,

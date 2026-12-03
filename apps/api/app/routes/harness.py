@@ -3,9 +3,9 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
-from fastapi import APIRouter, HTTPException, Query, Response
+from fastapi import APIRouter, BackgroundTasks, HTTPException, Query, Response
 
-from app.core import harness_store
+from app.core import harness_store, outline_intent_store
 from app.schemas.csl import CourseV2
 from app.schemas.harness import ContractValidationError, LearningContract
 from app.schemas.jobs import (
@@ -22,10 +22,58 @@ from app.schemas.jobs import (
     HarnessTaskDetail,
     HarnessTaskSummary,
 )
+from app.schemas.outline_harness import (
+    CurriculumSnapshotView,
+    OutlineChatSend,
+    OutlineChatSession,
+    OutlineChatSessionCreate,
+    OutlineIntentPreview,
+    OutlineIntentPreviewRequest,
+    OutlineTaskCreate,
+    OutlineTaskCreated,
+)
 from app.services import harness_api as service
-from app.services import harness_runtime
+from app.services import harness_runtime, outline_intent
 
 router = APIRouter(prefix="/api/v1/harness", tags=["harness"])
+
+
+@router.post("/outlines/chats", response_model=OutlineChatSession)
+def outline_chat_create(request: OutlineChatSessionCreate) -> object:
+    return _call(lambda: outline_intent.get_session(
+        outline_intent_store.create(request.idempotency_key)))
+
+
+@router.get("/outlines/chats/{session_id}", response_model=OutlineChatSession)
+def outline_chat_read(session_id: str) -> object:
+    return _call(lambda: outline_intent.get_session(session_id))
+
+
+@router.post("/outlines/chats/{session_id}/messages", response_model=OutlineChatSession)
+def outline_chat_send(session_id: str, request: OutlineChatSend,
+                      background: BackgroundTasks) -> object:
+    def send() -> OutlineChatSession:
+        if outline_intent_store.begin(session_id, request.request_id,
+                                      request.expected_version, request.text):
+            background.add_task(outline_intent.process, session_id, request.request_id)
+        return outline_intent.get_session(session_id)
+    return _call(send)
+
+
+@router.post("/outlines/chats/{session_id}/messages/{request_id}/stop",
+             response_model=OutlineChatSession)
+def outline_chat_stop(session_id: str, request_id: str) -> object:
+    def stop() -> OutlineChatSession:
+        outline_intent_store.cancel(session_id, request_id)
+        return outline_intent.get_session(session_id)
+    return _call(stop)
+
+
+@router.get("/tasks/{task_id}/curriculum-snapshot", response_model=CurriculumSnapshotView)
+def curriculum_snapshot(task_id: str, url: str = Query(min_length=1, max_length=2000),
+                        offset: int = Query(default=0, ge=0),
+                        length: int = Query(default=4000, ge=1, le=8000)) -> object:
+    return _call(lambda: service.outline_snapshot(task_id, url, offset, length))
 
 
 def _call[T](action: Callable[[], T]) -> T:
@@ -61,6 +109,16 @@ def _call[T](action: Callable[[], T]) -> T:
 @router.post("/contracts/preview", response_model=HarnessContractReview)
 def contract_preview(contract: LearningContract) -> object:
     return service.review_contract(contract)
+
+
+@router.post("/outlines/intent-preview", response_model=OutlineIntentPreview)
+def outline_intent_preview(request: OutlineIntentPreviewRequest) -> object:
+    return service.preview_outline_intent(request.intent)
+
+
+@router.post("/outlines/tasks", response_model=OutlineTaskCreated)
+def outline_task_create(request: OutlineTaskCreate) -> object:
+    return _call(lambda: service.create_outline_task(request))
 
 
 @router.get("/tasks", response_model=list[HarnessTaskSummary])

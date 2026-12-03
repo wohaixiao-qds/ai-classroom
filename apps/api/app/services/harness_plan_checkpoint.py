@@ -726,6 +726,8 @@ def _validate_state(
 
 
 def enrich_plan_snapshot(snapshot: dict[str, Any]) -> dict[str, Any]:
+    if snapshot["revision"]["manifest"].get("artifact_type") == "system_outline":
+        return copy.deepcopy(snapshot)
     snapshot = copy.deepcopy(snapshot)
     policy = plan_policy_hash()
     for item in snapshot["work_items"]:

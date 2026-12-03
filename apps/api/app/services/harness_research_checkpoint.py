@@ -303,6 +303,9 @@ def _validated_state(
 
 def enrich_research_snapshot(snapshot: dict[str, Any]) -> dict[str, Any]:
     """Inspect compatibility without changing SQLite, local checkpoints or the ledger."""
+    if snapshot["revision"]["manifest"].get("artifact_type") == "system_outline":
+        from app.services.harness_outline_research import enrich
+        return enrich(snapshot)
     snapshot = copy.deepcopy(snapshot)
     policy = research_policy_hash()
     format_policy = snapshot["revision"]["manifest"].get("research_format_policy")

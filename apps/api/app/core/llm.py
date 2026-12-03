@@ -42,6 +42,7 @@ from app.core.trace import digest
 
 # 模块级单例:避免每次调用新建连接;key 切换时置 None 触发重建
 _client: Anthropic | None = None
+_primary_client: Anthropic | None = None
 _using_backup = False  # 已切到备用 key(持续性故障,切了就不回头撞主 key)
 _call_no = 0  # 模型调用序号(后台子进程内 = 本任务第几次调用)
 
@@ -225,15 +226,18 @@ def _mask(key: str) -> str:
     return f"{key[:8]}…{key[-4:]}" if len(key) > 16 else "…"
 
 
-def _build() -> Anthropic:
+def _build(*, primary_only: bool = False) -> Anthropic:
     """按当前 key 状态构建底层客户端(切换=清 _client 后由这里重建)。"""
     backup = settings.zhipu_api_key_backup
-    key = backup if _using_backup and backup else settings.llm_api_key
+    harness = current_harness_context()
+    backup_disabled = primary_only or bool(harness and harness.model_policy
+                           and harness.model_policy.get("application_backup") == "disabled")
+    key = backup if _using_backup and backup and not backup_disabled else settings.llm_api_key
     return Anthropic(
         base_url=settings.llm_base_url,
         api_key=key or "not-set",
         timeout=60.0,  # 时间维度终止:单次调用超 60s 判死,补 MAX_TURNS(次数)兜不住的盲区
-        max_retries=2,  # 传输层重试:连接被掐/瞬时失败自动重连(2026-11-18 连接池坏死事故)
+        max_retries=0 if primary_only else 2,
         # keep-alive 保鲜(同上事故):进程长跑一天后,池里的空闲连接被中转单方面
         # 掐死,客户端拿死连接干等——表现为「新进程全通、服务进程全挂」。缩短
         # 复用寿命到 60s,少碰陈旧连接;掐断重连交给上面的 max_retries
@@ -254,6 +258,10 @@ def _raw_client() -> Anthropic:
 def _switch_to_backup(err: Exception) -> bool:
     """主 key 认证/配额失败 → 切备用 key 并重建客户端。返回是否切成功。"""
     global _client, _using_backup
+    harness = current_harness_context()
+    if (harness and harness.model_policy
+            and harness.model_policy.get("application_backup") == "disabled"):
+        return False
     backup = settings.zhipu_api_key_backup
     if not backup:
         print(
@@ -329,10 +337,16 @@ def _fmt_tokens(n: int) -> str:
 class _ObservedMessages:
     """调用观测与key切换;collect_stream显式启用完整SSE收集和工具JSON校验。"""
 
-    def __init__(self, options: dict[str, Any]) -> None:
+    def __init__(self, options: dict[str, Any], primary_only: bool = False) -> None:
         self._options = options
+        self._primary_only = primary_only
 
     def _messages(self) -> Any:
+        global _primary_client
+        if self._primary_only:
+            if _primary_client is None:
+                _primary_client = _build(primary_only=True)
+            return _primary_client.with_options(**{**self._options, "max_retries": 0}).messages
         c = _raw_client()
         if current_budget() is not None or current_harness_context() is not None:
             return c.with_options(**{**self._options, "max_retries": 0}).messages
@@ -342,6 +356,10 @@ class _ObservedMessages:
                budget_logical_id: str | None = None,
                **kwargs: Any) -> Any:
         harness = current_harness_context()
+        if harness and harness.model_policy:
+            requested_model = harness.model_policy.get("model")
+            if isinstance(requested_model, str) and requested_model:
+                kwargs["model"] = requested_model
         if harness is not None:
             harness.ledger.wait_for_capacity(deadline=deadline)
         elif remaining_seconds(deadline) <= 0:
@@ -465,7 +483,7 @@ class _ObservedMessages:
                             error.__dict__["prep_transport_stopped"] = True
                         raise
             else:
-                resp = _guard(make_call)
+                resp = make_call() if self._primary_only else _guard(make_call)
         except Exception as exc:
             cause = type(exc.__cause__).__name__ if exc.__cause__ else "unknown"
             print(f"✗ 模型调用 #{n} 失败 · {time.time() - t0:.1f}s · "
@@ -489,6 +507,8 @@ class _ObservedMessages:
         return resp
 
     def stream(self, **kwargs: Any) -> Any:
+        if self._primary_only:
+            return self._messages().stream(**kwargs)
         return _StreamWithFallback(lambda: self._messages().stream(**kwargs))
 
     def __getattr__(self, name: str) -> Any:
@@ -498,22 +518,34 @@ class _ObservedMessages:
 class _ObservedClient:
     """观测包装:with_options 派生同样带观测与 key 切换;其余透传。"""
 
-    def __init__(self, options: dict[str, Any] | None = None) -> None:
+    def __init__(self, options: dict[str, Any] | None = None,
+                 primary_only: bool = False) -> None:
         self._options = options or {}
+        self._primary_only = primary_only
 
     @property
     def messages(self) -> _ObservedMessages:
-        return _ObservedMessages(self._options)
+        return _ObservedMessages(self._options, self._primary_only)
 
     def with_options(self, **kwargs: Any) -> _ObservedClient:
-        return _ObservedClient({**self._options, **kwargs})
+        return _ObservedClient({**self._options, **kwargs}, self._primary_only)
 
     def __getattr__(self, name: str) -> Any:
         c = _raw_client()
         return getattr(c.with_options(**self._options) if self._options else c, name)
 
 
-def get_llm_client() -> Any:
+def get_llm_client(*, primary_only: bool = False) -> Any:
     """返回项目统一的 LLM 客户端(带调用观测层+双 key 故障切换)。
     base_url/key 由 settings 决定,换模型改配置即可。"""
-    return _ObservedClient()
+    return _ObservedClient(primary_only=primary_only)
+
+
+def effective_model(default: str | None = None) -> str:
+    """Return the task-bound model when a Harness execution policy is active."""
+    harness = current_harness_context()
+    if harness and harness.model_policy:
+        model = harness.model_policy.get("model")
+        if isinstance(model, str) and model:
+            return model
+    return default or settings.llm_model

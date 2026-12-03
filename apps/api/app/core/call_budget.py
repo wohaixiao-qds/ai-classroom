@@ -522,6 +522,7 @@ class HarnessContext:
     ledger: HarnessLedger
     identity: HarnessExecutionIdentity | None = None
     prep_review_policy: str | None = None
+    model_policy: dict[str, Any] | None = None
 
     @property
     def deadline(self) -> float:
@@ -604,6 +605,7 @@ def harness_budget_context(
     *,
     identity: HarnessExecutionIdentity | None = None,
     prep_review_policy: str | None = None,
+    model_policy: dict[str, Any] | None = None,
 ) -> Iterator[HarnessContext]:
     if identity is not None and (
         identity.task_id != ledger.data["identity"]["task_id"]
@@ -612,7 +614,7 @@ def harness_budget_context(
         raise ValueError("运行身份与共享账本 Task/BudgetRun 不匹配")
     if prep_review_policy not in (None, PREP_REVIEW_RETRY_POLICY):
         raise ValueError("未知Revision Prep审查政策")
-    context = HarnessContext(ledger, identity, prep_review_policy)
+    context = HarnessContext(ledger, identity, prep_review_policy, model_policy)
     token = _HARNESS.set(context)
     try:
         yield context

@@ -459,7 +459,10 @@ def _revision_manifest(contract: LearningContract, contract_hash: str, *,
                        review_policy: str | None = None,
                        research_format_policy: str | None = None,
                        resource_policy: dict[str, Any] | None = None,
-                       execution_policy: dict[str, Any] | None = None) -> dict[str, Any]:
+                       execution_policy: dict[str, Any] | None = None,
+                       artifact_type: str = "course",
+                       outline_intent: dict[str, Any] | None = None,
+                       model_policy: dict[str, Any] | None = None) -> dict[str, Any]:
     from app.core.call_budget import PREP_REVIEW_RETRY_POLICY, RESEARCH_FORMAT_POLICY
 
     if review_policy not in (None, PREP_REVIEW_RETRY_POLICY):
@@ -488,6 +491,20 @@ def _revision_manifest(contract: LearningContract, contract_hash: str, *,
     if execution_policy is not None:
         manifest["execution_policy"] = HarnessExecutionPolicy.model_validate(
             execution_policy).model_dump(mode="json")
+    if artifact_type == "system_outline":
+        from app.schemas.outline_harness import OutlineIntent, OutlineModelPolicy
+
+        if outline_intent is None or model_policy is None:
+            raise ValueError(
+                "system outline manifest requires its confirmed intent and model policy"
+            )
+        manifest["artifact_type"] = artifact_type
+        manifest["outline_intent"] = OutlineIntent.model_validate(
+            outline_intent).model_dump(mode="json")
+        manifest["model_policy"] = OutlineModelPolicy.model_validate(
+            model_policy).model_dump(mode="json")
+    elif artifact_type != "course" or outline_intent is not None or model_policy is not None:
+        raise ValueError("course manifest cannot carry system outline identity")
     return manifest
 
 
@@ -550,6 +567,9 @@ def create_task(
     research_format_policy: str | None = None,
     resource_policy: dict[str, Any] | None = None,
     execution_policy: dict[str, Any] | None = None,
+    artifact_type: str = "course",
+    outline_intent: dict[str, Any] | None = None,
+    model_policy: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Create Task, first Revision and explicitly authorized BudgetRun atomically."""
     require_approved_contract(contract)
@@ -585,6 +605,25 @@ def create_task(
         [] if initial_work_items is None else initial_work_items
     )
 
+    if artifact_type not in ("course", "system_outline"):
+        raise HarnessValidationError("unsupported Harness artifact type")
+    if artifact_type == "system_outline":
+        from app.schemas.outline_harness import OutlineIntent, OutlineModelPolicy
+
+        if outline_intent is None or model_policy is None:
+            raise HarnessValidationError("system outline Task requires an intent and model policy")
+        outline_intent = OutlineIntent.model_validate(outline_intent).model_dump(mode="json")
+        model_policy = OutlineModelPolicy.model_validate(model_policy).model_dump(mode="json")
+        expected_keys = {
+            "curriculum_research", "outline_compose", "outline_review", "outline_preview",
+        }
+        if {item["work_key"] for item in work_specs} != expected_keys:
+            raise HarnessValidationError(
+                "system outline Task requires its four explicit work nodes"
+            )
+    elif outline_intent is not None or model_policy is not None:
+        raise HarnessValidationError("course Task cannot carry system outline metadata")
+
     contract_hash = contract_digest(contract)
     request = {
         "project_key": project_key,
@@ -602,6 +641,10 @@ def create_task(
     if execution_policy is not None:
         request["execution_policy"] = HarnessExecutionPolicy.model_validate(
             execution_policy).model_dump(mode="json")
+    if artifact_type != "course":
+        request["artifact_type"] = artifact_type
+        request["outline_intent"] = outline_intent
+        request["model_policy"] = model_policy
     request_hash = digest(request)
     now = _now()
     with _Transaction() as connection:
@@ -624,7 +667,9 @@ def create_task(
 
         manifest = _revision_manifest(contract, contract_hash,
             review_policy=PREP_REVIEW_RETRY_POLICY, research_format_policy=research_format_policy,
-            resource_policy=resource_policy, execution_policy=execution_policy)
+            resource_policy=resource_policy, execution_policy=execution_policy,
+            artifact_type=artifact_type, outline_intent=outline_intent,
+            model_policy=model_policy)
         manifest_json = _json(manifest)
         authorization: dict[str, Any] = {
             "authorized_by": authorized_by,
@@ -927,8 +972,12 @@ def create_revision(
         revision_id = uuid.uuid4().hex
         from app.core.call_budget import PREP_REVIEW_RETRY_POLICY
 
+        current_manifest = json.loads(current["manifest_json"])
         manifest = _revision_manifest(contract, new_hash, review_policy=PREP_REVIEW_RETRY_POLICY,
-            execution_policy=json.loads(current["manifest_json"]).get("execution_policy"))
+            execution_policy=current_manifest.get("execution_policy"),
+            artifact_type=current_manifest.get("artifact_type", "course"),
+            outline_intent=current_manifest.get("outline_intent"),
+            model_policy=current_manifest.get("model_policy"))
         manifest_json = _json(manifest)
         connection.execute(
             "UPDATE harness_revisions SET status='superseded' "
@@ -1676,7 +1725,9 @@ def save_checkpoint(
         ).fetchone()
         if replay is not None:
             if replay["artifact_ref"] != artifact_ref or replay["checkpoint_id"] != latest_id:
-                raise HarnessConflict("Checkpoint replay changed its reference or is no longer latest")
+                raise HarnessConflict(
+                    "Checkpoint replay changed its reference or is no longer latest"
+                )
             return dict(replay) | {"created": False}
         if (type(expected_latest_checkpoint_id) is not int
                 and expected_latest_checkpoint_id is not None):
@@ -2962,11 +3013,13 @@ def list_tasks(limit: int = 100) -> list[dict[str, Any]]:
     try:
         with _read_connection() as connection:
             rows = connection.execute(
-                "SELECT t.*,r.revision_no FROM harness_tasks t "
+                "SELECT t.*,r.revision_no,r.manifest_json FROM harness_tasks t "
                 "JOIN harness_revisions r ON r.revision_id=t.current_revision_id "
                 "ORDER BY t.updated_at DESC,t.task_id LIMIT ?", (limit,),
             ).fetchall()
-            return [dict(row) | {"contract": json.loads(row["contract_json"])} for row in rows]
+            return [dict(row) | {"contract": json.loads(row["contract_json"]),
+                "artifact_type": json.loads(row["manifest_json"]).get("artifact_type", "course")}
+                for row in rows]
     except HarnessNotFound:
         return []
 
@@ -3084,7 +3137,10 @@ def _read_active_preview_candidate(
                     review_policy=manifest.get("prep_review_retry_policy"),
                     research_format_policy=manifest.get("research_format_policy"),
                     resource_policy=manifest.get("resource_policy"),
-                    execution_policy=manifest.get("execution_policy"))
+                    execution_policy=manifest.get("execution_policy"),
+                    artifact_type=manifest.get("artifact_type", "course"),
+                    outline_intent=manifest.get("outline_intent"),
+                    model_policy=manifest.get("model_policy"))
                 or contract.contract_id != task["contract_id"]
                 or revision["status"] not in ("current", "superseded")):
             raise ValueError("active Revision manifest changed")

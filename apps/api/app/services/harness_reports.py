@@ -27,6 +27,8 @@ _REQUIRED_GATE_CODES = {
     "runtime.deadline",
 }
 _STAGE_GATE_CODES = {
+    "curriculum_research": {"curriculum.snapshot_integrity", "curriculum.report_structure",
+                            "curriculum.excerpt_links", "curriculum.intent_binding"},
     "research": {"research.snapshot_integrity", "research.material_structure",
                  "research.evidence_links", "research.context_binding",
                  "research.coverage_receipt"},

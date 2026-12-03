@@ -36,6 +36,7 @@ from app.core.harness_resources import resource_policy, shared_capacity
 from app.core.harness_sources import FixedSourcesError, source_access, validate_execution_policy
 from app.core.trace import digest
 from app.schemas.harness import LearningContract, contract_digest, require_approved_contract
+from app.schemas.outline_harness import OutlineIntent, OutlineModelPolicy
 from app.services.harness_plan_checkpoint import (
     effective_prep_state,
     enrich_plan_snapshot,
@@ -172,9 +173,28 @@ def _attempt_idempotency_key(
     })
 
 
-def _initial_work_items(contract: LearningContract) -> list[dict[str, Any]]:
+def _initial_work_items(contract: LearningContract, *, artifact_type: str = "course",
+                        outline_intent_hash: str | None = None) -> list[dict[str, Any]]:
     """Build the initial Research→Plan graph; later nodes follow the accepted plan."""
     contract_hash = contract_digest(contract)
+    if artifact_type == "system_outline":
+        if not _safe_hash(outline_intent_hash):
+            raise RecoveryPlanError("system outline Task requires a confirmed intent hash")
+        nodes: tuple[tuple[str, str, list[str], str], ...] = (
+            ("curriculum_research", "research", [], "curriculum-research-v1"),
+            ("outline_compose", "plan", ["curriculum_research"], "outline-compose-v1"),
+            ("outline_review", "final_review", ["outline_compose"], "outline-review-v1"),
+            ("outline_preview", "publication_preview", ["outline_review"], "outline-preview-v1"),
+        )
+        return [{
+            "work_key": work_key,
+            "kind": kind,
+            "input_fingerprint": digest({"artifact_type": artifact_type,
+                "work_key": work_key, "stage": stage, "contract_hash": contract_hash,
+                "outline_intent_hash": outline_intent_hash,
+                "rules": "system-outline-harness-v1"}),
+            "depends_on": dependencies,
+        } for work_key, kind, dependencies, stage in nodes]
     research_key = "research:material"
     plan_key = "prep:plan"
     specs: list[dict[str, Any]] = []
@@ -351,9 +371,31 @@ def start_approved_harness_task(
     legacy_refs: list[dict[str, str]] | None = None,
     research_format_policy: str | None = None,
     execution_policy: dict[str, Any] | None = None,
+    artifact_type: str = "course",
+    outline_intent: dict[str, Any] | None = None,
+    model_policy: dict[str, Any] | None = None,
+    resource_policy_override: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Atomically scaffold a new Task from a user-approved contract; never launch a worker."""
-    resources = resource_policy()
+    resources = (resource_policy() if resource_policy_override is None
+                 else resource_policy_override)
+    if artifact_type == "system_outline":
+        if outline_intent is None or model_policy is None:
+            raise RecoveryPlanError(
+                "system outline Task requires a confirmed intent and model policy"
+            )
+        intent = OutlineIntent.model_validate(outline_intent)
+        model = OutlineModelPolicy.model_validate(model_policy)
+        if model.model != "workbuddy/hy4flash-free":
+            raise RecoveryPlanError("system outline model is outside its approved execution policy")
+        model_policy = model.model_dump(mode="json")
+        outline_intent = intent.model_dump(mode="json")
+        if resources is None or resources.get("version") != "hy4-autonomy-v1":
+            raise RecoveryPlanError(
+                "system outline requires the explicitly authorized Hy4 autonomy policy"
+            )
+    elif artifact_type != "course" or outline_intent is not None or model_policy is not None:
+        raise RecoveryPlanError("unsupported Task artifact type")
     controls = validate_execution_policy(execution_policy)
     try:
         require_approved_contract(contract)
@@ -366,10 +408,14 @@ def start_approved_harness_task(
         authorization_reason=authorization_reason,
         idempotency_key=idempotency_key,
         legacy_refs=legacy_refs,
-        initial_work_items=_initial_work_items(contract),
+        initial_work_items=_initial_work_items(contract, artifact_type=artifact_type,
+            outline_intent_hash=(digest(outline_intent) if outline_intent is not None else None)),
         research_format_policy=research_format_policy,
         resource_policy=resources,
         execution_policy=controls.model_dump(mode="json") if controls else None,
+        artifact_type=artifact_type,
+        outline_intent=outline_intent,
+        model_policy=model_policy,
         active_time_limit_seconds=int(resources["active_seconds"]) if resources else 2700,
     )
     snapshot = harness_store.get_runtime_snapshot(str(task["task_id"]))
@@ -538,6 +584,11 @@ def run_research_work_item(
         raise RecoveryPlanError("Research adapter requires a research WorkItem")
     if execution._research_started:
         raise RecoveryPlanError("Research adapter already started in this Attempt")
+    revision = harness_store.get_current_revision(execution.identity.task_id)
+    if revision["manifest"].get("artifact_type") == "system_outline":
+        return _run_system_curriculum_research(
+            execution, owner_token, topic=topic, context=context,
+        )
     if execution.work_plan.get("decision") == "review_only":
         execution._research_started = True
         return WorkItemResult(value=review_saved_research_candidate(
@@ -575,6 +626,83 @@ def run_research_work_item(
         material=material,
     )
     return WorkItemResult(value=acceptance)
+
+
+def _run_system_curriculum_research(
+    execution: HarnessExecution, owner_token: str, *, topic: str, context: dict[str, Any],
+) -> WorkItemResult:
+    """Admit only an independent report with a complete, source-bound review."""
+    from app.agent.curriculum_research import claims
+    from app.agent.research import research_system_curriculum
+    from app.core.artifacts import atomic_json
+    from app.services.harness_outline_research import CurriculumCheckpoint, validate_report
+    from app.services.harness_reports import (
+        build_stage_admission_report,
+        persist_stage_admission_report,
+        required_gate_codes,
+    )
+
+    execution._research_started = True
+    revision = harness_store.get_current_revision(execution.identity.task_id)
+    intent = revision["manifest"].get("outline_intent")
+    if not isinstance(intent, dict) or intent.get("topic") != topic:
+        raise RecoveryPlanError("system curriculum intent is missing or changed")
+    checkpoint = CurriculumCheckpoint(execution.identity, owner_token, execution.work_plan, context)
+    try:
+        state = research_system_curriculum(intent, checkpoint=checkpoint)
+    except Exception as error:
+        import traceback
+
+        from app.core.deadline import DeadlineExceeded
+        from app.core.llm import describe_call_error
+        diagnostic = describe_call_error(error)
+        if (not isinstance(error, (ValueError, OSError, BudgetExceeded, DeadlineExceeded))
+                and diagnostic is None):
+            raise
+        traceback.print_exc()
+        reason = ("shared_resource_exhausted" if isinstance(error, BudgetExceeded) else
+                  "upstream_unavailable" if diagnostic or isinstance(error, DeadlineExceeded) else
+                  "no_progress" if "no_progress:" in str(error) else
+                  "review_incomplete" if checkpoint.state.get("report") else "tool_protocol_error")
+        return WorkItemResult(value={"issues": checkpoint.state["issues"]}, outcome="blocked",
+            terminal={"reason_code": reason, "stop_code": reason,
+                      "error_type": type(error).__name__,
+                      "error_message": str(error)[:2000]})
+    if state["phase"] != "completed":
+        return WorkItemResult(value={"issues": state["issues"]}, outcome="blocked",
+            terminal={"reason_code": "curriculum_research_incomplete",
+                      "stop_code": "local_resource_exhausted"})
+    errors = validate_report(state["report"], state, intent)
+    if errors:
+        raise RecoveryPlanError("curriculum research deterministic validation failed")
+    artifact = {"artifact_type": "curriculum_research", "intent_hash": digest(intent),
+                "report": state["report"], "report_hash": state["report_hash"],
+                "source_snapshots": state["pages"], "excerpts": state["excerpts"],
+                "research_context": context}
+    artifact_ref = _attempt_artifact_ref(execution.identity)
+    artifact_path = _safe_artifact_path(harness_store._ARTIFACT_ROOT, artifact_ref)
+    atomic_json(artifact_path, artifact, expected_hash="missing", before_commit=checkpoint.guard)
+    candidate_hash = file_hash(artifact_path)
+    all_claims = claims(state, intent)
+    report = build_stage_admission_report(stage="curriculum_research",
+        candidate_hash=candidate_hash, context_hash=digest(context),
+        material_hash=digest(state["pages"]), gates=[
+            {"id": code, "code": code, "input_hash": digest(artifact), "result": "passed"}
+            for code in sorted(required_gate_codes("curriculum_research"))],
+        review_status="passed", claims=all_claims, review=state["review"])
+    if report["admission_status"] != "passed":
+        raise RecoveryPlanError("curriculum research complete admission report blocked")
+    report_path = persist_stage_admission_report(harness_store._ARTIFACT_ROOT, report,
+                                                before_commit=checkpoint.guard)
+    harness_store.save_candidate(attempt_id=execution.identity.attempt_id, owner_token=owner_token,
+        artifact_ref=artifact_ref, artifact_hash=candidate_hash)
+    accepted = harness_store.accept_candidate(attempt_id=execution.identity.attempt_id,
+        owner_token=owner_token, gate_passed=True, gate_report_hash=report["report_hash"],
+        gate_candidate_hash=candidate_hash, semantic_verdict="supported",
+        review_report_hash=report["semantic_review"]["record_hash"],
+        reviewed_candidate_hash=candidate_hash)
+    return WorkItemResult(value={"work_item": accepted, "candidate_hash": candidate_hash,
+        "admission_report_hash": report["report_hash"], "admission_report_path": report_path})
 
 
 def _plan_material(
@@ -1605,8 +1733,21 @@ def _contract_is_valid(task: dict[str, Any], revision: dict[str, Any]) -> bool:
         require_approved_contract(contract)
         contract_hash = contract_digest(contract)
         manifest = revision.get("manifest")
-        if isinstance(manifest, dict):
-            validate_execution_policy(manifest.get("execution_policy"))
+        if not isinstance(manifest, dict):
+            return False
+        validate_execution_policy(manifest.get("execution_policy"))
+        artifact_type = manifest.get("artifact_type", "course")
+        if artifact_type == "system_outline":
+            from app.core.harness_resources import HY4_AUTONOMY, OUTLINE_MODEL_POLICY
+            from app.schemas.outline_harness import OutlineIntent, OutlineModelPolicy
+
+            if (manifest.get("resource_policy") != HY4_AUTONOMY
+                    or manifest.get("model_policy") != OUTLINE_MODEL_POLICY):
+                return False
+            OutlineIntent.model_validate(manifest.get("outline_intent"))
+            OutlineModelPolicy.model_validate(manifest.get("model_policy"))
+        elif artifact_type != "course":
+            return False
         return (
             contract.contract_id == task.get("contract_id")
             and contract.version == task.get("contract_version")
@@ -1615,7 +1756,8 @@ def _contract_is_valid(task: dict[str, Any], revision: dict[str, Any]) -> bool:
             and isinstance(manifest, dict)
             and manifest.get("prep_review_retry_policy") in (None, PREP_REVIEW_RETRY_POLICY)
             and manifest.get("research_format_policy") in (None, RESEARCH_FORMAT_POLICY)
-            and (manifest.get("resource_policy") is None
+            and (artifact_type == "system_outline"
+                 or manifest.get("resource_policy") is None
                  or manifest["resource_policy"] == resource_policy())
             and manifest.get("contract_id") == contract.contract_id
             and manifest.get("contract_version") == contract.version
@@ -1867,6 +2009,22 @@ def _local_prep_resources(snapshot: dict[str, Any]) -> dict[str, Any]:
     return resource
 
 
+def _outline_local_resources(snapshot: dict[str, Any]) -> dict[str, Any]:
+    """Outline runs do not consume the legacy Prep local budget.
+
+    Keep only the file identity needed by the common recovery CAS check; the
+    100/112/4M Prep projection is deliberately not exposed for outline work.
+    """
+    scope = (snapshot["task"]["task_id"], snapshot["revision"]["revision_id"])
+    path = prep_local_budget_path(scope)
+    return {
+        "fingerprint": file_hash(path),
+        "scope": {"task_id": scope[0], "revision_id": scope[1]},
+        "disabled": True,
+        "reason": "system_outline_uses_shared_harness_budget_only",
+    }
+
+
 def _work_item_decisions(
     work_items: list[dict[str, Any]], *, inspection_reason: str | None,
 ) -> list[dict[str, Any]]:
@@ -1937,6 +2095,8 @@ def _work_item_decisions(
             decision, reason = "inspect", "work_item_owner_unknown"
         else:
             decision, reason = "inspect", "work_item_status_unknown"
+        if item.get("domain_unavailable"):
+            decision, reason = "blocked", "curriculum_stage_not_implemented"
         local = item.get("local_resources")
         if (decision in {"revise", "review_only"} and isinstance(local, dict)
                 and local.get("blocking_reason")):
@@ -2200,7 +2360,11 @@ def preview_recovery_plan(
     """Load read-only entity/ledger snapshots; this function never claims or writes."""
     snapshot = enrich_plan_snapshot(
         enrich_research_snapshot(harness_store.get_runtime_snapshot(task_id)))
-    snapshot["local_budget"] = _local_prep_resources(snapshot)
+    snapshot["local_budget"] = (
+        _outline_local_resources(snapshot)
+        if snapshot["revision"]["manifest"].get("artifact_type") == "system_outline"
+        else _local_prep_resources(snapshot)
+    )
     budget = snapshot["task"].get("active_budget_run")
     ledger: dict[str, Any] | None = None
     ledger_error: str | None = None
@@ -2273,7 +2437,8 @@ class HarnessExecution:
                 raise RecoveryPlanError("Prep review policy changed after claim")
             self._stack.enter_context(
                 harness_budget_context(self.ledger, identity=self.identity,
-                    prep_review_policy=revision["manifest"].get("prep_review_retry_policy"))
+                    prep_review_policy=revision["manifest"].get("prep_review_retry_policy"),
+                    model_policy=revision["manifest"].get("model_policy"))
             )
             self._stack.enter_context(source_access(
                 validate_execution_policy(revision["manifest"].get("execution_policy"))))
@@ -2591,7 +2756,10 @@ def attach_harness_execution(
     if file_hash(local_path) != (plan.get("local_budget") or {}).get("fingerprint"):
         raise RecoveryPlanError("Handoff local budget state changed")
     original = {item["work_item_id"]: item for item in plan["work_items"]}
-    _local_prep_resources(snapshot)
+    if snapshot["revision"]["manifest"].get("artifact_type") == "system_outline":
+        _outline_local_resources(snapshot)
+    else:
+        _local_prep_resources(snapshot)
     attached_work = next(item for item in snapshot["work_items"]
                          if item["work_item_id"] == attempt["work_item_id"])
     if (attached_work.get("local_resources")
