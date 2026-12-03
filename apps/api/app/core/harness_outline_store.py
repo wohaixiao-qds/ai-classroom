@@ -69,6 +69,58 @@ def _research(connection: sqlite3.Connection, revision_id: str) -> sqlite3.Row:
     return cast(sqlite3.Row, work)
 
 
+def _verify_delivery_receipt(
+    connection: sqlite3.Connection,
+    *,
+    revision: dict[str, Any],
+    producer: sqlite3.Row,
+    research: sqlite3.Row,
+    raw_candidate: bytes,
+    receipt: dict[str, Any],
+    settling_attempt_id: str | None = None,
+) -> sqlite3.Row:
+    producer_attempt_id = receipt.get("producer_attempt_id")
+    attempt = (
+        connection.execute(
+            "SELECT * FROM harness_attempts WHERE attempt_id=?", (producer_attempt_id,)
+        ).fetchone()
+        if isinstance(producer_attempt_id, str) and producer_attempt_id
+        else None
+    )
+    expected_ref = (
+        f"{revision['task_id']}/{producer['revision_id']}/"
+        f"{producer['work_item_id']}/{producer_attempt_id}.json"
+    )
+    candidate = json.loads(raw_candidate)
+    if (
+        receipt.get("protocol") != PROTOCOL
+        or receipt.get("structural_gate") != "passed"
+        or receipt.get("quality_accepted") is not False
+        or attempt is None
+        or attempt["task_id"] != receipt.get("task_id")
+        or attempt["revision_id"] != receipt.get("revision_id")
+        or attempt["work_item_id"] != receipt.get("work_item_id")
+        or attempt["task_id"] != revision["task_id"]
+        or attempt["revision_id"] != producer["revision_id"]
+        or attempt["work_item_id"] != producer["work_item_id"]
+        or producer["candidate_ref"] != expected_ref
+        or not (
+            attempt["status"] in {"succeeded", "interrupted"}
+            or attempt["status"] == "running"
+            and attempt["attempt_id"] == settling_attempt_id
+        )
+        or receipt.get("input_fingerprint") != producer["input_fingerprint"]
+        or receipt.get("candidate_hash") != producer["candidate_hash"]
+        or receipt.get("research_candidate_hash") != research["accepted_hash"]
+        or receipt.get("intent_hash") != digest(revision["manifest"]["outline_intent"])
+        or candidate.get("inputs") != receipt.get("inputs")
+        or not isinstance(receipt.get("inputs"), dict)
+        or receipt["inputs"].get("research_candidate_hash") != research["accepted_hash"]
+    ):
+        raise store.HarnessValidationError("outline immutable delivery binding changed")
+    return cast(sqlite3.Row, attempt)
+
+
 def delivery(
     connection: sqlite3.Connection, producer: sqlite3.Row, *, settling_attempt_id: str | None = None
 ) -> dict[str, Any]:
@@ -88,28 +140,15 @@ def delivery(
             producer["candidate_ref"] + ".delivery.json", producer["gate_report_hash"]
         )
     )
-    attempt = connection.execute(
-        "SELECT * FROM harness_attempts WHERE attempt_id=?", (receipt.get("producer_attempt_id"),)
-    ).fetchone()
-    if (
-        receipt.get("protocol") != PROTOCOL
-        or attempt is None
-        or attempt["work_item_id"] != producer["work_item_id"]
-        or not (
-            attempt["status"] == "succeeded"
-            or attempt["status"] == "running"
-            and attempt["attempt_id"] == settling_attempt_id
-        )
-        or receipt.get("task_id") != revision["task_id"]
-        or receipt.get("revision_id") != producer["revision_id"]
-        or receipt.get("input_fingerprint") != producer["input_fingerprint"]
-        or receipt.get("candidate_hash") != producer["candidate_hash"]
-        or receipt.get("research_candidate_hash") != research["accepted_hash"]
-        or receipt.get("intent_hash") != digest(revision["manifest"]["outline_intent"])
-        or json.loads(raw).get("inputs") != receipt.get("inputs")
-        or receipt["inputs"].get("research_candidate_hash") != research["accepted_hash"]
-    ):
-        raise store.HarnessValidationError("outline immutable delivery binding changed")
+    _verify_delivery_receipt(
+        connection,
+        revision=revision,
+        producer=producer,
+        research=research,
+        raw_candidate=raw,
+        receipt=receipt,
+        settling_attempt_id=settling_attempt_id,
+    )
     return cast(dict[str, Any], receipt)
 
 
@@ -150,29 +189,65 @@ def deliver(*, attempt_id: str, owner_token: str) -> dict[str, Any]:
             "inputs"
         ]["intent_hash"] != digest(revision["manifest"]["outline_intent"]):
             raise store.HarnessConflict("outline producer inputs changed")
-        receipt = {
-            "protocol": PROTOCOL,
-            "task_id": task["task_id"],
-            "revision_id": work["revision_id"],
-            "producer_attempt_id": attempt_id,
-            "work_item_id": work["work_item_id"],
-            "input_fingerprint": work["input_fingerprint"],
-            "candidate_hash": work["candidate_hash"],
-            "inputs": artifact["inputs"],
-            "research_candidate_hash": research["accepted_hash"],
-            "intent_hash": digest(revision["manifest"]["outline_intent"]),
-            "structural_gate": "passed",
-            "quality_accepted": False,
-        }
         path = store._ARTIFACT_ROOT / (work["candidate_ref"] + ".delivery.json")
-        atomic_json(path, receipt, expected_hash="missing")
+        if path.exists():
+            # A prior worker may have durably written the receipt before its
+            # SQL transition committed.  Reuse those exact bytes; never
+            # replace the producer identity or overwrite the CAS artifact.
+            receipt = json.loads(path.read_bytes())
+            receipt_hash = file_hash(path)
+            if receipt.get("task_id") != task["task_id"]:
+                raise store.HarnessConflict("outline delivery receipt task identity changed")
+            _verify_delivery_receipt(
+                connection,
+                revision=revision,
+                producer=work,
+                research=research,
+                raw_candidate=store._verify_artifact(work["candidate_ref"], work["candidate_hash"]),
+                receipt=receipt,
+                settling_attempt_id=attempt_id,
+            )
+        else:
+            expected_candidate_ref = (
+                f"{task['task_id']}/{work['revision_id']}/"
+                f"{work['work_item_id']}/{attempt_id}.json"
+            )
+            if work["candidate_ref"] != expected_candidate_ref:
+                raise store.HarnessConflict(
+                    "outline candidate is not owned by the delivery attempt"
+                )
+            receipt = {
+                "protocol": PROTOCOL,
+                "task_id": task["task_id"],
+                "revision_id": work["revision_id"],
+                "producer_attempt_id": attempt_id,
+                "work_item_id": work["work_item_id"],
+                "input_fingerprint": work["input_fingerprint"],
+                "candidate_hash": work["candidate_hash"],
+                "inputs": artifact["inputs"],
+                "research_candidate_hash": research["accepted_hash"],
+                "intent_hash": digest(revision["manifest"]["outline_intent"]),
+                "structural_gate": "passed",
+                "quality_accepted": False,
+            }
+            _verify_delivery_receipt(
+                connection,
+                revision=revision,
+                producer=work,
+                research=research,
+                raw_candidate=store._verify_artifact(work["candidate_ref"], work["candidate_hash"]),
+                receipt=receipt,
+                settling_attempt_id=attempt_id,
+            )
+            atomic_json(path, receipt, expected_hash="missing")
+            receipt_hash = file_hash(path)
         connection.execute(
             "UPDATE harness_work_items SET status='awaiting_review',"
             "gate_passed=1,gate_report_hash=?,updated_at=? WHERE work_item_id=? "
             "AND status='candidate_saved'",
-            (file_hash(path), store._now(), work["work_item_id"]),
+            (receipt_hash, store._now(), work["work_item_id"]),
         )
-        return receipt
+        return cast(dict[str, Any], receipt)
 
 
 def read_inputs(*, attempt_id: str, owner_token: str) -> tuple[dict[str, Any], dict[str, Any]]:

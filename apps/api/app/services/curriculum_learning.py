@@ -259,28 +259,70 @@ def archive_outline_success(task_id: str, attempt_id: str) -> dict[str, Any]:
     attempt = next(a for a in snapshot["attempts"] if a["attempt_id"] == attempt_id)
     work = next(w for w in snapshot["work_items"] if w["work_item_id"] == attempt["work_item_id"])
     latest = store.read_latest_checkpoint(work["work_item_id"])
+    attempt_checkpoint = (
+        latest
+        if latest is not None and latest["envelope"]["binding"]["attempt_id"] == attempt_id
+        else None
+    )
+    delivery_receipt: dict[str, Any] | None = None
+    if (work["work_key"] == "outline_compose" and attempt_checkpoint is None
+            and work["status"] == "awaiting_review"):
+        # A delivery-only recovery has a durable receipt but no checkpoint for
+        # the recovery Attempt.  Treat the receipt as the immutable delivery
+        # fact; never manufacture a checkpoint for archival purposes.
+        with store._read_connection() as connection:
+            row = connection.execute(
+                "SELECT * FROM harness_work_items WHERE work_item_id=?",
+                (work["work_item_id"],),
+            ).fetchone()
+            if row is None:
+                raise ValueError("outline delivery WorkItem disappeared during archival")
+            from app.core.harness_outline_store import delivery
+
+            delivery_receipt = delivery(connection, row)
+            if delivery_receipt["producer_attempt_id"] == attempt_id:
+                raise ValueError(
+                    "delivery-only archive is limited to a recovered non-producer Attempt"
+                )
     if (work["work_key"] not in {"outline_compose", "outline_review"}
-            or attempt["status"] != "succeeded" or latest is None
-            or latest["envelope"]["binding"]["attempt_id"] != attempt_id
+            or attempt["status"] != "succeeded"
+            or (attempt_checkpoint is None and delivery_receipt is None)
             or work["status"] not in {"awaiting_review", "accepted"}):
         raise ValueError("no sealed outline delivery/review success to archive")
+    if attempt_checkpoint is None and delivery_receipt is None:
+        raise ValueError("delivery-only outline archive requires its immutable receipt")
     store._verify_artifact(work["candidate_ref"], work["candidate_hash"])
     folder = (Path(store._ARTIFACT_ROOT) / task_id / attempt["revision_id"]
               / work["work_item_id"] / "episodes" / attempt_id)
     index = folder / "learning.json"
     if index.exists():
         return dict(json.loads(index.read_bytes()))
-    state = latest["envelope"]["state"]
+    state = attempt_checkpoint["envelope"]["state"] if attempt_checkpoint is not None else {}
     ledger_path = (settings.data_dir / "harness-ledgers" / task_id
                    / f"{attempt['budget_run_id']}.json")
     ledger = json.loads(ledger_path.read_bytes())
     facts = [f"节点={work['work_key']}；结算=succeeded；成果状态={work['status']}",
         "编排交付不等于质量接受；独立审查通过不等于用户确认或单课契约映射完成",
-        f"累计作者轮次={state['turns']}/{state['turn_limit']}；候选={work['candidate_hash']}"]
-    episode = {"schema_version": 1, "origin": latest["envelope"]["binding"],
+        f"累计作者轮次={state.get('turns', 'unknown')}/"
+        f"{state.get('turn_limit', 'unknown')}；候选={work['candidate_hash']}"]
+    if attempt_checkpoint is not None:
+        origin = attempt_checkpoint["envelope"]["binding"]
+    else:
+        if delivery_receipt is None:
+            raise ValueError("delivery-only outline archive lost its immutable receipt")
+        origin = {
+            "task_id": task_id,
+            "revision_id": attempt["revision_id"],
+            "work_item_id": work["work_item_id"],
+            "attempt_id": attempt_id,
+            "delivery_producer_attempt_id": delivery_receipt["producer_attempt_id"],
+            "delivery_hash": work["gate_report_hash"],
+        }
+    episode = {"schema_version": 1, "origin": origin,
         "business_outcome": "succeeded", "attempt_settlement": attempt, "facts": facts,
         "candidate_hash": work["candidate_hash"], "accepted_hash": work["accepted_hash"],
         "review_report_hash": work["review_report_hash"],
+        "delivery_receipt": delivery_receipt,
         "recalled_lessons": state.get("recalled_lessons", []),
         "observations": state.get("react_observations", []),
         "request_receipts": [r for r in ledger["attempts"] if (r.get("execution") or {}).get(
@@ -290,6 +332,22 @@ def archive_outline_success(task_id: str, attempt_id: str) -> dict[str, Any]:
         if store.get_attempt(attempt_id) != attempt or store.read_latest_checkpoint(
                 work["work_item_id"]) != latest:
             raise ValueError("outline settled episode changed during archival")
+        if delivery_receipt is not None:
+            with store._read_connection() as connection:
+                row = connection.execute(
+                    "SELECT * FROM harness_work_items WHERE work_item_id=?",
+                    (work["work_item_id"],),
+                ).fetchone()
+                if row is None:
+                    raise ValueError("outline delivery WorkItem disappeared during archival")
+                from app.core.harness_outline_store import delivery
+
+                if (row["candidate_ref"] != work["candidate_ref"]
+                        or row["candidate_hash"] != work["candidate_hash"]
+                        or row["status"] != work["status"]
+                        or row["gate_report_hash"] != work["gate_report_hash"]
+                        or delivery(connection, row) != delivery_receipt):
+                    raise ValueError("outline delivery receipt changed during archival")
 
     episode_hash = _write_once(folder / "episode.json", episode, guard)
     learning = {"status": "not_needed", "facts": facts, "hypotheses": [], "lesson_ids": [],
