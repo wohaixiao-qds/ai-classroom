@@ -2606,6 +2606,7 @@ export interface components {
             outline_candidate?: components["schemas"]["OutlineCandidateView"] | null;
             /** Outline Candidate Error */
             outline_candidate_error?: string | null;
+            outline_contract_mapping?: components["schemas"]["SystemOutlineContractMappingView"] | null;
         };
         /** HarnessTaskSummary */
         HarnessTaskSummary: {
@@ -4057,6 +4058,94 @@ export interface components {
             version_conditions: string[];
             /** Known Gaps */
             known_gaps: string[];
+        };
+        /** SystemOutlineContractMappingView */
+        SystemOutlineContractMappingView: {
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "not_ready" | "blocked" | "complete";
+            /** Status Text */
+            status_text: string;
+            /** Task Id */
+            task_id: string;
+            /** Revision Id */
+            revision_id: string;
+            /** Intent Hash */
+            intent_hash: string;
+            /** Research Candidate Hash */
+            research_candidate_hash: string | null;
+            /** Research Report Hash */
+            research_report_hash: string | null;
+            /** Outline Hash */
+            outline_hash: string | null;
+            /** Compose Candidate Hash */
+            compose_candidate_hash: string | null;
+            /** Review Candidate Hash */
+            review_candidate_hash: string | null;
+            /** Mapping Rules Version */
+            mapping_rules_version: string;
+            /** Mapping Rules Hash */
+            mapping_rules_hash: string;
+            /** Issues */
+            issues?: string[];
+            /** Contracts */
+            contracts?: components["schemas"]["SystemOutlineCourseContract"][];
+        };
+        /** SystemOutlineContractProvenance */
+        SystemOutlineContractProvenance: {
+            /** Task Id */
+            task_id: string;
+            /** Revision Id */
+            revision_id: string;
+            /** Node Id */
+            node_id: string;
+            /** Parent Id */
+            parent_id: string | null;
+            /** Requirement Ids */
+            requirement_ids: string[];
+            /** Prerequisite Course Ids */
+            prerequisite_course_ids: string[];
+            /** Source Ids */
+            source_ids: string[];
+            /** Operation Ids */
+            operation_ids: string[];
+            /** Pass Criterion Ids */
+            pass_criterion_ids: string[];
+            /** Evidence Requirement Ids */
+            evidence_requirement_ids: string[];
+            /** Intent Hash */
+            intent_hash: string;
+            /** Research Candidate Hash */
+            research_candidate_hash: string;
+            /** Research Report Hash */
+            research_report_hash: string;
+            /** Outline Hash */
+            outline_hash: string;
+            /** Compose Candidate Hash */
+            compose_candidate_hash: string;
+            /** Review Candidate Hash */
+            review_candidate_hash: string;
+            /** Mapping Rules Version */
+            mapping_rules_version: string;
+            /** Mapping Rules Hash */
+            mapping_rules_hash: string;
+            /** Contract Hash */
+            contract_hash: string | null;
+        };
+        /** SystemOutlineCourseContract */
+        SystemOutlineCourseContract: {
+            /** Node Id */
+            node_id: string;
+            /** Title */
+            title: string;
+            contract: components["schemas"]["LearningContract"] | null;
+            /** Contract Hash */
+            contract_hash: string | null;
+            provenance: components["schemas"]["SystemOutlineContractProvenance"];
+            /** Field Errors */
+            field_errors?: string[];
         };
         /** TableBlock */
         TableBlock: {

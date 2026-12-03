@@ -366,8 +366,9 @@ def detail_task(task_id: str) -> dict[str, Any]:
             next_step = "系统课程大纲正在执行；已保存目录可读，查看实际阶段与具名反馈。"
         elif any(w["work_key"] == "outline_review" and w["status"] == "accepted"
                  for w in snapshot["work_items"]):
-            stop_code = "outline_contract_mapping_not_implemented"
-            next_step = "目录独立审查已通过；下一片补单课契约映射与用户审阅，本片不确认或生成正文。"
+            stop_code = "outline_contract_mapping_ready"
+            next_step = ("目录独立审查与单课契约映射已完成；可阅读交接摘要，"
+                         "下一片进行用户审阅确认，本片不确认或生成正文。")
         elif "continue" in capabilities:
             stop_code = None
             next_step = "可沿原报告、Task与共享预算继续大纲编排/独立审查/具名返修。"
@@ -399,6 +400,7 @@ def detail_task(task_id: str) -> dict[str, Any]:
         next_step = "工作项受阻；核对停止原因及契约，补证或建立新版本，不能自动唤醒。"
     curriculum_research, curriculum_error = None, None
     outline_candidate, outline_error = None, None
+    outline_contract_mapping = None
     if artifact_type == "system_outline":
         try:
             curriculum_research = outline_research_view(task_id)
@@ -411,6 +413,10 @@ def detail_task(task_id: str) -> dict[str, Any]:
             outline_candidate = view(task_id)
         except (ValueError, KeyError, store.HarnessValidationError) as error:
             outline_error = "大纲候选完整性未通过：" + str(error)[:500]
+        if outline_candidate and outline_candidate.get("outline"):
+            from app.services.system_outline_contracts import project
+
+            outline_contract_mapping = project(task_id)
     return {"task": task_view,
         "contract": task["contract"], "plan": plan, "work_items": work_views,
         "resources": _resources(task, plan), "capabilities": capabilities,
@@ -420,6 +426,7 @@ def detail_task(task_id: str) -> dict[str, Any]:
         "curriculum_research": curriculum_research,
         "curriculum_research_error": curriculum_error,
         "outline_candidate": outline_candidate, "outline_candidate_error": outline_error,
+        "outline_contract_mapping": outline_contract_mapping,
         "autonomy": _autonomy_view(snapshot),
         "execution_policy": snapshot["revision"]["manifest"].get("execution_policy"),
         "artifact_type": artifact_type,

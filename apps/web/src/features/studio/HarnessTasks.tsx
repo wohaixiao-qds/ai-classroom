@@ -144,7 +144,8 @@ function TaskDetail({ taskId, onChanged }: { taskId: string; onChanged: () => vo
     <TaskResult>
     <div className="studio-result-heading"><div><h2>{task.artifact_type === "system_outline" ? "学习大纲与生成进度" : "课程生成进度"}</h2><p className="mt-1 text-sm text-muted-foreground [overflow-wrap:anywhere]">{detail.outline_intent?.topic ?? task.goal}</p></div><Badge variant={task.status === "delivered" ? "success" : task.status === "blocked" || task.status === "failed" ? "warning" : "secondary"}>版本 {task.revision_no}</Badge></div>
     {task.artifact_type === "system_outline" && <OutlineStages detail={detail} />}
-    {detail.outline_candidate && <SystemOutline view={detail.outline_candidate} />}
+    {detail.outline_candidate && <SystemOutline view={detail.outline_candidate}
+      contractMapping={detail.outline_contract_mapping} />}
     {detail.outline_candidate_error && <p role="alert" className="text-sm text-destructive">{detail.outline_candidate_error}</p>}
     {task.artifact_type === "system_outline" && !detail.outline_candidate && <div className="studio-result-empty"><ListChecks size={28} aria-hidden="true" /><h3>学习目录正在这里形成</h3><p>真实候选保存后会展示完整目录，展开课程可查看目标、范围与研究依据。</p></div>}
     {task.artifact_type !== "system_outline" && <div className="grid min-w-0 gap-3 sm:grid-cols-2">

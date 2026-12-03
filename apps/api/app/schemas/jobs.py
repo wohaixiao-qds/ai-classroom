@@ -291,6 +291,55 @@ class HarnessTaskDetail(HarnessHTTPModel):
     curriculum_research_error: str | None = None
     outline_candidate: OutlineCandidateView | None = None
     outline_candidate_error: str | None = None
+    outline_contract_mapping: SystemOutlineContractMappingView | None = None
+
+
+class SystemOutlineContractProvenance(HarnessHTTPModel):
+    task_id: str
+    revision_id: str
+    node_id: str
+    parent_id: str | None
+    requirement_ids: list[str]
+    prerequisite_course_ids: list[str]
+    source_ids: list[str]
+    operation_ids: list[str]
+    pass_criterion_ids: list[str]
+    evidence_requirement_ids: list[str]
+    intent_hash: HarnessHash
+    research_candidate_hash: HarnessHash
+    research_report_hash: HarnessHash
+    outline_hash: HarnessHash
+    compose_candidate_hash: HarnessHash
+    review_candidate_hash: HarnessHash
+    mapping_rules_version: str
+    mapping_rules_hash: HarnessHash
+    contract_hash: HarnessHash | None
+
+
+class SystemOutlineCourseContract(HarnessHTTPModel):
+    node_id: str
+    title: str
+    contract: LearningContract | None
+    contract_hash: HarnessHash | None
+    provenance: SystemOutlineContractProvenance
+    field_errors: list[str] = Field(default_factory=list)
+
+
+class SystemOutlineContractMappingView(HarnessHTTPModel):
+    status: Literal["not_ready", "blocked", "complete"]
+    status_text: str
+    task_id: str
+    revision_id: str
+    intent_hash: HarnessHash
+    research_candidate_hash: HarnessHash | None
+    research_report_hash: HarnessHash | None
+    outline_hash: HarnessHash | None
+    compose_candidate_hash: HarnessHash | None
+    review_candidate_hash: HarnessHash | None
+    mapping_rules_version: str
+    mapping_rules_hash: HarnessHash
+    issues: list[str] = Field(default_factory=list)
+    contracts: list[SystemOutlineCourseContract] = Field(default_factory=list)
 
 
 class HarnessOperationResult(HarnessHTTPModel):
