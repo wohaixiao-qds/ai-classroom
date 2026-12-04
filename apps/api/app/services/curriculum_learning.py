@@ -28,6 +28,26 @@ class ReflectionDraft(HarnessSchema):
     not_applicable_when: str = Field(min_length=1, max_length=600)
 
 
+def validate_outline_next_action(
+    draft: dict[str, Any], *, agent: str, outline_hash: str | None,
+) -> dict[str, Any] | None:
+    """Correct a proposed action, never an archived episode or business candidate."""
+    if (agent != "outline_compose" or not outline_hash
+            or "submit_outline" not in draft["next_action"]):
+        return None
+    original = draft["next_action"]
+    draft["next_action"] = original.replace(
+        "submit_outline", f"patch_outline(expected_outline_hash={outline_hash})")
+    draft["next_action"] += (
+        "；无法形成有效补丁时提交repair_blocked（原因、缺失输入、下一合法动作）。")
+    if len(draft["next_action"]) > 1200:
+        draft["next_action"] = (
+            f"用patch_outline(expected_outline_hash={outline_hash})提交具名变化；"
+            "无法修改时提交repair_blocked，包含原因、缺失输入及下一合法动作。")
+    return {"reason": "existing_candidate_requires_patch_or_blocked",
+            "original_next_action": original, "outline_hash": outline_hash}
+
+
 def recall(*, agent: str = "curriculum_research") -> list[dict[str, Any]]:
     """Candidates are task data, never promoted to system rules without review."""
     rows = []
@@ -170,6 +190,10 @@ def finish(cp: Any, *, outcome: str, failure_code: str | None,
                 reflection.update(status="facts_only", diagnostic=type(exc).__name__)
         else:
             reflection["diagnostic"] = "resource_or_execution_boundary_no_model"
+        correction = validate_outline_next_action(
+            draft, agent=agent, outline_hash=state.get("outline_hash"))
+        if correction:
+            reflection["next_action_correction"] = correction
         lesson_id = _remember(origin, failure_code=failure_code or "unknown",
                               facts=facts, draft=draft, agent=agent)
         reflection.update(**draft, lesson_ids=[lesson_id])

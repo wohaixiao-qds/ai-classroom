@@ -1047,6 +1047,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/harness/tasks/{task_id}/outline-feedback-supplements": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Outline Feedback Supplement */
+        post: operations["outline_feedback_supplement_api_v1_harness_tasks__task_id__outline_feedback_supplements_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/harness/tasks/{task_id}/outline-preview": {
         parameters: {
             query?: never;
@@ -2642,6 +2659,7 @@ export interface components {
             outline_candidate_error?: string | null;
             outline_contract_mapping?: components["schemas"]["SystemOutlineContractMappingView"] | null;
             system_outline_preview?: components["schemas"]["SystemOutlinePreviewView"] | null;
+            outline_repair_feedback?: components["schemas"]["SystemOutlineRepairFeedbackView"] | null;
         };
         /** HarnessTaskSummary */
         HarnessTaskSummary: {
@@ -4184,6 +4202,66 @@ export interface components {
             /** Field Errors */
             field_errors?: string[];
         };
+        /** SystemOutlineFeedbackSupplement */
+        SystemOutlineFeedbackSupplement: {
+            /** Expected Revision Id */
+            expected_revision_id: string;
+            /** Expected Owner Epoch */
+            expected_owner_epoch: number;
+            /** Decision Id */
+            decision_id: string;
+            /** Expected Candidate Hash */
+            expected_candidate_hash: string;
+            /** Expected Policy Hash */
+            expected_policy_hash: string;
+            /** Added By */
+            added_by: string;
+            /** Conditions */
+            conditions: string[];
+            /** Idempotency Key */
+            idempotency_key: string;
+        };
+        /** SystemOutlineFeedbackSupplementRecord */
+        SystemOutlineFeedbackSupplementRecord: {
+            /** Supplement Id */
+            supplement_id: string;
+            /** Task Id */
+            task_id: string;
+            /** Revision Id */
+            revision_id: string;
+            /** Expected Revision Id */
+            expected_revision_id: string;
+            /** Expected Owner Epoch */
+            expected_owner_epoch: number;
+            /** Decision Id */
+            decision_id: string;
+            /** Expected Candidate Hash */
+            expected_candidate_hash: string;
+            /** Expected Policy Hash */
+            expected_policy_hash: string;
+            /** Added By */
+            added_by: string;
+            /** Conditions */
+            conditions: string[];
+            /** Created At */
+            created_at: string;
+            /** Request Hash */
+            request_hash: string;
+            /** Original Receipt Hash */
+            original_receipt_hash: string;
+        };
+        /** SystemOutlineFeedbackSupplementResult */
+        SystemOutlineFeedbackSupplementResult: {
+            /**
+             * Ok
+             * @default true
+             * @constant
+             */
+            ok: true;
+            /** Created */
+            created: boolean;
+            record: components["schemas"]["SystemOutlineFeedbackSupplementRecord"];
+        };
         /** SystemOutlinePreviewDecision */
         SystemOutlinePreviewDecision: {
             /** Expected Revision Id */
@@ -4266,6 +4344,28 @@ export interface components {
             decided_by?: string | null;
             /** Decision Reason */
             decision_reason?: string | null;
+        };
+        /** SystemOutlineRepairFeedbackView */
+        SystemOutlineRepairFeedbackView: {
+            /** Decision Id */
+            decision_id: string;
+            /** Reason */
+            reason: string;
+            /** Decided By */
+            decided_by: string;
+            feedback: components["schemas"]["SystemOutlineUserFeedback"];
+            /** Candidate Hash */
+            candidate_hash: string;
+            /** Expected Revision Id */
+            expected_revision_id: string;
+            /** Expected Owner Epoch */
+            expected_owner_epoch: number;
+            /** Expected Policy Hash */
+            expected_policy_hash: string;
+            /** Can Append */
+            can_append: boolean;
+            /** Supplements */
+            supplements: components["schemas"]["SystemOutlineFeedbackSupplementRecord"][];
         };
         /** SystemOutlineUserFeedback */
         SystemOutlineUserFeedback: {
@@ -6594,6 +6694,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HarnessOperationResult"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    outline_feedback_supplement_api_v1_harness_tasks__task_id__outline_feedback_supplements_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                task_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SystemOutlineFeedbackSupplement"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SystemOutlineFeedbackSupplementResult"];
                 };
             };
             /** @description Validation Error */

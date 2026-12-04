@@ -361,6 +361,13 @@ class OutlineRead(HarnessSchema):
     node_id: str | None = None
 
 
+class OutlineRepairBlocked(HarnessSchema):
+    expected_outline_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
+    reason: str = Field(min_length=1, max_length=1200)
+    missing_inputs: list[str] = Field(min_length=1, max_length=20)
+    next_legal_action: str = Field(min_length=1, max_length=1200)
+
+
 class OutlineFinding(HarnessSchema):
     issue_key: str = Field(min_length=1, max_length=160)
     node_id: str | None

@@ -35,6 +35,7 @@ from app.schemas.jobs import (
     HarnessReconcileRequest,
     HarnessRevisionRequest,
     HarnessTaskCreate,
+    SystemOutlineFeedbackSupplement,
     SystemOutlinePreviewDecision,
 )
 from app.schemas.outline_harness import (
@@ -206,6 +207,37 @@ def decide_system_outline_preview(
         )
     except (store.HarnessConflict, store.HarnessValidationError) as error:
         raise HarnessAPIError("outline_preview_decision_conflict", str(error)) from error
+
+
+def outline_repair_feedback(task_id: str) -> dict[str, Any] | None:
+    from app.services.system_outline import policy_hash
+
+    feedback = store.read_system_outline_feedback(task_id, include_resolved=True)
+    if feedback is None:
+        return None
+    snapshot = store.get_runtime_snapshot(task_id)
+    compose = next(w for w in snapshot["work_items"] if w["work_key"] == "outline_compose")
+    return {key: feedback[key] for key in (
+        "decision_id", "reason", "decided_by", "feedback", "candidate_hash", "supplements",
+    )} | {
+        "expected_revision_id": snapshot["revision"]["revision_id"],
+        "expected_owner_epoch": snapshot["task"]["owner_epoch"],
+        "expected_policy_hash": policy_hash(),
+        "can_append": (snapshot["task"]["owner_attempt_id"] is None
+                       and compose["status"] == "needs_revision"
+                       and compose["candidate_hash"] == feedback["candidate_hash"]
+                       and not feedback["supplements"]),
+    }
+
+
+def append_outline_feedback(
+    task_id: str, request: SystemOutlineFeedbackSupplement,
+) -> dict[str, Any]:
+    _require_system_outline_task(task_id)
+    try:
+        return store.append_system_outline_feedback(task_id=task_id, **request.model_dump())
+    except (store.HarnessConflict, store.HarnessValidationError) as error:
+        raise HarnessAPIError("outline_feedback_supplement_conflict", str(error)) from error
 
 
 def _research_view(work_items: list[dict[str, Any]]) -> dict[str, Any] | None:
@@ -487,6 +519,8 @@ def detail_task(task_id: str) -> dict[str, Any]:
         "outline_candidate": outline_candidate, "outline_candidate_error": outline_error,
         "outline_contract_mapping": outline_contract_mapping,
         "system_outline_preview": system_outline_preview_view,
+        "outline_repair_feedback": (outline_repair_feedback(task_id)
+            if artifact_type == "system_outline" else None),
         "autonomy": _autonomy_view(snapshot),
         "execution_policy": snapshot["revision"]["manifest"].get("execution_policy"),
         "artifact_type": artifact_type,

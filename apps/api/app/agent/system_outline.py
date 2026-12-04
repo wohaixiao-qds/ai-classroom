@@ -24,6 +24,7 @@ from app.schemas.outline_harness import (
     CurriculumRead,
     OutlinePatch,
     OutlineRead,
+    OutlineRepairBlocked,
     OutlineReviewItem,
     OutlineReviewResponse,
     OutlineSubmit,
@@ -47,9 +48,13 @@ course还须给出operations/pass_criteria/depth/prerequisites/evidence_requirem
 删除ID永不回收。重排须同时给完整reading_order。不得通过删必需目标/降低深度躲过审查。
 提交成功即交付待独立审查，不能自行宣布accepted。返修依据真实findings保持未改节点身份与字段。
 证据确实缺失则保留具体缺口，由独立审查合法回Research；不要自行联网。
+已有候选的返修必须用patch_outline产生实际变化；无法修改时单独调用repair_blocked，
+给出原因、缺失输入（无缺失则明确写明）及下一合法动作。只读不是返修完成，不能口头收笔。
 """
 REVIEW_PROMPT = """你是大纲的受控独立审查服务，无工具、无作者写入/确认/资源权限。
 只审程序checks，严格返回全部给定ID且不重复不增加，精确回显candidate_hash/input_hash/rules_version。
+user_feedback含原拒绝及不可变补充条件，在对应node/organization等既有checks中逐项核验，
+未满足时给具名finding，不得仅因作者自称已修正而通过；这些条件不改已确认定位或研究来源。
 每个node检查目标实质分配、范围/先修/衔接、概念/方法/经验安排、操作与验收合理性、来源适用。
 coverage检查必需目标是否实质由course承接；organization检查由确认起点到目标、主线/替代方案、
 排除范围和整体衔接/重复。这里验大纲安排，不要求提前交正文/完整代码或完整单课契约映射。
@@ -70,6 +75,7 @@ MODELS: dict[str, type[BaseModel]] = {
     "submit_outline": OutlineSubmit,
     "patch_outline": OutlinePatch,
     "read_snapshot": CurriculumRead,
+    "repair_blocked": OutlineRepairBlocked,
 }
 TOOLS = react_tools(
     [
@@ -79,6 +85,7 @@ TOOLS = react_tools(
             ("submit_outline", "首稿原子提交结构化大纲，返回实际生效ID；保存不等于接受"),
             ("patch_outline", "按稳定ID/预期hash类型化原子新增修改删除重排，失败整批0保存"),
             ("read_snapshot", "仅按范围/query回读本任务已接受来源，不联网或补造研究结论"),
+            ("repair_blocked", "已有候选无法返修时单独提交原因、缺失输入及下一合法动作；停止"),
         )
     ]
 )
@@ -90,6 +97,12 @@ def execute(cp: OutlineCheckpoint, name: str, args: Any) -> dict[str, Any]:
         raise ValueError("本编排阶段没有装配该工具")
     request = MODELS[name].model_validate(args, strict=True)
     state = cp.state
+    if isinstance(request, OutlineRepairBlocked):
+        if state["outline"] is None or request.expected_outline_hash != state["outline_hash"]:
+            raise ValueError("repair_blocked须绑定当前已有候选hash")
+        state["repair_blocked"] = request.model_dump(mode="json")
+        cp.persist()
+        return {"saved": False, "status": "repair_blocked", **state["repair_blocked"]}
     if isinstance(request, OutlineRead):
         node = next(
             (n for n in (state["outline"] or {}).get("nodes", []) if n["id"] == request.node_id),
@@ -169,6 +182,7 @@ def execute(cp: OutlineCheckpoint, name: str, args: Any) -> dict[str, Any]:
     changed_product = digest(outline) != state["outline_hash"]
     if changed_product:
         state.update(outline=outline, outline_hash=digest(outline), phase="submitted", issues=[])
+        state.pop("repair_blocked", None)
         state["tombstones"] = sorted(set(state["tombstones"]) | set(removed_ids))
         cp.persist()
     return {
@@ -215,6 +229,7 @@ def author_request(state: dict[str, Any], inputs: dict[str, Any]) -> dict[str, A
 
 def compose(cp: OutlineCheckpoint) -> dict[str, Any]:
     state = cp.state
+    repair_hash = state["outline_hash"]
     while state["turns"] < state["turn_limit"]:
         cp.guard()
         state["turns"] += 1
@@ -235,10 +250,13 @@ def compose(cp: OutlineCheckpoint) -> dict[str, Any]:
         calls = [b for b in response.content if b.type == "tool_use"]
         outputs = []
         changed = False
+        patched = False
         for call in calls:
             action: dict[str, str] = {}
             error = None
             try:
+                if call.name == "repair_blocked" and len(calls) != 1:
+                    raise ValueError("repair_blocked必须单独调用，不能与读取或补丁混合")
                 args, action = action_input(call.input)
                 result = run_tool_action(
                     call.name, partial(execute, cp, call.name, args), stage="outline_compose"
@@ -257,6 +275,7 @@ def compose(cp: OutlineCheckpoint) -> dict[str, Any]:
                     "next_action": "整批0保存，其他修改也未生效；修正具体字段后重交整个批次",
                 }
             changed |= result.get("saved") is True
+            patched |= call.name == "patch_outline" and result.get("saved") is True
             remember_observation(
                 state,
                 stage="outline_compose",
@@ -273,6 +292,16 @@ def compose(cp: OutlineCheckpoint) -> dict[str, Any]:
                     "is_error": bool(error),
                 }
             )
+        if repair_hash:
+            changed = patched and state["outline_hash"] != repair_hash
+        if repair_hash and not changed and not state.get("repair_blocked"):
+            outputs.append({
+                "type": "text",
+                "text": "返修未完成；只读/无变化计入no_progress。当前已有候选，只能用"
+                f"patch_outline(expected_outline_hash={state['outline_hash']})保存具名变化；"
+                "若无法修改，单独提交repair_blocked，包含原因、缺失输入与下一合法动作。"
+                "现有连续两轮无变化停止上限不变。",
+            })
         state["history"].extend(
             [
                 {
@@ -283,7 +312,7 @@ def compose(cp: OutlineCheckpoint) -> dict[str, Any]:
                 },
                 {
                     "role": "user",
-                    "content": outputs if calls else "请用已装配工具提交，不口头报完成",
+                    "content": outputs or "请用已装配工具提交，不口头报完成",
                 },
             ]
         )
@@ -292,7 +321,19 @@ def compose(cp: OutlineCheckpoint) -> dict[str, Any]:
         cp.persist()
         if changed:
             return state
+        if state.get("repair_blocked"):
+            raise ValueError("no_progress:repair_blocked:" + json.dumps(
+                state["repair_blocked"], ensure_ascii=False))
         if state["stagnant_turns"] >= 2:
+            if repair_hash:
+                state["repair_blocked"] = {
+                    "expected_outline_hash": state["outline_hash"],
+                    "reason": "连续两作者轮未通过patch_outline产生候选变化，按既定上限停止",
+                    "missing_inputs": ["模型未提交有效补丁或具名缺失输入，程序不推断缺失事实"],
+                    "next_legal_action": "保留blocked与计数，审阅工具反馈和停止原因后决定合法接续",
+                    "origin": "program_no_progress_guard",
+                }
+                cp.persist()
             raise ValueError("no_progress:连续两作者轮无候选变化，保留原候选与精确工具反馈")
     raise ValueError("local_resource_exhausted:outline作者累计轮次已用完，不暗补额度")
 
@@ -321,6 +362,7 @@ def review_request(
         "checks": pending,
         "inputs": inputs,
         "prior_findings": state.get("findings", []),
+        "user_feedback": state.get("user_feedback"),
         "compatible_reviews": [
             row["result"]
             for key, row in state["review_cache"].items()

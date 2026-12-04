@@ -83,6 +83,8 @@ function TaskDetail({ taskId, onChanged, onDetail, focusRequested, onFocused }: 
   const [outlineFeedbackField, setOutlineFeedbackField] = useState("overview");
   const [outlineFeedbackInstruction, setOutlineFeedbackInstruction] = useState("");
   const [outlineDecisionError, setOutlineDecisionError] = useState("");
+  const [supplementConditions, setSupplementConditions] = useState("");
+  const [supplementAddedBy, setSupplementAddedBy] = useState("");
   const [revisionPlan, setRevisionPlan] = useState<Plan | null>(null);
   const [operation, setOperation] = useState<{ kind: "new_budget" | "cancel" | "reconcile"; snapshot: Detail } | null>(null);
   const [operationError, setOperationError] = useState("");
@@ -177,6 +179,30 @@ function TaskDetail({ taskId, onChanged, onDetail, focusRequested, onFocused }: 
     setRevisionPlan(null);
   }
 
+  async function addOutlineSupplement() {
+    const feedback = detail?.outline_repair_feedback;
+    if (!feedback?.can_append || inFlight.current) return;
+    const body = {
+      expected_revision_id: feedback.expected_revision_id,
+      expected_owner_epoch: feedback.expected_owner_epoch,
+      decision_id: feedback.decision_id,
+      expected_candidate_hash: feedback.candidate_hash,
+      expected_policy_hash: feedback.expected_policy_hash,
+      added_by: supplementAddedBy.trim(),
+      conditions: supplementConditions.split("\n").map((line) => line.trim()).filter(Boolean),
+    };
+    inFlight.current = true; setBusy("outline-supplement"); setError(""); setNotice("");
+    try {
+      await harnessRequest<components["schemas"]["SystemOutlineFeedbackSupplementResult"]>(
+        requestPath(taskId, "/outline-feedback-supplements"),
+        jsonRequest({ ...body, idempotency_key: keyFor(body) }),
+      );
+      setNotice("补充验收条件已不可变地加入返修；可继续现有预算。");
+      setSupplementConditions(""); setSupplementAddedBy("");
+    } catch (cause) { setError(harnessErrorMessage(cause)); }
+    finally { inFlight.current = false; setBusy(null); void load(); onChanged(); }
+  }
+
   if (loading) return <TaskResult><p role="status" className="py-8 text-sm text-muted-foreground">正在读取运行详情与恢复计划…</p></TaskResult>;
   if (!detail) return <TaskResult><div className="space-y-3 py-8"><p role="alert" className="text-sm text-destructive [overflow-wrap:anywhere]">{loadError}</p><Button variant="outline" className="min-h-11" onClick={() => void load()}>重试详情</Button></div></TaskResult>;
   const { task, resources } = detail;
@@ -245,6 +271,22 @@ function TaskDetail({ taskId, onChanged, onDetail, focusRequested, onFocused }: 
       <dl className="grid gap-2 text-xs text-muted-foreground sm:grid-cols-2"><div><dt>大纲版本</dt><dd className="break-all font-mono">{outlinePreview.outline_hash}</dd></div><div><dt>审查报告</dt><dd className="break-all font-mono">{outlinePreview.review_report_hash}</dd></div><div><dt>契约映射</dt><dd className="break-all font-mono">{outlinePreview.contract_mapping_hash}</dd></div><div><dt>预览指纹</dt><dd className="break-all font-mono">{outlinePreview.preview_hash}</dd></div></dl>
       {outlinePreview.status === "ready" && <div className="flex flex-wrap gap-2"><Button className="min-h-11" disabled={busy !== null || !has("outline_decision")} onClick={() => openOutlineDecision("confirmed")}>确认此大纲版本</Button><Button variant="outline" className="min-h-11" disabled={busy !== null || !has("outline_decision")} onClick={() => openOutlineDecision("rejected")}>拒绝并提出具名意见</Button></div>}
       {decisionRecord}
+    </section>}
+    {detail.outline_repair_feedback && <section aria-label="拒绝与补充返修条件" className="mb-4 space-y-3 rounded-xl border border-border p-4 text-sm">
+      <h3 className="font-semibold">拒绝与补充返修条件</h3>
+      <p>原拒绝理由：{detail.outline_repair_feedback.reason}</p>
+      <p>原具名返修意见：{detail.outline_repair_feedback.feedback.instruction}</p>
+      <p className="text-muted-foreground">原拒绝及已加入的条件保留为不可编辑、不可删除的记录；补充不改变学习定位、调研成果或预算。</p>
+      {detail.outline_repair_feedback.supplements.map((record) => <div key={record.supplement_id} className="space-y-2 rounded-lg bg-muted/50 p-3">
+        <p>已加入返修 · {record.added_by} · {new Date(record.created_at).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai", hour12: false })}（北京时间）</p>
+        <ol className="list-decimal space-y-1 pl-5">{record.conditions.map((condition, index) => <li key={index}>{condition}</li>)}</ol>
+      </div>)}
+      {detail.outline_repair_feedback.can_append && <div className="space-y-2">
+        <p>已拒绝、待返修。开始返修前可明确加入一次补充验收条件，提交后不能修改。</p>
+        <label className="block space-y-1"><span>补充验收条件（每行一条）</span><Textarea value={supplementConditions} onChange={(event) => setSupplementConditions(event.target.value)} /></label>
+        <label className="block space-y-1"><span>补充人或授权说明</span><Input value={supplementAddedBy} onChange={(event) => setSupplementAddedBy(event.target.value)} /></label>
+        <Button disabled={busy !== null || !supplementConditions.trim() || !supplementAddedBy.trim()} onClick={() => void addOutlineSupplement()}>明确加入本次返修</Button>
+      </div>}
     </section>}
     {detail.outline_candidate && <SystemOutline view={detail.outline_candidate}
       contractMapping={detail.outline_contract_mapping} decisionStatus={outlinePreview?.status} />}

@@ -31,7 +31,7 @@ from app.schemas.harness import (
 
 _DB = settings.data_dir / "classroom.db"
 _ARTIFACT_ROOT = settings.data_dir / "harness-artifacts"
-_SCHEMA_VERSION = 4
+_SCHEMA_VERSION = 5
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
 _ACTIVE_TASK_STATUSES = (
     "awaiting_contract",
@@ -473,6 +473,33 @@ def initialize() -> None:
                 connection.execute(
                     "INSERT INTO harness_schema_migrations(version,applied_at) VALUES(?,?)",
                     (4, _now()),
+                )
+            if 5 not in applied:
+                connection.execute(
+                    """CREATE TABLE harness_outline_feedback_supplements (
+                        supplement_id TEXT PRIMARY KEY,
+                        task_id TEXT NOT NULL REFERENCES harness_tasks(task_id),
+                        revision_id TEXT NOT NULL REFERENCES harness_revisions(revision_id),
+                        decision_id TEXT NOT NULL
+                            REFERENCES harness_outline_preview_decisions(decision_id),
+                        idempotency_key TEXT NOT NULL,
+                        request_hash TEXT NOT NULL,
+                        request_json TEXT NOT NULL,
+                        original_receipt_hash TEXT NOT NULL,
+                        created_at TEXT NOT NULL,
+                        UNIQUE(task_id, idempotency_key),
+                        UNIQUE(decision_id)
+                    )"""
+                )
+                for operation in ("UPDATE", "DELETE"):
+                    connection.execute(
+                        f"CREATE TRIGGER outline_supplement_no_{operation.lower()} "
+                        f"BEFORE {operation} ON harness_outline_feedback_supplements "
+                        "BEGIN SELECT RAISE(ABORT, 'outline supplement is immutable'); END"
+                    )
+                connection.execute(
+                    "INSERT INTO harness_schema_migrations(version,applied_at) VALUES(?,?)",
+                    (5, _now()),
                 )
             connection.commit()
         except BaseException:
@@ -3565,6 +3592,24 @@ def read_system_outline_repair_handoff(
                 or report.get("candidate_hash") != receipt["candidate_hash"]
                 or report.get("input_hash") != digest(candidate["inputs"])):
             raise HarnessValidationError("outline user repair original bytes or input changed")
+        supplement = connection.execute(
+            "SELECT * FROM harness_outline_feedback_supplements WHERE decision_id=?",
+            (row["decision_id"],),
+        ).fetchone()
+        target_policy, receipt_hash = receipt["to_policy_hash"], digest(dict(row))
+        if supplement is not None:
+            request = json.loads(supplement["request_json"])
+            if (supplement["original_receipt_hash"] != receipt_hash
+                    or digest(request) != supplement["request_hash"]
+                    or request["expected_revision_id"] != revision["revision_id"]
+                    or request["decision_id"] != row["decision_id"]
+                    or request["expected_candidate_hash"] != receipt["candidate_hash"]
+                    or supplement["task_id"] != task_id
+                    or supplement["revision_id"] != revision["revision_id"]
+                    or not _is_sha256(request["expected_policy_hash"])):
+                raise HarnessValidationError("outline supplement binding changed")
+            target_policy = request["expected_policy_hash"]
+            receipt_hash = digest({"decision": dict(row), "supplement": dict(supplement)})
         return {
             "task_id": task_id, "revision_id": revision["revision_id"],
             "work_item_id": work_item_id, "budget_run_id": receipt["budget_run_id"],
@@ -3574,14 +3619,16 @@ def read_system_outline_repair_handoff(
                 "checkpoint_id", "artifact_ref", "artifact_hash",
             )},
             "from_policy_hash": root["from_policy_hash"],
-            "to_policy_hash": receipt["to_policy_hash"],
+            "to_policy_hash": target_policy,
             "state_hash": root["state_hash"], "context_hash": root["context_hash"],
-            "decision_id": row["decision_id"], "receipt_hash": digest(dict(row)),
+            "decision_id": row["decision_id"], "receipt_hash": receipt_hash,
             "candidate_hash": receipt["candidate_hash"], "preview_hash": row["preview_hash"],
         }
 
 
-def read_system_outline_feedback(task_id: str) -> dict[str, Any] | None:
+def read_system_outline_feedback(
+    task_id: str, *, include_resolved: bool = False,
+) -> dict[str, Any] | None:
     """Read named user feedback without creating model findings or checkpoints."""
     with _read_connection() as connection:
         task = _record_task(connection, task_id)
@@ -3598,13 +3645,125 @@ def read_system_outline_feedback(task_id: str) -> dict[str, Any] | None:
             (task["current_revision_id"],),
         ).fetchone()
         preview = json.loads(row["preview_json"])
-        if compose is None or (compose["status"] == "accepted"
+        if compose is None or (not include_resolved and compose["status"] == "accepted"
                                and compose["candidate_hash"] != preview["candidate_hash"]):
             return None
         return _outline_decision_record(row) | {
             "preview": {key: value for key, value in preview.items() if not key.startswith("_")},
             "reason": row["reason"], "decided_by": row["decided_by"],
+            "supplements": [_outline_supplement_record(item) for item in connection.execute(
+                "SELECT * FROM harness_outline_feedback_supplements WHERE decision_id=?",
+                (row["decision_id"],),
+            ).fetchall()],
         }
+
+
+def _outline_supplement_record(row: sqlite3.Row) -> dict[str, Any]:
+    return {"supplement_id": row["supplement_id"], "task_id": row["task_id"],
+            "revision_id": row["revision_id"], "created_at": row["created_at"],
+            "request_hash": row["request_hash"],
+            "original_receipt_hash": row["original_receipt_hash"],
+            **json.loads(row["request_json"])}
+
+
+def append_system_outline_feedback(
+    *, task_id: str, expected_revision_id: str, expected_owner_epoch: int,
+    decision_id: str, expected_candidate_hash: str, expected_policy_hash: str,
+    added_by: str, conditions: list[str], idempotency_key: str,
+) -> dict[str, Any]:
+    """One explicit immutable addition to a rejected version, before its repair begins."""
+    from app.services.system_outline import policy_hash
+
+    for value, name in ((task_id, "task_id"), (decision_id, "decision_id"),
+                        (added_by, "added_by"), (idempotency_key, "idempotency_key")):
+        _require_nonempty(value, name)
+    _require_sha256(expected_candidate_hash, "candidate_hash")
+    _require_sha256(expected_policy_hash, "policy_hash")
+    if not 1 <= len(conditions) <= 20:
+        raise HarnessValidationError("provide 1 to 20 supplemental acceptance conditions")
+    for condition in conditions:
+        _require_nonempty(condition, "acceptance condition")
+    request = {"expected_revision_id": expected_revision_id,
+               "expected_owner_epoch": expected_owner_epoch, "decision_id": decision_id,
+               "expected_candidate_hash": expected_candidate_hash,
+               "expected_policy_hash": expected_policy_hash,
+               "added_by": added_by, "conditions": conditions}
+    request_hash = digest(request)
+    with _Transaction() as connection:
+        prior = connection.execute(
+            "SELECT * FROM harness_outline_feedback_supplements "
+            "WHERE task_id=? AND idempotency_key=?", (task_id, idempotency_key),
+        ).fetchone()
+        if prior is not None:
+            if prior["request_hash"] != request_hash:
+                raise HarnessConflict("supplement idempotency key used for another payload")
+            return {"ok": True, "created": False, "record": _outline_supplement_record(prior)}
+        task = _record_task(connection, task_id)
+        if (task["current_revision_id"] != expected_revision_id
+                or task["owner_epoch"] != expected_owner_epoch
+                or task["owner_attempt_id"] is not None):
+            raise HarnessConflict("outline Revision or owner changed; refresh before supplementing")
+        decision = connection.execute(
+            "SELECT * FROM harness_outline_preview_decisions WHERE task_id=? AND revision_id=? "
+            "ORDER BY rowid DESC LIMIT 1", (task_id, expected_revision_id),
+        ).fetchone()
+        if (decision is None or decision["decision_id"] != decision_id
+                or decision["decision"] != "rejected"):
+            raise HarnessConflict("supplement requires the current original rejected decision")
+        preview = json.loads(decision["preview_json"])
+        if (preview["candidate_hash"] != expected_candidate_hash
+                or expected_policy_hash != policy_hash()):
+            raise HarnessConflict("outline candidate or policy changed; refresh first")
+        works = connection.execute(
+            "SELECT * FROM harness_work_items WHERE revision_id=? "
+            "AND work_key IN ('outline_compose','outline_review')", (expected_revision_id,),
+        ).fetchall()
+        for work in works:
+            # Verify the original immutable rejection and checkpoint bytes. This does not
+            # waive policy checks: only this new receipt authorizes the exact new policy.
+            root = read_system_outline_repair_handoff(task_id, work["work_item_id"],
+                                                     decision_id=decision_id)
+            latest = connection.execute(
+                "SELECT checkpoint_id FROM harness_checkpoints WHERE work_item_id=? "
+                "ORDER BY checkpoint_id DESC LIMIT 1", (work["work_item_id"],),
+            ).fetchone()
+            if (root is None or latest is None
+                    or latest["checkpoint_id"] != root["from_checkpoint"]["checkpoint_id"]
+                    or work["work_key"] == "outline_compose"
+                    and (work["status"] != "needs_revision"
+                         or work["candidate_hash"] != expected_candidate_hash)):
+                raise HarnessConflict("add supplement before the rejected candidate repair")
+        if len(works) != 2:
+            raise HarnessValidationError("outline repair roles are incomplete")
+        supplement_id, now = uuid.uuid4().hex, _now()
+        connection.execute(
+            "INSERT INTO harness_outline_feedback_supplements VALUES(?,?,?,?,?,?,?,?,?)",
+            (supplement_id, task_id, expected_revision_id, decision_id, idempotency_key,
+             request_hash, _json(request), digest(dict(decision)), now),
+        )
+        for key, status in (("outline_compose", "needs_revision"),
+                            ("outline_review", "retry_wait"), ("outline_preview", "pending")):
+            connection.execute(
+                "UPDATE harness_work_items SET status=?,accepted_ref=NULL,accepted_hash=NULL,"
+                "gate_report_hash=NULL,gate_passed=NULL,review_report_hash=NULL,"
+                "semantic_verdict=NULL,block_reason=?,updated_at=? "
+                "WHERE revision_id=? AND work_key=?",
+                (status, "user_outline_feedback:" + decision_id, now, expected_revision_id, key),
+            )
+        updated = connection.execute(
+            "UPDATE harness_tasks SET status='running',owner_epoch=owner_epoch+1,updated_at=? "
+            "WHERE task_id=? AND current_revision_id=? AND owner_epoch=? "
+            "AND owner_attempt_id IS NULL",
+            (now, task_id, expected_revision_id, expected_owner_epoch),
+        )
+        if updated.rowcount != 1:
+            raise HarnessConflict("Task changed while adding outline supplement")
+        row = connection.execute(
+            "SELECT * FROM harness_outline_feedback_supplements WHERE supplement_id=?",
+            (supplement_id,),
+        ).fetchone()
+        assert row is not None
+        return {"ok": True, "created": True, "record": _outline_supplement_record(row)}
 
 
 def _system_outline_preview_identity(

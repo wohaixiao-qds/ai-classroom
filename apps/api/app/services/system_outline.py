@@ -387,8 +387,8 @@ def stage_state(
             "stagnant_turns": 0,
         }
     )
+    state["user_feedback"] = store.read_system_outline_feedback(snapshot["task"]["task_id"])
     if work["work_key"] == "outline_compose":
-        state["user_feedback"] = store.read_system_outline_feedback(snapshot["task"]["task_id"])
         reviewer = next(w for w in snapshot["work_items"] if w["work_key"] == "outline_review")
         prior = store.read_latest_checkpoint(reviewer["work_item_id"])
         if prior and prior["envelope"]["state"].get("findings"):

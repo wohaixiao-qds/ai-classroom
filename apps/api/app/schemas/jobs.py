@@ -210,6 +210,50 @@ class SystemOutlinePreviewDecision(HarnessHTTPModel):
     feedback: SystemOutlineUserFeedback | None = None
 
 
+class SystemOutlineFeedbackSupplement(HarnessCancelRequest):
+    decision_id: HarnessKey
+    expected_candidate_hash: HarnessHash
+    expected_policy_hash: HarnessHash
+    added_by: HarnessText
+    conditions: list[HarnessText] = Field(min_length=1, max_length=20)
+    idempotency_key: HarnessKey
+
+
+class SystemOutlineFeedbackSupplementRecord(HarnessHTTPModel):
+    supplement_id: str
+    task_id: str
+    revision_id: str
+    expected_revision_id: str
+    expected_owner_epoch: int
+    decision_id: str
+    expected_candidate_hash: HarnessHash
+    expected_policy_hash: HarnessHash
+    added_by: str
+    conditions: list[str]
+    created_at: str
+    request_hash: HarnessHash
+    original_receipt_hash: HarnessHash
+
+
+class SystemOutlineFeedbackSupplementResult(HarnessHTTPModel):
+    ok: Literal[True] = True
+    created: bool
+    record: SystemOutlineFeedbackSupplementRecord
+
+
+class SystemOutlineRepairFeedbackView(HarnessHTTPModel):
+    decision_id: str
+    reason: str
+    decided_by: str
+    feedback: SystemOutlineUserFeedback
+    candidate_hash: HarnessHash
+    expected_revision_id: str
+    expected_owner_epoch: int
+    expected_policy_hash: HarnessHash
+    can_append: bool
+    supplements: list[SystemOutlineFeedbackSupplementRecord]
+
+
 class SystemOutlinePreviewDecisionResult(HarnessHTTPModel):
     ok: Literal[True] = True
     created: bool
@@ -343,6 +387,7 @@ class HarnessTaskDetail(HarnessHTTPModel):
     outline_candidate_error: str | None = None
     outline_contract_mapping: SystemOutlineContractMappingView | None = None
     system_outline_preview: SystemOutlinePreviewView | None = None
+    outline_repair_feedback: SystemOutlineRepairFeedbackView | None = None
 
 
 class SystemOutlineContractProvenance(HarnessHTTPModel):
