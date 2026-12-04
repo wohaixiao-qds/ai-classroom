@@ -368,11 +368,18 @@ class OutlineRepairBlocked(HarnessSchema):
     next_legal_action: str = Field(min_length=1, max_length=1200)
 
 
+OUTLINE_FINDING_FIELDS = tuple(sorted(
+    set(SystemOutline.model_fields) | set(OutlineNode.model_fields)
+))
+OUTLINE_FINDING_FIELD_PATTERN = r"^(" + "|".join(OUTLINE_FINDING_FIELDS) + r")(?:\..+)?$"
+
+
 class OutlineFinding(HarnessSchema):
     issue_key: str = Field(min_length=1, max_length=160)
     node_id: str | None
     requirement_id: str | None
-    field: str = Field(min_length=1, max_length=200)
+    field: str = Field(min_length=1, max_length=200, pattern=OUTLINE_FINDING_FIELD_PATTERN,
+        description="当前大纲/节点字段，允许其点分子字段；不得定位只读研究上下文字段。")
     assertion: str = Field(min_length=1, max_length=3000)
     defect: Literal["evidence_missing", "factual_conflict", "applicability", "coverage",
                     "teaching_order", "scope", "method_detail"]

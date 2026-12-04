@@ -21,6 +21,8 @@ from app.schemas.jobs import (
     HarnessTaskCreate,
     HarnessTaskDetail,
     HarnessTaskSummary,
+    OutlineProvenanceCorrection,
+    OutlineProvenanceResult,
     SystemOutlineFeedbackSupplement,
     SystemOutlineFeedbackSupplementResult,
     SystemOutlinePreviewDecision,
@@ -187,6 +189,12 @@ def task_preview(task_id: str) -> Response:
 @router.post("/tasks/{task_id}/preview-decision", response_model=HarnessOperationResult)
 def preview_decision(task_id: str, request: HarnessPreviewDecision) -> object:
     return _call(lambda: service.decide_preview(task_id, request))
+
+
+@router.post("/tasks/{task_id}/outline-provenance-corrections",
+             response_model=OutlineProvenanceResult)
+def outline_provenance_correction(task_id: str, request: OutlineProvenanceCorrection) -> object:
+    return _call(lambda: service.append_outline_provenance(task_id, request))
 
 
 @router.post("/tasks/{task_id}/outline-feedback-supplements",

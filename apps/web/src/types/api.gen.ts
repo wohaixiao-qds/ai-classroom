@@ -1047,6 +1047,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/harness/tasks/{task_id}/outline-provenance-corrections": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Outline Provenance Correction */
+        post: operations["outline_provenance_correction_api_v1_harness_tasks__task_id__outline_provenance_corrections_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/harness/tasks/{task_id}/outline-feedback-supplements": {
         parameters: {
             query?: never;
@@ -2660,6 +2677,7 @@ export interface components {
             outline_contract_mapping?: components["schemas"]["SystemOutlineContractMappingView"] | null;
             system_outline_preview?: components["schemas"]["SystemOutlinePreviewView"] | null;
             outline_repair_feedback?: components["schemas"]["SystemOutlineRepairFeedbackView"] | null;
+            outline_provenance?: components["schemas"]["OutlineProvenanceView"] | null;
         };
         /** HarnessTaskSummary */
         HarnessTaskSummary: {
@@ -3689,6 +3707,96 @@ export interface components {
             /** Reason */
             reason: string;
         };
+        /** OutlineProvenanceChange */
+        OutlineProvenanceChange: {
+            /** Field */
+            field: string;
+            /** Value */
+            value: unknown;
+            /** Value Hash */
+            value_hash: string;
+            /** Old Sources */
+            old_sources: {
+                [key: string]: unknown;
+            }[];
+            /** New Sources */
+            new_sources: {
+                [key: string]: unknown;
+            }[];
+            /** Message Id */
+            message_id: string;
+            /** Message Text */
+            message_text: string;
+            /** Message Hash */
+            message_hash: string;
+            /** Response Hash */
+            response_hash: string;
+            /** Response Request Hash */
+            response_request_hash: string;
+            /** Response Attempt Hash */
+            response_attempt_hash: string;
+            /** Response Source */
+            response_source: {
+                [key: string]: unknown;
+            };
+        };
+        /** OutlineProvenanceCorrection */
+        OutlineProvenanceCorrection: {
+            /** Expected Revision Id */
+            expected_revision_id: string;
+            /** Expected Owner Epoch */
+            expected_owner_epoch: number;
+            /** Expected Policy Hash */
+            expected_policy_hash: string;
+            /** Proposal Hash */
+            proposal_hash: string;
+            /** Authorized By */
+            authorized_by: string;
+            /** Idempotency Key */
+            idempotency_key: string;
+        };
+        /** OutlineProvenanceProposal */
+        OutlineProvenanceProposal: {
+            /** Provenance */
+            provenance: {
+                [key: string]: unknown;
+            };
+            /** Effective Hash */
+            effective_hash: string;
+            /** Unchanged Fields */
+            unchanged_fields: {
+                [key: string]: string;
+            };
+        };
+        /** OutlineProvenanceResult */
+        OutlineProvenanceResult: {
+            /** Created */
+            created: boolean;
+            /** Receipt Hash */
+            receipt_hash: string;
+        };
+        /** OutlineProvenanceView */
+        OutlineProvenanceView: {
+            /** Can Apply */
+            can_apply: boolean;
+            /** Expected Revision Id */
+            expected_revision_id: string;
+            /** Expected Owner Epoch */
+            expected_owner_epoch: number;
+            /** Expected Policy Hash */
+            expected_policy_hash: string;
+            /** Proposal Hash */
+            proposal_hash: string | null;
+            proposal: components["schemas"]["OutlineProvenanceProposal"] | null;
+            /** Changes */
+            changes: components["schemas"]["OutlineProvenanceChange"][];
+            /** Record */
+            record: {
+                [key: string]: unknown;
+            } | null;
+            /** Issue */
+            issue: string | null;
+        };
         /** OutlineReviewItem */
         OutlineReviewItem: {
             /** Id */
@@ -4139,6 +4247,8 @@ export interface components {
             compose_candidate_hash: string | null;
             /** Review Candidate Hash */
             review_candidate_hash: string | null;
+            /** Effective Provenance Hash */
+            effective_provenance_hash?: string | null;
             /** Mapping Rules Version */
             mapping_rules_version: string;
             /** Mapping Rules Hash */
@@ -4182,6 +4292,8 @@ export interface components {
             compose_candidate_hash: string;
             /** Review Candidate Hash */
             review_candidate_hash: string;
+            /** Effective Provenance Hash */
+            effective_provenance_hash?: string | null;
             /** Mapping Rules Version */
             mapping_rules_version: string;
             /** Mapping Rules Hash */
@@ -6694,6 +6806,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HarnessOperationResult"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    outline_provenance_correction_api_v1_harness_tasks__task_id__outline_provenance_corrections_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                task_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["OutlineProvenanceCorrection"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OutlineProvenanceResult"];
                 };
             };
             /** @description Validation Error */

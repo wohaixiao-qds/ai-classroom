@@ -21,6 +21,7 @@ from app.core.react import (
 )
 from app.core.trace import digest
 from app.schemas.outline_harness import (
+    OUTLINE_FINDING_FIELDS,
     CurriculumRead,
     OutlinePatch,
     OutlineRead,
@@ -32,7 +33,12 @@ from app.schemas.outline_harness import (
 from app.services import system_outline as products
 from app.services.system_outline import OutlineCheckpoint
 
-AUTHOR_PROMPT = """你是系统课程大纲编排作者。依据已接受的独立研究报告及确认意图安排可读章节，
+AUTHOR_PROMPT = """inputs含effective_provenance时以其有效来源为准；
+没有该字段时沿原intent来源及具名反馈核对。
+原intent语义值不变但旧reason可能含错归属。
+助手建议不得写用户偏好/用户要求/用户建议主线；unknown只写未陈述/未知，不写用户明确说明未知。
+已有候选且有user_feedback时，公开行动目标是按其原拒绝及补充条件patch现有目录，预期产物为新hash候选。
+你是系统课程大纲编排作者。依据已接受的独立研究报告及确认意图安排可读章节，
 不得改用户目标/范围/基础，不联网、不写正文、不确认或发布。报告是研究依据，非现成目录。
 先用已有报告组织可审首稿，不必重读全文。工具schema为唯一格式来源；JSON对象不能写成字符串。
 每个节点稳定id，role=group(组织篇)或course(可出课章)，最多篇→课两层；阅读顺序仅列course，
@@ -51,7 +57,24 @@ course还须给出operations/pass_criteria/depth/prerequisites/evidence_requirem
 已有候选的返修必须用patch_outline产生实际变化；无法修改时单独调用repair_blocked，
 给出原因、缺失输入（无缺失则明确写明）及下一合法动作。只读不是返修完成，不能口头收笔。
 """
-REVIEW_PROMPT = """你是大纲的受控独立审查服务，无工具、无作者写入/确认/资源权限。
+REVIEW_PROMPT = """check含effective_provenance时，对照其sources及消息proof
+核对助手建议/用户陈述/未陈述；
+没有该字段时沿原intent来源及给定checks审查，不假定存在有效来源纠正收据。
+原intent保留历史reason不代表用户亲自陈述；不得据此忽略实际来源或补充条件。
+historical_confirmed_intent及inputs.intent是不可改的历史定位，不是当前node字段。
+finding.assertion必须确实出现在当前node/outline被审字段中，不能把历史reason误定位到当前节点。
+check.research_entries/evidence/prerequisites是只读参考上下文；node.prerequisites才是节点字段。
+不能把报告原句搬到无该断言的合法节点字段；报告自身的问题应明确区分并保留证据边界。
+finding.field以schema和finding_fields为准，research_entries是只读研究上下文，不是可修大纲字段；
+报告证据与当前节点安排应分开判断。previous_valid_observations只记录先前有效问题，
+须逐项对照当前字段实际值说明解决或仍存，不能凭先前回答声称先修或断言已改。
+unpatched_same_candidate_findings对应未改候选上的有效问题，保留其issue_key回交作者；
+不能以新的supported抹除。若认为原判错误，明确给出可核验纠正依据并保留待处理问题。
+evidence_ids只填inputs.evidence中的Research摘录ID；用户反馈/来源收据不是科研摘录，
+仅依赖反馈时evidence_ids=[]，在evidence_target引用feedback_references的确切ID及条件。
+原拒绝instruction与补充条件同时有效：核查作者如何响应原知识安排要求；
+结构保留可基于真实来源核查说明，但不能把措辞修正说成重新调研/重排。
+你是大纲的受控独立审查服务，无工具、无作者写入/确认/资源权限。
 只审程序checks，严格返回全部给定ID且不重复不增加，精确回显candidate_hash/input_hash/rules_version。
 user_feedback含原拒绝及不可变补充条件，在对应node/organization等既有checks中逐项核验，
 未满足时给具名finding，不得仅因作者自称已修正而通过；这些条件不改已确认定位或研究来源。
@@ -209,6 +232,7 @@ def author_request(state: dict[str, Any], inputs: dict[str, Any]) -> dict[str, A
         "findings": state["findings"],
         "user_feedback": state.get("user_feedback"),
         "feedback_notice": "用户反馈收据仅授权具名编排返修；不改变目标、预算或独立审查Gate。",
+        "new_input_boundary": state.get("provenance_input_boundary"),
         "remaining_author_turns": state["turn_limit"] - state["turns"],
         "observations": state.get("react_observations", [])[-3:],
         "recalled_lessons": state.get("recalled_lessons", []),
@@ -318,13 +342,16 @@ def compose(cp: OutlineCheckpoint) -> dict[str, Any]:
         )
         state["history"] = state["history"][-6:]
         state["stagnant_turns"] = 0 if changed else state["stagnant_turns"] + 1
+        if state.get("provenance_input_boundary"):
+            state["input_stagnant_turns"] = 0 if changed else state["input_stagnant_turns"] + 1
         cp.persist()
         if changed:
             return state
         if state.get("repair_blocked"):
             raise ValueError("no_progress:repair_blocked:" + json.dumps(
                 state["repair_blocked"], ensure_ascii=False))
-        if state["stagnant_turns"] >= 2:
+        from app.services.outline_provenance import no_progress
+        if no_progress(state) >= 2:
             if repair_hash:
                 state["repair_blocked"] = {
                     "expected_outline_hash": state["outline_hash"],
@@ -355,14 +382,55 @@ def review_request(
             and state["review_cache"][c["id"]].get("response_valid") is True
         )
     ]
+    def current_field(finding: dict[str, Any]) -> Any:
+        value: Any = next(
+            (node for node in outline["nodes"] if node["id"] == finding["node_id"]), outline
+        )
+        for part in finding["field"].split("."):
+            if not isinstance(value, dict) or part not in value:
+                return None
+            value = value[part]
+        return value
+
+    observations = [
+        {"candidate_hash": batch["candidate_hash"], "check_id": item["id"],
+         "finding": finding,
+         "current_field_value": current_field(finding)}
+        for batch in state.get("review_batches", [])
+        if batch.get("response_text") and batch.get("saved_ids")
+        for item in json.loads(batch["response_text"]).get("items", [])
+        if isinstance(item, dict) and item.get("id") in batch["saved_ids"]
+        for finding in item.get("findings", [])
+    ]
     context = {
         "candidate_hash": candidate_hash,
         "input_hash": digest(inputs),
         "rules_version": products.VERSION,
         "checks": pending,
         "inputs": inputs,
-        "prior_findings": state.get("findings", []),
+        "finding_fields": list(OUTLINE_FINDING_FIELDS),
+        "previous_valid_observations": observations,
+        "unpatched_same_candidate_findings": [
+            row for row in observations if row["candidate_hash"] == candidate_hash
+        ],
+        "prior_findings": [
+            *state.get("findings", []),
+            *[finding for row in state["review_cache"].values()
+              if row.get("response_valid")
+              for finding in row["result"].get("findings", [])],
+        ],
         "user_feedback": state.get("user_feedback"),
+        "feedback_references": {
+            "original_rejection_and_supplements": state.get("user_feedback"),
+            "usage": "反馈遵循和来源归属依据；不是Research事实证据，不填入evidence_ids",
+        },
+        "prior_invalid_review": [
+            {k: batch[k] for k in (
+                "requested_ids", "error", "response_text", "rejected_items"
+            ) if k in batch}
+            for batch in state.get("review_batches", [])[-1:]
+            if not batch.get("valid") and batch.get("response_text")
+        ],
         "compatible_reviews": [
             row["result"]
             for key, row in state["review_cache"].items()
@@ -438,6 +506,18 @@ def review(cp: OutlineCheckpoint, artifact: dict[str, Any], candidate_hash: str)
                     if item["id"] not in requested or ids.count(item["id"]) != 1:
                         raise ValueError("重复/未知检查ID")
                     products.findings_for(item, outline, inputs)
+                    retained = {f["issue_key"] for f in item["findings"]}
+                    unchanged = {
+                        row["finding"]["issue_key"]
+                        for row in context["unpatched_same_candidate_findings"]
+                        if row["check_id"] == item["id"]
+                    }
+                    if not unchanged <= retained:
+                        raise ValueError(
+                            "同候选有效具名问题未见真实patch，须保留："
+                            + str(sorted(unchanged - retained))
+                            + "；原判纠正须提供可核验依据后另行处理，不能以supported抹除"
+                        )
                     state["review_cache"][item["id"]] = {
                         "claim_hash": digest(requested[item["id"]]),
                         "policy_hash": cp.policy,
@@ -448,7 +528,15 @@ def review(cp: OutlineCheckpoint, artifact: dict[str, Any], candidate_hash: str)
                     }
                     saved.append(item["id"])
                 except ValueError as exc:
-                    errors.append(str(exc))
+                    rejected = {
+                        "check_id": raw_item.get("id") if isinstance(raw_item, dict) else None,
+                        "fields": [f.get("field") for f in raw_item.get("findings", [])
+                                   if isinstance(f, dict)] if isinstance(raw_item, dict) else [],
+                        "allowed_fields": list(OUTLINE_FINDING_FIELDS),
+                        "error": str(exc),
+                    }
+                    batch.setdefault("rejected_items", []).append(rejected)
+                    errors.append(json.dumps(rejected, ensure_ascii=False))
             batch["saved_ids"] = saved
             if errors or set(saved) != requested.keys():
                 raise ValueError(

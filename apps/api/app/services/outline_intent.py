@@ -229,6 +229,13 @@ def process(session_id: str, request_id: str) -> None:
                 previous = {s["value_hash"]: s for s in sources.get(key, [])}
                 # Preserve attribution of each retained list item; a new suggestion cannot
                 # relabel an earlier explicit user requirement (or vice versa).
+                from app.services.outline_provenance import explicit_correction
+                current_message = next(m for m in data["messages"]
+                                       if m["request_id"] == request_id)
+                if explicit_correction(key, current_message["text"],
+                                       source_updates[key], request_id):
+                    previous = {h: old for h, old in previous.items()
+                                if old["kind"] != "user_statement"}
                 sources[key] = [previous.get(digest(item), {
                     **source_updates[key], "value_hash": digest(item),
                 }) for item in items]

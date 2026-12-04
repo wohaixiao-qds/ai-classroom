@@ -179,6 +179,27 @@ function TaskDetail({ taskId, onChanged, onDetail, focusRequested, onFocused }: 
     setRevisionPlan(null);
   }
 
+  async function applyOutlineProvenance() {
+    const provenance = detail?.outline_provenance;
+    if (!provenance?.can_apply || !provenance.proposal_hash || inFlight.current) return;
+    const body = {
+      expected_revision_id: provenance.expected_revision_id,
+      expected_owner_epoch: provenance.expected_owner_epoch,
+      expected_policy_hash: provenance.expected_policy_hash,
+      proposal_hash: provenance.proposal_hash,
+      authorized_by: "用户授权O5来源归属纠正（沿原消息证据）",
+    };
+    inFlight.current = true; setBusy("outline-provenance"); setError(""); setNotice("");
+    try {
+      await harnessRequest<components["schemas"]["OutlineProvenanceResult"]>(
+        requestPath(taskId, "/outline-provenance-corrections"),
+        jsonRequest({ ...body, idempotency_key: keyFor(body) }),
+      );
+      setNotice("来源纠正已不可变记录；原值、确认和历史收据保留，可沿现有预算返修。");
+    } catch (cause) { setError(harnessErrorMessage(cause)); }
+    finally { inFlight.current = false; setBusy(null); void load(); onChanged(); }
+  }
+
   async function addOutlineSupplement() {
     const feedback = detail?.outline_repair_feedback;
     if (!feedback?.can_append || inFlight.current) return;
@@ -287,6 +308,22 @@ function TaskDetail({ taskId, onChanged, onDetail, focusRequested, onFocused }: 
         <label className="block space-y-1"><span>补充人或授权说明</span><Input value={supplementAddedBy} onChange={(event) => setSupplementAddedBy(event.target.value)} /></label>
         <Button disabled={busy !== null || !supplementConditions.trim() || !supplementAddedBy.trim()} onClick={() => void addOutlineSupplement()}>明确加入本次返修</Button>
       </div>}
+    </section>}
+    {detail.outline_provenance && <section aria-label="学习定位来源纠正" className="space-y-3 rounded-xl border border-border p-4 text-sm [overflow-wrap:anywhere]">
+      <h4 className="font-medium">学习定位来源 · {detail.outline_provenance.record ? "纠正已记录" : "待核对纠正"}</h4>
+      <p>原聊天、学习内容和定位确认保持原记录。用户授权采用助手建议，不代表用户最初亲自陈述；未陈述的基础与环境保留未知。</p>
+      {detail.outline_provenance.changes.map((change) => <div key={change.field} className="space-y-2">
+        <p className="font-medium">{change.field === "included" ? "包含范围" : change.field}：用户陈述 → 助手建议</p>
+        <p>{Array.isArray(change.value) ? change.value.join("；") : String(change.value)}</p>
+        <details><summary className="min-h-11 cursor-pointer">查看原消息、模型响应与来源依据</summary>
+          <p className="whitespace-pre-wrap">{change.message_text}</p>
+          <p>消息 {change.message_id} · 响应 {change.response_hash}</p>
+          <pre className="whitespace-pre-wrap">{JSON.stringify({ original: change.old_sources, effective: change.new_sources }, null, 2)}</pre>
+        </details>
+      </div>)}
+      {detail.outline_provenance.record && <details><summary className="min-h-11 cursor-pointer">不可变纠正收据与兼容交接</summary><pre className="whitespace-pre-wrap">{JSON.stringify(detail.outline_provenance.record, null, 2)}</pre></details>}
+      {detail.outline_provenance.issue && <p>{detail.outline_provenance.issue}</p>}
+      {detail.outline_provenance.can_apply && <Button disabled={busy !== null} onClick={() => void applyOutlineProvenance()}>按消息证据记录来源纠正并加入返修</Button>}
     </section>}
     {detail.outline_candidate && <SystemOutline view={detail.outline_candidate}
       contractMapping={detail.outline_contract_mapping} decisionStatus={outlinePreview?.status} />}

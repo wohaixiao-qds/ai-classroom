@@ -31,7 +31,7 @@ from app.schemas.harness import (
 
 _DB = settings.data_dir / "classroom.db"
 _ARTIFACT_ROOT = settings.data_dir / "harness-artifacts"
-_SCHEMA_VERSION = 5
+_SCHEMA_VERSION = 6
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
 _ACTIVE_TASK_STATUSES = (
     "awaiting_contract",
@@ -500,6 +500,30 @@ def initialize() -> None:
                 connection.execute(
                     "INSERT INTO harness_schema_migrations(version,applied_at) VALUES(?,?)",
                     (5, _now()),
+                )
+            if 6 not in applied:
+                connection.execute(
+                    """CREATE TABLE harness_outline_provenance (
+                        correction_id TEXT PRIMARY KEY,
+                        task_id TEXT NOT NULL UNIQUE REFERENCES harness_tasks(task_id),
+                        revision_id TEXT NOT NULL REFERENCES harness_revisions(revision_id),
+                        idempotency_key TEXT NOT NULL,
+                        request_hash TEXT NOT NULL,
+                        receipt_json TEXT NOT NULL,
+                        receipt_hash TEXT NOT NULL,
+                        created_at TEXT NOT NULL,
+                        UNIQUE(task_id, idempotency_key)
+                    )"""
+                )
+                for operation in ("UPDATE", "DELETE"):
+                    connection.execute(
+                        f"CREATE TRIGGER outline_provenance_no_{operation.lower()} "
+                        f"BEFORE {operation} ON harness_outline_provenance "
+                        "BEGIN SELECT RAISE(ABORT, 'outline provenance is immutable'); END"
+                    )
+                connection.execute(
+                    "INSERT INTO harness_schema_migrations(version,applied_at) VALUES(?,?)",
+                    (6, _now()),
                 )
             connection.commit()
         except BaseException:

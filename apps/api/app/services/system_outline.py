@@ -14,7 +14,7 @@ from app.core.artifacts import atomic_json, file_hash
 from app.core.call_budget import HarnessExecutionIdentity
 from app.core.harness_resources import review_progress
 from app.core.trace import digest
-from app.schemas.outline_harness import OutlineNode, OutlineReviewItem, SystemOutline
+from app.schemas.outline_harness import OutlineReviewItem, SystemOutline
 from app.services.harness_outline_research import requirements
 
 VERSION = "outline-independent-review-v1"
@@ -35,6 +35,8 @@ def policy_hash() -> str:
                 p: hashlib.sha256((root / p).read_bytes()).hexdigest()
                 for p in (
                     "services/system_outline.py",
+                    "services/outline_provenance.py",
+                    "services/system_outline_contracts.py",
                     "agent/system_outline.py",
                     "schemas/outline_harness.py",
                     "core/harness_outline_store.py",
@@ -75,7 +77,13 @@ def accepted_inputs(task_id: str) -> dict[str, Any]:
             "quote": page["body"][reference["start"] : reference["end"]],
             "text": page["body"][max(0, reference["start"] - 200) : reference["end"] + 200],
         }
+    from app.services.outline_provenance import effective
+
+    provenance = effective(task_id)
+    if provenance and provenance["version"] == 0:
+        provenance = None
     return {
+        **({"effective_provenance": provenance} if provenance else {}),
         "intent": intent,
         "intent_hash": digest(intent),
         "requirements": requirements(intent),
@@ -195,7 +203,17 @@ def review_claims(outline: dict[str, Any], inputs: dict[str, Any]) -> list[dict[
             "rules_version": VERSION,
         }
     )
-    return [*leaves, *aggregates]
+    claims = [*leaves, *aggregates]
+    if "effective_provenance" in inputs:
+        for claim in claims:
+            if "intent" in claim:
+                claim["historical_confirmed_intent"] = claim.pop("intent")
+            claim["review_target"] = (
+                "只审本check的node/nodes/outline当前字段；historical_confirmed_intent为冻结历史，"
+                "其旧reason不是当前候选断言。归属以effective_provenance为准。"
+            )
+            claim["effective_provenance"] = inputs["effective_provenance"]
+    return claims
 
 
 def findings_for(
@@ -214,9 +232,26 @@ def findings_for(
             or not set(finding["evidence_ids"]) <= inputs["evidence"].keys()
         ):
             raise ValueError("finding节点/目标/证据ID未知")
-        allowed = set(SystemOutline.model_fields) | set(OutlineNode.model_fields) | {"requirements"}
-        if finding["field"].split(".")[0] not in allowed:
-            raise ValueError("finding.field须定位合法大纲字段")
+        if "effective_provenance" in inputs:
+            target = next(
+                (node for node in outline["nodes"] if node["id"] == finding["node_id"]),
+                outline,
+            )
+            value: Any = target
+            for part in finding["field"].split("."):
+                if not isinstance(value, dict) or part not in value:
+                    raise ValueError("finding.field不在当前被审节点/大纲中")
+                value = value[part]
+            candidates = [json.dumps(value, ensure_ascii=False), json.dumps(
+                {finding["field"]: value}, ensure_ascii=False
+            )]
+            if isinstance(value, str):
+                candidates.append(value)
+            assertion = "".join(finding["assertion"].split())
+            if not any(assertion in "".join(text.split()) for text in candidates):
+                raise ValueError(
+                    "finding.assertion不是当前被审字段原句；研究上下文不能冒充节点断言"
+                )
         if finding["responsible_work_key"] == "curriculum_research" and finding["defect"] not in {
             "evidence_missing",
             "factual_conflict",
@@ -317,6 +352,11 @@ def feedback_handoff(
     """Admit only a real user's exact rejection root or its attributable descendants."""
     if latest is None:
         return None
+    from app.services.outline_provenance import handoff
+
+    provenance_marker = handoff(snapshot, work, latest)
+    if provenance_marker:
+        return provenance_marker
     binding = latest["envelope"]["binding"]
     marker = binding.get("user_feedback_handoff")
     target_policy = policy_hash()
@@ -387,6 +427,12 @@ def stage_state(
             "stagnant_turns": 0,
         }
     )
+    from app.services.outline_provenance import boundary
+
+    input_boundary = boundary(snapshot["task"]["task_id"], work["work_item_id"])
+    if input_boundary and state.get("provenance_input_boundary") != input_boundary:
+        state["provenance_input_boundary"] = input_boundary
+        state["input_stagnant_turns"] = 0
     state["user_feedback"] = store.read_system_outline_feedback(snapshot["task"]["task_id"])
     if work["work_key"] == "outline_compose":
         reviewer = next(w for w in snapshot["work_items"] if w["work_key"] == "outline_review")
@@ -468,7 +514,8 @@ class OutlineCheckpoint:
         snapshot = store.get_runtime_snapshot(identity.task_id)
         marker = feedback_handoff(snapshot, work, latest)
         if marker:
-            self.binding["user_feedback_handoff"] = marker
+            self.binding["provenance_handoff" if "correction_id" in marker
+                         else "user_feedback_handoff"] = marker
         self.state = stage_state(snapshot, work, latest)
         if latest and latest["envelope"]["context"] != self.context:
             self.state.setdefault("input_history", []).append(latest["envelope"]["context"])
@@ -479,6 +526,13 @@ class OutlineCheckpoint:
         )
         if policy_hash() != self.policy:
             raise ValueError("outline source changed during execution")
+        if self.binding.get("provenance_handoff"):
+            from app.services.outline_provenance import handoff
+            snapshot = store.get_runtime_snapshot(self.identity.task_id)
+            work = store.get_work_item(self.identity.work_item_id)
+            latest = store.read_latest_checkpoint(self.identity.work_item_id)
+            if handoff(snapshot, work, latest) != self.binding["provenance_handoff"]:
+                raise ValueError("effective provenance handoff changed during execution")
         marker = self.binding.get("user_feedback_handoff")
         if marker:
             receipt = store.read_system_outline_repair_handoff(
@@ -552,14 +606,16 @@ def enrich(snapshot: dict[str, Any]) -> dict[str, Any]:
                     except ValueError:
                         work["checkpoint_reason"] = "outline_policy_incompatible"
                 if checkpoint and work["work_key"] == "outline_compose":
-                    state = checkpoint["envelope"]["state"]
+                    from app.services.outline_provenance import no_progress
+                    state = stage_state(snapshot, work, checkpoint)
                     if state["turns"] >= state["turn_limit"]:
                         work["checkpoint_reason"] = "outline_author_turns_exhausted"
-                    if state.get("stagnant_turns", 0) >= 2:
+                    if no_progress(state) >= 2:
                         work["checkpoint_reason"] = "outline_no_progress"
                 if (
                     checkpoint
-                    and (checkpoint["envelope"]["state"].get("issue_progress") or [{}])[-1].get(
+                    and (progress_since_boundary(
+                        stage_state(snapshot, work, checkpoint)) or [{}])[-1].get(
                         "no_progress", 0
                     )
                     >= 2
@@ -592,7 +648,12 @@ def enrich(snapshot: dict[str, Any]) -> dict[str, Any]:
         review_work["checkpoint_reason"] = "outline_checkpoint_invalid"
         return snapshot
     if checkpoint:
-        latest_progress = (checkpoint["envelope"]["state"].get("issue_progress") or [{}])[-1]
+        try:
+            latest_progress = (progress_since_boundary(
+                stage_state(snapshot, review_work, checkpoint)) or [{}])[-1]
+        except (ValueError, KeyError, store.HarnessStoreError):
+            review_work["checkpoint_reason"] = "outline_checkpoint_invalid"
+            return snapshot
         if (
             latest_progress.get("no_progress", 0) >= 2
             or latest_progress.get("recurred")
@@ -697,8 +758,9 @@ def progress(
     findings = [f for item in items for f in findings_for(item, outline, inputs)]
     history = state.setdefault("issue_progress", [])
     issues = {f["issue_id"]: f["severity"] for f in findings}
-    prior = history[-1] if history else None
-    delta = review_progress(prior["issues"] if prior else {}, issues, history=history)
+    active = progress_since_boundary(state)
+    prior = active[-1] if active else None
+    delta = review_progress(prior["issues"] if prior else {}, issues, history=active)
     record = {
         "candidate_hash": candidate_hash,
         "issues": issues,
@@ -715,3 +777,9 @@ def progress(
     history.append(record)
     state["findings"] = findings
     return findings
+
+
+def progress_since_boundary(state: dict[str, Any]) -> list[dict[str, Any]]:
+    history: list[dict[str, Any]] = state.get("issue_progress", [])
+    boundary_record = state.get("provenance_input_boundary")
+    return history[boundary_record["issue_progress_length"]:] if boundary_record else history

@@ -92,6 +92,9 @@ def _verify_delivery_receipt(
         f"{producer['work_item_id']}/{producer_attempt_id}.json"
     )
     candidate = json.loads(raw_candidate)
+    from app.services.system_outline import accepted_inputs
+    if candidate.get("inputs") != accepted_inputs(revision["task_id"]):
+        raise store.HarnessValidationError("outline delivery effective inputs changed")
     if (
         receipt.get("protocol") != PROTOCOL
         or receipt.get("structural_gate") != "passed"
@@ -185,6 +188,9 @@ def deliver(*, attempt_id: str, owner_token: str) -> dict[str, Any]:
         from app.services.system_outline import validate_outline
 
         validate_outline(artifact["outline"], artifact["inputs"])
+        from app.services.system_outline import accepted_inputs
+        if artifact["inputs"] != accepted_inputs(revision["task_id"]):
+            raise store.HarnessConflict("outline producer effective provenance changed")
         if artifact["inputs"]["research_candidate_hash"] != research["accepted_hash"] or artifact[
             "inputs"
         ]["intent_hash"] != digest(revision["manifest"]["outline_intent"]):

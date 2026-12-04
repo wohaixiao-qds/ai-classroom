@@ -35,6 +35,7 @@ from app.schemas.jobs import (
     HarnessReconcileRequest,
     HarnessRevisionRequest,
     HarnessTaskCreate,
+    OutlineProvenanceCorrection,
     SystemOutlineFeedbackSupplement,
     SystemOutlinePreviewDecision,
 )
@@ -228,6 +229,18 @@ def outline_repair_feedback(task_id: str) -> dict[str, Any] | None:
                        and compose["candidate_hash"] == feedback["candidate_hash"]
                        and not feedback["supplements"]),
     }
+
+
+def append_outline_provenance(
+    task_id: str, request: OutlineProvenanceCorrection,
+) -> dict[str, Any]:
+    from app.services import outline_provenance
+
+    _require_system_outline_task(task_id)
+    try:
+        return outline_provenance.append(task_id, request.model_dump())
+    except (store.HarnessConflict, store.HarnessValidationError) as error:
+        raise HarnessAPIError("outline_provenance_conflict", str(error)) from error
 
 
 def append_outline_feedback(
@@ -508,6 +521,8 @@ def detail_task(task_id: str) -> dict[str, Any]:
             from app.services.system_outline_contracts import project
 
             outline_contract_mapping = project(task_id)
+    from app.services import outline_provenance
+
     return {"task": task_view,
         "contract": task["contract"], "plan": plan, "work_items": work_views,
         "resources": _resources(task, plan), "capabilities": capabilities,
@@ -519,6 +534,8 @@ def detail_task(task_id: str) -> dict[str, Any]:
         "outline_candidate": outline_candidate, "outline_candidate_error": outline_error,
         "outline_contract_mapping": outline_contract_mapping,
         "system_outline_preview": system_outline_preview_view,
+        "outline_provenance": (outline_provenance.view(task_id)
+            if artifact_type == "system_outline" else None),
         "outline_repair_feedback": (outline_repair_feedback(task_id)
             if artifact_type == "system_outline" else None),
         "autonomy": _autonomy_view(snapshot),

@@ -97,6 +97,8 @@ def project(task_id: str) -> dict[str, Any] | None:
     try:
         research = _accepted_work(work_items, "curriculum_research")
         research_inputs = system_outline.accepted_inputs(task_id)
+        identity["effective_provenance_hash"] = research_inputs.get(
+            "effective_provenance", {}).get("effective_hash")
         identity["research_candidate_hash"] = research["accepted_hash"]
         identity["research_report_hash"] = research_inputs["research_report_hash"]
 
@@ -109,7 +111,8 @@ def project(task_id: str) -> dict[str, Any] | None:
         outline_hash = digest(outline)
         if compose_artifact.get("outline_hash") != outline_hash:
             raise ValueError("已接受目录内容hash与候选产物不匹配")
-        if (compose_artifact.get("inputs", {}).get("intent_hash") != intent_hash
+        if (compose_artifact.get("inputs") != research_inputs
+                or compose_artifact.get("inputs", {}).get("intent_hash") != intent_hash
                 or compose_artifact.get("inputs", {}).get("research_candidate_hash")
                 != research["accepted_hash"]
                 or compose_artifact.get("inputs", {}).get("research_report_hash")
@@ -192,6 +195,7 @@ def project(task_id: str) -> dict[str, Any] | None:
                     "pass_criterion_ids": [row["id"] for row in node["pass_criteria"]],
                     "evidence_requirement_ids": [row["id"]
                                                  for row in node["evidence_requirements"]],
+                    "effective_provenance_hash": identity.get("effective_provenance_hash"),
                     "intent_hash": intent_hash,
                     "research_candidate_hash": research["accepted_hash"],
                     "research_report_hash": research_inputs["research_report_hash"],

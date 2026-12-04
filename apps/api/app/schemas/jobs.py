@@ -210,6 +210,51 @@ class SystemOutlinePreviewDecision(HarnessHTTPModel):
     feedback: SystemOutlineUserFeedback | None = None
 
 
+class OutlineProvenanceCorrection(HarnessCancelRequest):
+    expected_policy_hash: HarnessHash
+    proposal_hash: HarnessHash
+    authorized_by: HarnessText
+    idempotency_key: HarnessKey
+
+
+class OutlineProvenanceChange(HarnessHTTPModel):
+    field: str
+    value: Any
+    value_hash: HarnessHash
+    old_sources: list[dict[str, Any]]
+    new_sources: list[dict[str, Any]]
+    message_id: str
+    message_text: str
+    message_hash: HarnessHash
+    response_hash: HarnessHash
+    response_request_hash: HarnessHash
+    response_attempt_hash: HarnessHash
+    response_source: dict[str, Any]
+
+
+class OutlineProvenanceProposal(HarnessHTTPModel):
+    provenance: dict[str, Any]
+    effective_hash: HarnessHash
+    unchanged_fields: dict[str, HarnessHash]
+
+
+class OutlineProvenanceView(HarnessHTTPModel):
+    can_apply: bool
+    expected_revision_id: str
+    expected_owner_epoch: int
+    expected_policy_hash: HarnessHash
+    proposal_hash: HarnessHash | None
+    proposal: OutlineProvenanceProposal | None
+    changes: list[OutlineProvenanceChange]
+    record: dict[str, Any] | None
+    issue: str | None
+
+
+class OutlineProvenanceResult(HarnessHTTPModel):
+    created: bool
+    receipt_hash: HarnessHash
+
+
 class SystemOutlineFeedbackSupplement(HarnessCancelRequest):
     decision_id: HarnessKey
     expected_candidate_hash: HarnessHash
@@ -388,6 +433,7 @@ class HarnessTaskDetail(HarnessHTTPModel):
     outline_contract_mapping: SystemOutlineContractMappingView | None = None
     system_outline_preview: SystemOutlinePreviewView | None = None
     outline_repair_feedback: SystemOutlineRepairFeedbackView | None = None
+    outline_provenance: OutlineProvenanceView | None = None
 
 
 class SystemOutlineContractProvenance(HarnessHTTPModel):
@@ -407,6 +453,7 @@ class SystemOutlineContractProvenance(HarnessHTTPModel):
     outline_hash: HarnessHash
     compose_candidate_hash: HarnessHash
     review_candidate_hash: HarnessHash
+    effective_provenance_hash: HarnessHash | None = None
     mapping_rules_version: str
     mapping_rules_hash: HarnessHash
     contract_hash: HarnessHash | None
@@ -432,6 +479,7 @@ class SystemOutlineContractMappingView(HarnessHTTPModel):
     outline_hash: HarnessHash | None
     compose_candidate_hash: HarnessHash | None
     review_candidate_hash: HarnessHash | None
+    effective_provenance_hash: HarnessHash | None = None
     mapping_rules_version: str
     mapping_rules_hash: HarnessHash
     issues: list[str] = Field(default_factory=list)
