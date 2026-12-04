@@ -70,6 +70,7 @@ def _confirmed_contract(request: HarnessConfirmation) -> LearningContract:
 def _summary(task: dict[str, Any], revision_no: int | None = None) -> dict[str, Any]:
     return {"task_id": task["task_id"], "project_key": task["project_key"],
             "goal": task["contract"]["goal"], "status": task["status"],
+            "outline_decision_status": task.get("outline_decision_status"),
             "revision_id": task["current_revision_id"],
             "revision_no": revision_no if revision_no is not None else task["revision_no"],
             "active_revision_id": task.get("active_revision_id"),
@@ -333,6 +334,8 @@ def detail_task(task_id: str) -> dict[str, Any]:
     manifest = snapshot["revision"].get("manifest", {})
     task_view = _summary(task, snapshot["revision"]["revision_no"])
     task_view["artifact_type"] = manifest.get("artifact_type", "course")
+    outline_decision = snapshot.get("system_outline_decision")
+    task_view["outline_decision_status"] = outline_decision["status"] if outline_decision else None
     plan = runtime.preview_recovery_plan(task_id)
     if (plan["expected_owner_epoch"] != task["owner_epoch"]
             or plan["revision_id"] != task["current_revision_id"]
@@ -415,7 +418,7 @@ def detail_task(task_id: str) -> dict[str, Any]:
             if (system_outline_preview_view is not None
                     and system_outline_preview_view["status"] == "confirmed"):
                 stop_code = "outline_confirmed_handoff_not_implemented"
-                next_step = ("用户已确认此精确大纲版本；决定已持久保存。"
+                next_step = ("大纲已确认，本期确认阶段完成；此精确版本的决定已持久保存。"
                              "逐课创建尚未开放，不会自动派发、生成正文或发布课程。")
             elif system_outline_preview_view is not None:
                 stop_code = "outline_preview_ready"

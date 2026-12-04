@@ -226,6 +226,7 @@ class HarnessTaskSummary(HarnessHTTPModel):
     task_id: str
     project_key: str
     goal: str
+    outline_decision_status: Literal["confirmed", "rejected"] | None = None
     status: str
     revision_id: str
     revision_no: int

@@ -2651,6 +2651,8 @@ export interface components {
             project_key: string;
             /** Goal */
             goal: string;
+            /** Outline Decision Status */
+            outline_decision_status?: ("confirmed" | "rejected") | null;
             /** Status */
             status: string;
             /** Revision Id */

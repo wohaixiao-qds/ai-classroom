@@ -3087,9 +3087,34 @@ def list_tasks(limit: int = 100) -> list[dict[str, Any]]:
                 "JOIN harness_revisions r ON r.revision_id=t.current_revision_id "
                 "ORDER BY t.updated_at DESC,t.task_id LIMIT ?", (limit,),
             ).fetchall()
-            return [dict(row) | {"contract": json.loads(row["contract_json"]),
-                "artifact_type": json.loads(row["manifest_json"]).get("artifact_type", "course")}
-                for row in rows]
+            revision_ids = [row["current_revision_id"] for row in rows]
+            decision_rows = connection.execute(
+                "SELECT d.*,c.candidate_hash AS compose_candidate_hash,"
+                "v.accepted_hash AS review_accepted_hash "
+                "FROM harness_outline_preview_decisions d "
+                "LEFT JOIN harness_work_items c ON c.revision_id=d.revision_id "
+                "AND c.work_key='outline_compose' "
+                "LEFT JOIN harness_work_items v ON v.revision_id=d.revision_id "
+                "AND v.work_key='outline_review' "
+                f"WHERE d.revision_id IN ({','.join('?' for _ in revision_ids)}) "
+                "AND d.rowid=(SELECT MAX(latest.rowid) "
+                "FROM harness_outline_preview_decisions latest "
+                "WHERE latest.task_id=d.task_id AND latest.revision_id=d.revision_id)",
+                revision_ids,
+            ).fetchall() if revision_ids else []
+            decisions = {(row["task_id"], row["revision_id"]): _matching_outline_decision(
+                row, row["compose_candidate_hash"], row["review_accepted_hash"],
+            ) for row in decision_rows}
+            tasks: list[dict[str, Any]] = []
+            for row in rows:
+                manifest = json.loads(row["manifest_json"])
+                decision = decisions.get((row["task_id"], row["current_revision_id"]))
+                tasks.append(dict(row) | {
+                    "contract": json.loads(row["contract_json"]),
+                    "artifact_type": manifest.get("artifact_type", "course"),
+                    "outline_decision_status": decision["status"] if decision else None,
+                })
+            return tasks
     except HarnessNotFound:
         return []
 
@@ -3349,8 +3374,6 @@ def _outline_decision_record(row: sqlite3.Row) -> dict[str, Any]:
 def _current_outline_decision(
     connection: sqlite3.Connection, task_id: str, revision_id: str,
 ) -> dict[str, Any] | None:
-    from app.services.system_outline_contracts import mapping_rules_hash
-
     row = connection.execute(
         "SELECT d.* FROM harness_outline_preview_decisions d "
         "WHERE d.task_id=? AND d.revision_id=? ORDER BY d.rowid DESC LIMIT 1",
@@ -3363,14 +3386,24 @@ def _current_outline_decision(
         "WHERE revision_id=? AND work_key IN ('outline_compose','outline_review')",
         (revision_id,),
     ).fetchall()}
+    compose, review = works.get("outline_compose"), works.get("outline_review")
+    return _matching_outline_decision(
+        row, compose["candidate_hash"] if compose else None,
+        review["accepted_hash"] if review else None,
+    )
+
+
+def _matching_outline_decision(
+    row: sqlite3.Row, candidate_hash: str | None, review_report_hash: str | None,
+) -> dict[str, Any] | None:
+    from app.services.system_outline_contracts import mapping_rules_hash
+
     preview = json.loads(row["preview_json"])
     result = _outline_decision_record(row)
-    compose, review = works.get("outline_compose"), works.get("outline_review")
-    if (compose is None or compose["candidate_hash"] != result["candidate_hash"]
+    if (candidate_hash is None or candidate_hash != result["candidate_hash"]
             or preview.get("_mapping_rules_hash") != mapping_rules_hash()
-            or result["status"] == "confirmed" and (
-                review is None or review["accepted_hash"] != preview["review_report_hash"]
-            )):
+            or result["status"] == "confirmed"
+            and review_report_hash != preview["review_report_hash"]):
         return None
     return result
 

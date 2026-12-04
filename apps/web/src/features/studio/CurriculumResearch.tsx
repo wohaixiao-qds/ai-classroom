@@ -3,6 +3,7 @@ import { useState } from "react";
 import { Button } from "../../components/ui/button";
 import type { components } from "../../types/api.gen";
 import { harnessErrorMessage, harnessRequest } from "./harnessRequest";
+import { outlineMetadataText } from "./outlineText";
 
 type Research = components["schemas"]["CurriculumResearchView"];
 type Snapshot = components["schemas"]["CurriculumSnapshotView"];
@@ -54,8 +55,8 @@ export function CurriculumResearch({ taskId, research }: { taskId: string; resea
         <p>第 {progress.turn} 轮 · {progress.tools.join("、") || "未调用工具"}：新增来源 {progress.new_sources}，线索 {progress.new_leads}，正文 {progress.new_characters} 字符；报告{progress.report_changed ? "已变更" : "未变更"}。</p>
         {(progress.react_steps ?? []).length > 0 ? <ul className="my-2 space-y-3 border-y border-border py-3">{(progress.react_steps ?? []).map((step, index) => <li key={index}>
           <p>行动：{step.tool}；目标：{step.action.goal ?? "行动协议未通过，未执行"}</p>
-          <p>反馈依据：{step.action.based_on ?? "未提交"}</p>
-          <p>预期产物：{step.action.expected_output ?? "未提交"}（预期不等于已完成）</p>
+          <p>反馈依据：{outlineMetadataText(step.action.based_on ?? "未提交")}</p>
+          <p>预期产物：{outlineMetadataText(step.action.expected_output ?? "未提交")}（预期不等于已完成）</p>
           <p className="whitespace-pre-wrap">实际观察：{step.observation_preview}</p>
           {step.error && <p className="text-warning">错误：{step.error}</p>}
         </li>)}</ul> : <p className="text-muted-foreground">历史轮次未记录 ReAct 行动摘要，不能追认为已按新协议执行。</p>}
@@ -68,7 +69,7 @@ export function CurriculumResearch({ taskId, research }: { taskId: string; resea
       <p className="text-sm text-muted-foreground">候选教训是待验证资料，不是研究来源、通过凭据或系统强规则。</p>
       {(research.recalled_lessons ?? []).map((lesson) => <div key={lesson.id} className="mt-3 space-y-1 text-sm">
         <p className="break-all">{lesson.id} · {lesson.status === "approved" ? "已审核" : "候选待验证"}</p>
-        <p className="whitespace-pre-wrap break-words">{lesson.text}</p>
+        <p className="whitespace-pre-wrap break-words">{outlineMetadataText(lesson.text)}</p>
         <p className="break-all text-xs text-muted-foreground">来源 Attempt：{String(lesson.origin.attempt_id ?? lesson.origin.worker_attempt_id ?? "unknown")}</p>
       </div>)}
     </details>}
@@ -77,8 +78,8 @@ export function CurriculumResearch({ taskId, research }: { taskId: string; resea
       <div className="space-y-2 text-sm leading-relaxed">
         <p>业务结果：{learning.business_outcome}；复盘不修改原验收结论。</p>
         <p className="break-all">轨迹：{learning.episode_ref}<br />SHA-256：{learning.episode_hash}</p>
-        <p>程序保存的事实：{learning.facts.join("；")}</p>
-        <p>待验证原因：{learning.hypotheses.join("；") || "未提出额外归因"}</p>
+        <p>程序保存的事实：{learning.facts.map(outlineMetadataText).join("；")}</p>
+        <p>待验证原因：{learning.hypotheses.map(outlineMetadataText).join("；") || "未提出额外归因"}</p>
         {learning.next_action && <p>下次动作：{learning.next_action}</p>}
         {learning.applies_when && <p>适用：{learning.applies_when}</p>}
         {learning.not_applicable_when && <p>不适用：{learning.not_applicable_when}</p>}
@@ -89,14 +90,14 @@ export function CurriculumResearch({ taskId, research }: { taskId: string; resea
     </details>)}
     {research.report ? <>
       <h5 className="font-medium">{research.report.title}</h5>
-      <p className="whitespace-pre-wrap text-sm leading-relaxed">{research.report.overview}</p>
+      <p className="whitespace-pre-wrap text-sm leading-relaxed">{outlineMetadataText(research.report.overview)}</p>
       <p className="break-all text-xs text-muted-foreground">报告 SHA-256：{research.report_hash}</p>
       <div className="space-y-2">{research.report.entries.map((entry) => <details key={entry.id} className="rounded-lg border border-border p-3">
         <summary className="cursor-pointer break-words py-1 text-sm font-medium">{kinds[entry.kind]} · {entry.id} · {entry.statement}</summary>
         <div className="mt-3 space-y-2 text-sm leading-relaxed">
           <p>性质：{entry.basis === "source_fact" ? "来源事实（语义以审查为准）" : "教学设计判断"}</p>
           <p className="break-words">关联目标：{entry.requirement_ids.join("、")}；先修：{entry.prerequisite_ids.join("、") || "无条目先修"}</p>
-          <p className="break-words">适用与限制：{entry.applicability}</p>
+          <p className="break-words">适用与限制：{outlineMetadataText(entry.applicability)}</p>
           <p className="break-all">真实摘录：{entry.excerpt_ids.join("、")}</p>
           <div className="flex flex-wrap gap-2">{entry.excerpt_ids.map((id) => {
             const excerpt = research.excerpts.find((item) => item.id === id);
@@ -105,10 +106,10 @@ export function CurriculumResearch({ taskId, research }: { taskId: string; resea
           {entry.experience && <dl className="space-y-2">{Object.entries(entry.experience).map(([key, value]) => <div key={key}><dt className="text-muted-foreground">{({ public_actor: "公开作者/团队", published_at: "公开时间", scenario: "场景", action: "措施", result: "结果", limitations: "限制" } as Record<string, string>)[key] ?? key}</dt><dd className="break-words">{value}</dd></div>)}</dl>}
         </div>
       </details>)}</div>
-      <p className="text-sm leading-relaxed">版本与条件：{research.report.version_conditions.join("；")}</p>
-      <p className="text-sm leading-relaxed">报告已知缺口：{research.report.known_gaps.join("；") || "作者未登记其他缺口，以独立审查为准"}</p>
+      <p className="text-sm leading-relaxed">版本与条件：{research.report.version_conditions.map(outlineMetadataText).join("；")}</p>
+      <p className="text-sm leading-relaxed">报告已知缺口：{research.report.known_gaps.map(outlineMetadataText).join("；") || "作者未登记其他缺口，以独立审查为准"}</p>
     </> : <p className="text-sm text-muted-foreground">尚无已保存的独立报告；当前执行状态见上方阶段与停止原因。</p>}
-    {research.review_items.length > 0 && <details className="rounded-lg bg-muted/30 p-3"><summary className="cursor-pointer py-1 text-sm font-medium">实际审查结果（{research.review_items.length} 项）</summary><div className="mt-2 space-y-2">{research.review_items.map((item) => <p key={item.id} className="break-words text-sm leading-relaxed">{item.id} / {item.field} · {item.verdict}：{item.reason}</p>)}</div></details>}
+    {research.review_items.length > 0 && <details className="rounded-lg bg-muted/30 p-3"><summary className="cursor-pointer py-1 text-sm font-medium">实际审查结果（{research.review_items.length} 项）</summary><div className="mt-2 space-y-2">{research.review_items.map((item) => <p key={item.id} className="break-words text-sm leading-relaxed">{item.id} / {outlineMetadataText(item.field)} · {item.verdict}：{outlineMetadataText(item.reason)}</p>)}</div></details>}
     <div className="space-y-2"><h5 className="text-sm font-medium">已保存原文</h5>{research.sources.map((source) => <div key={source.url} className="min-w-0 rounded-lg border border-border p-3">
       <p className="break-all text-sm">{source.url}</p><p className="mt-1 text-sm text-muted-foreground">{source.characters.toLocaleString("zh-CN")} 字符 · 采集 {source.capture_status}（实际提取正文，不推断远端完整）</p>
       <Button type="button" variant="outline" className="mt-2 min-h-11" disabled={loading} onClick={() => void read(source.url)}>读取已保存原文</Button>
