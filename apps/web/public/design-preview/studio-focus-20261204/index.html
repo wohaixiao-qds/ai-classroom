@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="light" />
+    <title>生成中心 · 专注展开交互案例</title>
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="./styles.css" />
+    <script src="./app.js" defer></script>
+  </head>
+  <body>
+    <a class="skip-link" href="#main-content">跳到主要内容</a>
+    <svg class="icon-definitions" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+      <symbol id="i-book" viewBox="0 0 24 24"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20M6.5 3H20v19H6.5A2.5 2.5 0 0 1 4 19.5v-14A2.5 2.5 0 0 1 6.5 3Z"/><path d="M8 7h8M8 11h6"/></symbol>
+      <symbol id="i-grid" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></symbol>
+      <symbol id="i-studio" viewBox="0 0 24 24"><path d="M12 3 3 8l9 5 9-5-9-5ZM3 12l9 5 9-5M3 16l9 5 9-5"/></symbol>
+      <symbol id="i-chart" viewBox="0 0 24 24"><path d="M3 3v18h18M7 14l4-4 4 3 6-8"/></symbol>
+      <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12 4 4L19 6"/></symbol>
+      <symbol id="i-chevron" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></symbol>
+      <symbol id="i-expand" viewBox="0 0 24 24"><path d="M14 3h7v7M21 3l-8 8M10 21H3v-7M3 21l8-8"/></symbol>
+      <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M19 12H5m7-7-7 7 7 7"/></symbol>
+      <symbol id="i-message" viewBox="0 0 24 24"><path d="M21 11.5a8.4 8.4 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.4 8.4 0 0 1-3.8-.9L3 21l1.9-5.7A8.4 8.4 0 0 1 4 11.5a8.5 8.5 0 0 1 4.7-7.6 8.4 8.4 0 0 1 3.8-.9h.5a8.5 8.5 0 0 1 8 8v.5Z"/></symbol>
+      <symbol id="i-layout" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M10 4v16"/></symbol>
+    </svg>
+
+    <aside class="sidebar" aria-label="工作台导航示意">
+      <div class="brand"><span class="brand-mark"><svg class="icon"><use href="#i-book"/></svg></span><span>研读工作台<small>AI CLASSROOM</small></span></div>
+      <div class="nav-label">学习空间</div>
+      <div class="nav-item"><svg class="icon"><use href="#i-grid"/></svg>学习书架</div>
+      <div class="nav-item active" aria-current="page"><svg class="icon"><use href="#i-studio"/></svg>生成中心<span class="nav-dot"></span></div>
+      <div class="nav-label second-label">质量与运行</div>
+      <div class="nav-item"><svg class="icon"><use href="#i-chart"/></svg>运行观测</div>
+      <div class="nav-item"><svg class="icon"><use href="#i-check"/></svg>人工抽查</div>
+      <div class="sidebar-bottom"><span class="local-dot"></span>本地设计预览<small>交互示例数据</small></div>
+    </aside>
+
+    <main id="main-content" class="main-content">
+      <header class="page-header">
+        <div><p class="breadcrumb">学习空间 <span>/</span> 生成中心</p><h1>生成中心</h1></div>
+        <span class="demo-badge">交互案例 · 方案一</span>
+      </header>
+
+      <section class="design-note" aria-label="案例操作说明">
+        <span class="note-icon"><svg class="icon"><use href="#i-layout"/></svg></span>
+        <div><strong>双栏看全貌，长内容专注展开</strong><p>点击任意一侧的「展开」入口，体验通栏阅读；返回时保留草稿、目录状态和原位置。</p></div>
+      </section>
+
+      <section class="task-heading" aria-label="示例学习计划">
+        <div><p class="eyebrow">系统课程 · 示例计划</p><h2>RAG 后端工程，从链路到评估</h2><p class="task-description">面向有后端经验的开发者，建立可解释、可验证的 RAG 工程框架。</p></div>
+        <div class="task-meta"><span class="status-badge"><span></span>等待审阅</span><p>4 篇 · 6 课</p></div>
+      </section>
+
+      <div id="overview" class="overview-grid">
+        <section class="panel requirements-panel" aria-labelledby="requirements-title">
+          <header class="panel-header"><div><p class="eyebrow">01 / 输入</p><h3 id="requirements-title">学习需求</h3></div><button class="text-button" id="open-brief" data-focus="brief">完整定位<svg class="icon"><use href="#i-expand"/></svg></button></header>
+          <div class="conversation-preview">
+            <div class="message user-message"><div class="message-label"><span class="avatar user-avatar">我</span><strong>我的学习目标</strong></div><p>想系统学习 RAG 的后端实现。重点是检索链路、上下文组装和效果评估，希望能用工程实验理解取舍。</p></div>
+            <div class="message assistant-message"><div class="message-label"><span class="avatar assistant-avatar"><svg class="icon"><use href="#i-book"/></svg></span><strong>需求已整理</strong></div><p>按一条完整的工程链路组织课程：先建立全貌，再拆解检索与生成，最后用评估推动迭代。</p><button class="inline-button" id="open-conversation" data-focus="conversation">展开对话记录<svg class="icon"><use href="#i-expand"/></svg></button></div>
+          </div>
+          <dl class="requirement-summary"><div><dt>学习基础</dt><dd>熟悉后端开发、HTTP 与数据库</dd></div><div><dt>本轮重点</dt><dd>检索链路、生成链路、评估与迭代</dd></div><div><dt>内容边界</dt><dd>公开资料与工程案例，暂不涉及生产部署</dd></div></dl>
+          <div class="draft-area"><div class="draft-label">补充学习需求 <span>草稿</span></div><button id="open-draft" class="draft-preview-button" data-focus="draft"><span id="draft-preview" class="draft-preview empty">想补充实验偏好或学习重点？</span><span class="draft-edit-action">展开编辑<svg class="icon" aria-hidden="true"><use href="#i-expand"/></svg></span></button><p id="draft-meta" class="field-help">完整编辑也在专注模式中进行，返回后会显示草稿摘要。</p></div>
+        </section>
+
+        <section class="panel outline-panel" aria-labelledby="outline-title">
+          <header class="panel-header"><div><p class="eyebrow">02 / 产出</p><h3 id="outline-title">学习大纲</h3></div><span class="subtle-label">6 课</span></header>
+          <ol class="stage-list" aria-label="生成阶段"><li class="done"><span><svg class="icon"><use href="#i-check"/></svg></span>系统调研</li><li class="done"><span><svg class="icon"><use href="#i-check"/></svg></span>大纲编排</li><li class="done"><span><svg class="icon"><use href="#i-check"/></svg></span>独立验收</li><li class="current" aria-current="step"><span>4</span>审阅确认</li></ol>
+          <p class="outline-status">独立审查通过，等待用户审阅；正文尚未生成。</p>
+          <div id="course-outline" class="course-outline"></div>
+          <div class="outline-hint"><svg class="icon"><use href="#i-expand"/></svg><span>展开学习要求，进入通栏专注阅读</span></div>
+        </section>
+      </div>
+
+      <section id="focus-view" class="focus-view" aria-label="专注阅读" hidden>
+        <div id="focus-toolbar" class="focus-toolbar"><button class="back-button" data-action="back"><svg class="icon"><use href="#i-arrow"/></svg>返回双栏</button><span id="focus-mode-label" class="focus-mode-label">大纲专注阅读</span><span class="keyboard-hint"><kbd>Esc</kbd> 返回</span></div>
+        <div id="context-summary" class="context-summary"></div>
+        <section class="focus-paper"><div id="focus-navigation" class="focus-navigation"></div><article id="focus-content" class="reading"></article><footer id="focus-footer" class="focus-footer"></footer></section>
+      </section>
+
+      <footer class="demo-footer"><span>布局交互案例</span><p>全部内容为示例；此页面不连接任务、模型或生成操作。</p></footer>
+      <p id="announcement" class="sr-only" aria-live="polite" aria-atomic="true"></p>
+    </main>
+  </body>
+</html>
