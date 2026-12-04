@@ -10,7 +10,7 @@ const STAGES = [
   { key: "outline_preview", title: "审阅确认", description: "审阅通过验收的大纲并决定", icon: MessageSquare },
 ] as const;
 
-export function OutlineStages({ detail }: { detail: Detail }) {
+export function OutlineStages({ detail, compact = false }: { detail: Detail; compact?: boolean }) {
   const owner = detail.reconcile_attempt ? null : detail.plan.attempts.find((attempt) => attempt.status === "running");
   const active = detail.work_items.find((work) => work.work_item_id === owner?.work_item_id);
   const findings = detail.outline_candidate?.findings ?? [];
@@ -41,13 +41,13 @@ export function OutlineStages({ detail }: { detail: Detail }) {
       return <li key={stage.key} data-state={complete ? "complete" : current ? "active" : needsRepair ? "warning" : "pending"} aria-current={current ? "step" : undefined} title={stage.description}>
         <span className="studio-stage-icon"><Icon aria-hidden="true" size={15} className={current ? "motion-safe:animate-spin" : ""} /></span>
         <strong>{stage.title}</strong><span className="studio-stage-state">{state}</span>
-        {needsRepair && <p className="text-xs leading-6 text-warning">{findings.some((finding) => finding.responsible_work_key === stage.key) ? "具体问题见目录下方" : work?.stop_code ?? "查看运行记录"}</p>}
+        {!compact && needsRepair && <p className="text-xs leading-6 text-warning">{findings.some((finding) => finding.responsible_work_key === stage.key) ? "具体问题见目录下方" : work?.stop_code ?? "查看运行记录"}</p>}
       </li>;
     })}</ol>
-    {reviewPassed && <p className="studio-stage-notice">可展开下方完整目录。{mappingComplete
+    {!compact && reviewPassed && <p className="studio-stage-notice">可展开下方完整目录。{mappingComplete
       ? `${detail.outline_contract_mapping?.contracts?.length ?? 0} 个可出课节点的单课契约草案已通过字段校验。${decision === "confirmed" ? "你的版本确认已保存。" : "请在下方用户审阅入口阅读并作出决定。"}`
       : "单课契约映射仍在等待，用户确认暂不可用。"}</p>}
-    {(blocked || detail.reconcile_attempt) && <p role="status" className="studio-stage-warning">{detail.next_step}</p>}
-    <div className="studio-next-stage"><FileText size={18} aria-hidden="true" /><div><strong>章节生成</strong><p>本期交付大纲与单课要求，逐课生成入口尚未开放。</p></div><button type="button" disabled><LockKeyhole size={14} aria-hidden="true" />尚未开放</button></div>
+    {(blocked || detail.reconcile_attempt) && <p role="status" className="studio-stage-warning">{compact ? <>{detail.reconcile_attempt ? "执行结果待核对。" : "存在待处理的问题。"}<a href="#studio-run-records" className="ml-2 text-primary underline underline-offset-4">查看运行记录详情</a></> : detail.next_step}</p>}
+    <div className="studio-next-stage"><FileText size={18} aria-hidden="true" /><div><strong>章节生成</strong>{!compact && <p>本期交付大纲与单课要求，逐课生成入口尚未开放。</p>}</div><button type="button" disabled><LockKeyhole size={14} aria-hidden="true" />尚未开放</button></div>
   </section>;
 }

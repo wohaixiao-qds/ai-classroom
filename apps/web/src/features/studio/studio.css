@@ -17,6 +17,7 @@
 
 .studio-intent-panel,
 .studio-result-panel,
+.studio-task-progress,
 .studio-run-records,
 .studio-secondary-panel {
   min-width: 0;
@@ -51,6 +52,24 @@
 
 .studio-intent-panel > :first-child { justify-content: flex-start; }
 
+.studio-result-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px 12px;
+}
+
+.studio-result-actions button {
+  min-height: 44px;
+  padding-inline: 0;
+  color: var(--accent);
+}
+
+.studio-result-heading:has(.studio-result-actions) {
+  align-items: center;
+}
+
 .studio-intent-chat {
   display: grid;
   min-width: 0;
@@ -60,12 +79,7 @@
 .studio-conversation {
   display: grid;
   min-width: 0;
-  max-height: 400px;
   gap: 24px;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  padding-right: 8px;
-  scrollbar-gutter: stable;
 }
 
 .studio-conversation:empty {
@@ -377,6 +391,7 @@
 }
 
 .studio-run-records,
+.studio-task-progress,
 .studio-task-history {
   grid-column: 1 / -1;
 }
@@ -507,6 +522,7 @@
 
   .studio-intent-panel,
   .studio-result-panel,
+  .studio-task-progress,
   .studio-run-records,
   .studio-secondary-panel {
     padding: 18px 16px;
@@ -532,7 +548,94 @@
     padding-left: 0;
   }
 
-  .studio-conversation {
-    max-height: 360px;
+}
+
+.studio-page[data-focused] > .workspace-header,
+.studio-page[data-focused] .studio-overview-history,
+.studio-page[data-focused] .studio-task-history,
+.studio-page[data-focused] .studio-run-records { display: none; }
+.studio-page[data-focused] .studio-task-layout { grid-template-columns: minmax(0, 1fr); }
+.studio-page[data-focused] .studio-intent-panel,
+.studio-page[data-focused] .studio-result-panel { grid-column: 1 / -1; }
+.studio-page[data-focused] .studio-system-outline,
+.studio-page[data-focused] .studio-intent-chat { max-width: 76ch; margin-inline: auto; }
+.studio-result-panel:has(.studio-system-outline[data-reading]) > :not(.studio-system-outline) { display: none; }
+.studio-result-panel:has(.studio-review-detail:not([hidden])) > :not(.studio-review-detail) { display: none; }
+.studio-outline-entry { display: flex; align-items: center; justify-content: space-between; gap: 12px; width: 100%; min-height: 44px; text-align: left; font-size: 14px; font-weight: 500; }
+.studio-outline-entry svg { flex-shrink: 0; }
+.studio-focus-course-nav { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 16px; padding-bottom: 16px; border-bottom: 1px solid var(--line); }
+.studio-focus-course-nav button { min-height: 44px; }
+.studio-system-outline[data-reading] .studio-outline-content { padding-left: 0; font-size: 16px; line-height: 1.9; }
+.studio-system-outline[data-reading] .studio-outline-row > summary,
+.studio-system-outline[data-reading] .studio-outline-group > summary { font-size: 20px; }
+
+.studio-task-progress .studio-stages {
+  display: grid;
+  gap: 12px 28px;
+  padding: 0;
+  margin: 0;
+  border: 0;
+}
+
+.studio-task-progress .studio-stage-track {
+  padding: 0;
+}
+
+.studio-task-progress .studio-next-stage {
+  padding-top: 12px;
+}
+
+@media (width >= 48rem) {
+  .studio-task-progress .studio-stages {
+    grid-template-columns: minmax(0, 1fr) auto;
   }
+
+  .studio-task-progress .studio-stages > :first-child,
+  .studio-task-progress .studio-stage-warning {
+    grid-column: 1 / -1;
+  }
+
+  .studio-task-progress .studio-next-stage {
+    align-self: center;
+    padding: 0;
+    border: 0;
+  }
+}
+
+.studio-system-outline[data-overview] {
+  display: grid;
+  gap: 12px;
+}
+
+.studio-system-outline[data-overview] > * {
+  margin-block: 0;
+}
+
+.studio-system-outline[data-overview] h3 {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  font-size: 18px;
+  line-height: 1.6;
+}
+
+.studio-system-outline[data-overview] .studio-outline-row > summary {
+  padding-block: 8px;
+}
+
+.studio-system-outline[data-overview] .studio-outline-row strong {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.studio-outline-all {
+  justify-self: start;
+  min-height: 44px;
+  padding-inline: 0;
+  color: var(--accent);
+  white-space: normal;
+  text-align: left;
 }

@@ -3,6 +3,7 @@ import { Sprout, SquarePen } from "lucide-react";
 import { useRef, useState } from "react";
 
 import { PageError, PageLoading } from "../../components/PageState";
+import { FocusRegion, FocusWorkspace } from "../../components/FocusWorkspace";
 import { SectionHeader } from "../../components/SectionHeader";
 import { Button } from "../../components/ui/button";
 import { useCatalog } from "../../hooks/useCatalog";
@@ -26,7 +27,7 @@ export function StudioPage() {
   if (!cat) return <PageLoading />;
 
   return (
-    <div className="workspace-page studio-page space-y-8">
+    <FocusWorkspace className="workspace-page studio-page space-y-8" overviewLabel="返回生成概览">
       <header className="workspace-header">
         <div>
           <h1 className="workspace-title">生成中心</h1>
@@ -34,17 +35,19 @@ export function StudioPage() {
         </div>
       </header>
 
-      <HarnessTasks focusTaskId={outlineTaskId} intentPanel={<section className="studio-intent-panel">
+      <HarnessTasks focusTaskId={outlineTaskId} intentPanel={<FocusRegion id="intent" label="学习需求对话" summary="定位、完整对话与草稿"><section className="studio-intent-panel">
           <SectionHeader icon={Sprout} title="学习需求对话" hint="聊清目标和范围，逐步整理学习定位。" />
           <OutlineIntentChat onTask={setOutlineTaskId} />
           {err && <p role="alert" className="mt-3 text-sm text-destructive">{err}</p>}
           <div className="studio-note-entry"><Button ref={noteTrigger} variant="ghost" className="min-h-11 text-muted-foreground" onClick={() => setNotePickerOpen(true)}><SquarePen size={16} aria-hidden="true" />从已有笔记生成</Button></div>
-        </section>} />
+        </section></FocusRegion>} />
 
+      <div className="studio-overview-history space-y-8">
       <GenerationTasks refreshKey="" focusJob={focusJob} />
       <details className="studio-secondary-panel"><summary className="min-h-11 cursor-pointer text-sm font-medium">历史领域大纲</summary><OutlinePanel /></details>
       <WishlistPanel refreshKey={0} onFocusJob={(job) => setFocusJob({ ...job })} />
+      </div>
       {notePickerOpen && <NotePicker open onOpenChange={setNotePickerOpen} notes={cat.notes} returnFocus={() => noteTrigger.current?.focus()} onFocusJob={(job) => setFocusJob({ ...job })} />}
-    </div>
+    </FocusWorkspace>
   );
 }

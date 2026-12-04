@@ -4,6 +4,7 @@ import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 
 import { SectionHeader } from "../../components/SectionHeader";
+import { FocusRegion, useFocusWorkspace } from "../../components/FocusWorkspace";
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "../../components/ui/dialog";
@@ -49,10 +50,14 @@ const OUTLINE_FIELDS: Record<string, string> = {
 };
 
 function TaskResult({ children }: { children: ReactNode }) {
-  return <section id="studio-current-task" tabIndex={-1} className="studio-result-panel" aria-label="当前任务的目录与进度">{children}</section>;
+  return <FocusRegion id="outline" label="学习大纲与进度" summary="阶段进展、课程目录与学习要求">
+    <section id="studio-current-task" tabIndex={-1} className="studio-result-panel" aria-label="当前任务的目录与进度">{children}</section>
+  </FocusRegion>;
 }
 
-function TaskDetail({ taskId, onChanged }: { taskId: string; onChanged: () => void }) {
+function TaskDetail({ taskId, onChanged, onDetail, focusRequested, onFocused }: { taskId: string; onChanged: () => void; onDetail: (detail: Detail | null) => void; focusRequested: boolean; onFocused: (taskId: string) => void }) {
+  const { active, enter } = useFocusWorkspace();
+  const reviewing = active?.id === "outline" && active.title === "大纲审阅与决定";
   const [detail, setDetail] = useState<Detail | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
@@ -94,6 +99,18 @@ function TaskDetail({ taskId, onChanged }: { taskId: string; onChanged: () => vo
     const timer = window.setInterval(() => void load(controller.signal), 5000);
     return () => { controller.abort(); window.clearInterval(timer); };
   }, [load]);
+  useEffect(() => onDetail(detail), [detail, onDetail]);
+  useEffect(() => {
+    if (!focusRequested || loading || (detail ? detail.task.task_id !== taskId : !loadError)) return;
+    const frame = requestAnimationFrame(() => {
+      const overview = document.getElementById("studio-current-task");
+      if (!overview) return;
+      overview.focus({ preventScroll: true });
+      overview.scrollIntoView({ behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth", block: "start" });
+      onFocused(taskId);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [detail, focusRequested, loadError, loading, onFocused, taskId]);
 
   function keyFor(body: unknown) {
     const signature = JSON.stringify(body);
@@ -200,9 +217,14 @@ function TaskDetail({ taskId, onChanged }: { taskId: string; onChanged: () => vo
   };
   return <div className="studio-task-detail">
     <TaskResult>
-    <div className="studio-result-heading"><div><h2>{task.artifact_type === "system_outline" ? "学习大纲与生成进度" : "课程生成进度"}</h2><p className="mt-1 text-sm text-muted-foreground [overflow-wrap:anywhere]">{detail.outline_intent?.topic ?? task.goal}</p></div><Badge variant={task.status === "delivered" ? "success" : task.status === "blocked" || task.status === "failed" ? "warning" : "secondary"}>版本 {task.revision_no}</Badge></div>
-    {task.artifact_type === "system_outline" && <OutlineStages detail={detail} />}
-    {task.artifact_type === "system_outline" && outlinePreview && <section aria-label="系统课程大纲审阅确认" className="mb-5 space-y-3 rounded-xl border border-primary/30 bg-primary/5 p-4">
+    <div className="studio-result-heading"><div><h2>{task.artifact_type === "system_outline" ? "学习目录" : "课程生成进度"}</h2>{task.artifact_type !== "system_outline" && <p className="mt-1 text-sm text-muted-foreground [overflow-wrap:anywhere]">{task.goal}</p>}</div><div className="studio-result-actions">
+      <Badge variant={task.status === "delivered" ? "success" : task.status === "blocked" || task.status === "failed" ? "warning" : "secondary"}>版本 {task.revision_no}</Badge>
+      {task.artifact_type === "system_outline" && outlinePreview && <Button type="button" variant="ghost" onClick={(event) => enter("outline", "大纲审阅与决定", event.currentTarget)}>{outlinePreview.status === "ready" ? "审阅与确认" : "审阅详情"}<ArrowUpRight size={15} aria-hidden="true" /></Button>}
+    </div>
+    </div>
+    {task.artifact_type === "system_outline" && <div hidden={active === null}><OutlineStages detail={detail} /></div>}
+    {task.artifact_type === "system_outline" && outlinePreview && <section hidden={!reviewing} aria-label="系统课程大纲审阅确认" className="studio-review-detail mb-5 space-y-3 rounded-xl border border-primary/30 bg-primary/5 p-4">
+      <Button type="button" variant="ghost" onClick={() => enter("outline", "学习大纲与进度")}>查看全部目录</Button>
       <div className="flex flex-wrap items-start justify-between gap-3"><div><h3 className="flex items-center gap-2 text-base font-semibold"><ShieldCheck size={17} aria-hidden="true" />用户审阅入口</h3><p className="mt-1 text-sm leading-6 text-muted-foreground">{outlinePreview.status === "rejected" ? "该旧版本的拒绝与具名意见已保存，修订版须重新审查和确认。" : "当前版本已通过独立审查和单课契约映射。确认只记录大纲版本，不发布课程、不生成正文。"}</p></div><Badge variant={outlinePreview.status === "ready" ? "secondary" : outlinePreview.status === "confirmed" ? "success" : "warning"}>{outlinePreview.status === "ready" ? "等待用户决定" : outlinePreview.status === "confirmed" ? "用户已确认" : "已拒绝"}</Badge></div>
       <dl className="grid gap-2 text-xs text-muted-foreground sm:grid-cols-2"><div><dt>大纲版本</dt><dd className="break-all font-mono">{outlinePreview.outline_hash}</dd></div><div><dt>审查报告</dt><dd className="break-all font-mono">{outlinePreview.review_report_hash}</dd></div><div><dt>契约映射</dt><dd className="break-all font-mono">{outlinePreview.contract_mapping_hash}</dd></div><div><dt>预览指纹</dt><dd className="break-all font-mono">{outlinePreview.preview_hash}</dd></div></dl>
       {outlinePreview.status === "ready" && <div className="flex flex-wrap gap-2"><Button className="min-h-11" disabled={busy !== null || !has("outline_decision")} onClick={() => openOutlineDecision("confirmed")}>确认此大纲版本</Button><Button variant="outline" className="min-h-11" disabled={busy !== null || !has("outline_decision")} onClick={() => openOutlineDecision("rejected")}>拒绝并提出具名意见</Button></div>}
@@ -224,7 +246,7 @@ function TaskDetail({ taskId, onChanged }: { taskId: string; onChanged: () => vo
     })}</ol></section>}
     </TaskResult>
 
-    <section className="studio-run-records space-y-5" aria-label="当前任务运行记录与操作">
+    <section id="studio-run-records" className="studio-run-records space-y-5" aria-label="当前任务运行记录与操作">
     <div className="studio-record-heading"><h2>运行记录与任务操作</h2><span className="text-sm text-muted-foreground tabular-nums">候选版本 {task.revision_no}</span></div>
     {task.artifact_type === "system_outline" && <details className="studio-record-disclosure text-sm"><summary className="min-h-11 cursor-pointer font-medium">已确认学习定位与本次执行边界</summary><section aria-label="系统课程大纲输入" className="space-y-3 pt-3">
       <h4 className="font-medium">系统课程大纲 · 已确认定位</h4>
@@ -318,12 +340,18 @@ function TaskDetail({ taskId, onChanged }: { taskId: string; onChanged: () => vo
 }
 
 export function HarnessTasks({ focusTaskId, intentPanel }: { focusTaskId?: string | null; intentPanel?: ReactNode }) {
+  const { active } = useFocusWorkspace();
   const [tasks, setTasks] = useState<Summary[]>([]);
+  const [progressDetail, setProgressDetail] = useState<Detail | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
+  const [pendingTaskFocus, setPendingTaskFocus] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [createOpen, setCreateOpen] = useState(false);
+  const completeTaskFocus = useCallback((taskId: string) => {
+    setPendingTaskFocus((current) => current === taskId ? null : current);
+  }, []);
   const load = useCallback(async (signal?: AbortSignal) => {
     try {
       const values = await harnessRequest<Summary[]>("/api/v1/harness/tasks?limit=100", { signal });
@@ -355,9 +383,12 @@ export function HarnessTasks({ focusTaskId, intentPanel }: { focusTaskId?: strin
     setNotice(result.note); setSelected(result.task_id); setCreateOpen(false); await load();
   }
   return <div className="studio-task-layout">
+    <div className="studio-task-progress" hidden={active !== null || progressDetail?.task.task_id !== selected || progressDetail?.task.artifact_type !== "system_outline"}>
+      {progressDetail && <OutlineStages detail={progressDetail} compact />}
+    </div>
     {intentPanel}
-    {selected ? <TaskDetail key={selected} taskId={selected} onChanged={() => void load()} /> : <TaskResult>
-      <div className="studio-result-heading"><h2>学习大纲与生成进度</h2></div>
+    {selected ? <TaskDetail key={selected} taskId={selected} onChanged={() => void load()} onDetail={setProgressDetail} focusRequested={pendingTaskFocus === selected} onFocused={completeTaskFocus} /> : <TaskResult>
+      <div className="studio-result-heading"><h2>学习目录</h2></div>
       <div className="studio-result-empty"><ListChecks size={28} aria-hidden="true" /><h3>{loading ? "正在读取任务…" : "从学习目标开始"}</h3><p>{loading ? "已保存的目录和真实阶段会在这里恢复。" : "先在学习需求对话中聊清目标。确认定位并开始调研后，这里会显示真实进展与学习目录。"}</p></div>
     </TaskResult>}
     <section id="harness-tasks" aria-label="契约生成任务" className="studio-task-history min-w-0 space-y-3">
@@ -369,10 +400,8 @@ export function HarnessTasks({ focusTaskId, intentPanel }: { focusTaskId?: strin
       <div className="studio-task-table">{tasks.map((task) => {
         const current = selected === task.task_id;
         return <button key={task.task_id} type="button" className="studio-task-row" aria-pressed={current} onClick={() => {
+          setPendingTaskFocus(task.task_id);
           setSelected(task.task_id);
-          const overview = document.getElementById("studio-current-task");
-          overview?.focus({ preventScroll: true });
-          overview?.scrollIntoView({ behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth", block: "start" });
         }}><span className="min-w-0"><span className="block font-medium [overflow-wrap:anywhere]">{task.goal}</span><span className="mt-1 block text-sm text-muted-foreground [overflow-wrap:anywhere]">{task.artifact_type === "system_outline" ? "系统课程大纲" : "课程任务"} · 候选版本 {task.revision_no} · 契约版本 {task.contract_version}{task.artifact_type !== "system_outline" && <> · {task.project_key}</>}</span></span><Badge variant={task.status === "delivered" ? "success" : task.status === "blocked" || task.status === "failed" ? "warning" : "secondary"}>{task.artifact_type === "system_outline" && task.status === "running" ? "查看阶段进度" : STATUS[task.status] || task.status}</Badge><span className="studio-task-row-action">{current ? "正在查看" : "查看进展"}<ArrowUpRight size={15} aria-hidden="true" /></span></button>;
       })}</div>
     </section>

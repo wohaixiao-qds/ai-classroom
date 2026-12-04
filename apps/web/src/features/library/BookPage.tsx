@@ -225,8 +225,7 @@ export function BookPage() {
         })}</ol></section>)}</div> : <div className="library-empty"><ListTree size={27} aria-hidden="true" /><h3>目录暂时没有课程</h3><p>课程条目生成后会显示在这里。</p></div>}
       </section>
 
-      <aside className="book-aside">
-        {cursor && cursorFile ? <section className="library-surface book-next"><h2>下一步</h2><p className="book-next__position">第 {detail.courses.findIndex((c) => c.id === cursor.id) + 1} / {detail.courses.length} 课</p><h3>{cursor.title}</h3>{cursor.goal && <p>{cursor.goal}</p>}<Button asChild><Link to={`/read/${cursorFile}`} viewTransition>开始阅读<ArrowRight size={16} aria-hidden="true" /></Link></Button></section> : <section className="book-side-section"><h2><BookOpen size={18} aria-hidden="true" />{bookFinished ? "全书已学完" : "课件尚未开始"}</h2><p>{bookFinished ? "可以回读任意课程，也可以通过综合复测检查知识是否仍然清楚。" : "从目录中选择一门课，点击点单备课。已生成的课件会出现在课程下方。"}</p></section>}
+      <aside className="book-aside" aria-label="学习说明与调研依据">
         <section className="book-side-section"><h2><Route size={18} aria-hidden="true" />学习如何计入进度</h2><ul><li>每门大纲课可以关联一片或多片课件。</li><li>多片课件全部完成，整门课才标记为已学。</li><li>全书完成后可进行综合复测，优先覆盖薄弱检查点。</li></ul></section>
         <section className="book-side-section"><h2><LinkIcon size={18} aria-hidden="true" />调研来源</h2>{detail.source_status === "historical_unrecorded" ? <p>这本旧大纲没有保存调研来源记录。</p> : detail.source_evidence?.length ? <><ul className="book-source-list">{detail.source_evidence.map((source) => <li key={source.id}><a href={source.url} target="_blank" rel="noreferrer" title={`网页快照指纹 ${source.snapshot_sha256 ?? "未提供"}`}>{source.title}<ArrowUpRight size={13} aria-hidden="true" /></a></li>)}</ul><p>来源记录用于追溯课程设计依据，不代表先修关系或正文质量已经通过核验。</p></> : <p>尚未保存可展示的调研来源。</p>}</section>
       </aside></div>

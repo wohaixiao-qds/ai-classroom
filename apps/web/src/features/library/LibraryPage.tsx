@@ -1,10 +1,11 @@
 /** 课程库(P7 两层导航)= 书架:每本大纲一本书(封面卡),点书进 /books/:topic
  *  看目录(篇→课,挂接课件平铺真实标题),从目录继续学习。
  *  旧「一页平铺所有大纲卡」换成了真实书架隐喻——目录细节下沉到书页层。 */
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
-import { ArrowLeft, ArrowRight, ArrowUpRight, BookOpen, Bookmark, Check, ChevronDown, ChevronRight, CircleCheck, ExternalLink, FileText, ListTree, LoaderCircle, NotebookPen, Plus, RotateCcw, Route, SquarePen } from "lucide-react";
+import { ArrowLeft, ArrowRight, ArrowUpRight, BookOpen, Bookmark, Check, ChevronRight, CircleCheck, ExternalLink, FileText, ListTree, LoaderCircle, NotebookPen, Plus, RotateCcw, Route, SquarePen } from "lucide-react";
 
+import { FocusRegion, FocusWorkspace, useFocusWorkspace } from "../../components/FocusWorkspace";
 import { KindIcon } from "../../components/KindIcon";
 import { PageError, PageLoading } from "../../components/PageState";
 import { Badge } from "../../components/ui/badge";
@@ -65,6 +66,62 @@ interface ShelfBook {
     course_file_ids?: string[];
     prep_status?: string | null;
   }[];
+}
+
+function DueReviewPanel({ due }: { due: ReviewDue }) {
+  const { active, enter } = useFocusWorkspace();
+  const focused = active?.id === "reviews";
+
+  return (
+    <FocusRegion id="reviews" label="到期复习" summary={`共 ${due.items.length} 项到期`}>
+      <article className="library-surface library-review">
+        <div className="library-review__heading"><h2><RotateCcw size={17} aria-hidden="true" />到期复习</h2><Badge variant="warning">{due.items.length} 项到期</Badge></div>
+        <p>先试着回忆，再对照答案。复习记录将继续进入间隔排期。</p>
+        <div className="library-actions">
+          <Button variant="outline" asChild><Link to={`/read/${due.items[0].course_id}?section=${due.items[0].page_no}`} viewTransition>开始复习<ArrowRight size={16} aria-hidden="true" /></Link></Button>
+          <Button variant="ghost" hidden={focused} onClick={(event) => enter("reviews", "到期复习", event.currentTarget)}>查看全部 {due.items.length} 项<ArrowUpRight size={15} aria-hidden="true" /></Button>
+        </div>
+        <div className="library-review__items" hidden={!focused}>
+          <ul>
+            {due.items.map((r) => (
+              <li key={`${r.course_id}/${r.page_id}`}>
+                <Link to={`/read/${r.course_id}?section=${r.page_no}`} viewTransition>
+                  <span><strong>{r.page_title}</strong><small>{r.course_title}{r.overdue_days > 0 && ` · 逾期 ${r.overdue_days} 天`}</small></span>
+                  <Badge variant={r.mastery >= 0.9 ? "success" : "warning"}>{Math.round(r.mastery * 100)}%</Badge>
+                </Link>
+                {r.gaps.length > 0 && <p>上次漏了：{r.gaps.join("；")}</p>}
+              </li>
+            ))}
+          </ul>
+        </div>
+      </article>
+    </FocusRegion>
+  );
+}
+
+function CourseFocusSection({ id, title, summary, preview, children }: {
+  id: string;
+  title: string;
+  summary: string;
+  preview: string;
+  children: ReactNode;
+}) {
+  const { active, enter } = useFocusWorkspace();
+  const focused = active?.id === id;
+  const compactPreview = preview.replace(/\s+/g, " ").trim();
+
+  return (
+    <FocusRegion id={id} label={title} summary={summary}>
+      <section className="course-section" aria-labelledby={`course-${id}-title`}>
+        <div className="library-section-heading"><h2 id={`course-${id}-title`}>{title}</h2><span>{summary}</span></div>
+        <div className="course-focus-summary" hidden={focused}>
+          <p>{compactPreview.slice(0, 120)}{compactPreview.length > 120 ? "…" : ""}</p>
+          <Button variant="outline" onClick={(event) => enter(id, title, event.currentTarget)}>查看{title}<ArrowUpRight size={15} aria-hidden="true" /></Button>
+        </div>
+        <div className="course-focus-body" hidden={!focused}>{children}</div>
+      </section>
+    </FocusRegion>
+  );
 }
 
 export function LibraryPage() {
@@ -136,11 +193,13 @@ export function LibraryPage() {
         <Button asChild><Link to="/studio"><Plus size={17} aria-hidden="true" />创建学习计划</Link></Button>
       </header>
 
+      <FocusWorkspace className="library-focus" overviewLabel="返回学习概览">
       {(continuing.length > 0 || (due && due.items.length > 0)) && (
         <section aria-label="今日学习" className={cn("library-today", !(continuing.length > 0 && due && due.items.length > 0) && "library-today--single")}>
           {continuing.length > 0 && (() => {
             const c = continuing[0];
             return (
+              <FocusRegion id="resume" label="继续阅读" summary={`${c.title} · 第 ${(c.prog!.sec ?? 0) + 1} 节`}>
               <article className="library-surface library-resume">
                 <div className="library-resume__copy">
                   <div className="library-section-label"><Bookmark size={16} aria-hidden="true" /><h2>继续阅读</h2>{continuing.length > 1 && <span className="text-muted-foreground">· {continuing.length} 门进行中</span>}</div>
@@ -158,32 +217,14 @@ export function LibraryPage() {
                   <span className="library-position-note">断点自动保存</span>
                 </div>
               </article>
+              </FocusRegion>
             );
           })()}
-          {due && due.items.length > 0 && (
-            <article className="library-surface library-review">
-              <div className="library-review__heading"><h2><RotateCcw size={17} aria-hidden="true" />到期复习</h2><Badge variant="warning">{due.items.length} 项到期</Badge></div>
-              <p>先试着回忆，再对照答案。复习记录将继续进入间隔排期。</p>
-              <Button variant="outline" asChild><Link to={`/read/${due.items[0].course_id}?section=${due.items[0].page_no}`} viewTransition>开始复习<ArrowRight size={16} aria-hidden="true" /></Link></Button>
-              <details className="library-review__items">
-                <summary>查看 {due.items.length} 项复习<ChevronDown size={15} aria-hidden="true" /></summary>
-                <ul>
-                  {due.items.map((r) => (
-                    <li key={`${r.course_id}/${r.page_id}`}>
-                      <Link to={`/read/${r.course_id}?section=${r.page_no}`} viewTransition>
-                        <span><strong>{r.page_title}</strong><small>{r.course_title}{r.overdue_days > 0 && ` · 逾期 ${r.overdue_days} 天`}</small></span>
-                        <Badge variant={r.mastery >= 0.9 ? "success" : "warning"}>{Math.round(r.mastery * 100)}%</Badge>
-                      </Link>
-                      {r.gaps.length > 0 && <p title={r.gaps.join("；")}>上次漏了：{r.gaps.join("；")}</p>}
-                    </li>
-                  ))}
-                </ul>
-              </details>
-            </article>
-          )}
+          {due && due.items.length > 0 && <DueReviewPanel due={due} />}
         </section>
       )}
 
+      <FocusRegion id="bookshelf" label="我的书架" summary={`${books.length} 本书`}>
       <section aria-labelledby="bookshelf-title">
         <div className="library-section-heading"><div><h2 id="bookshelf-title">我的书架 <span>{books.length} 本</span></h2><p>课程按书组织；课件生成与学习完成分别记录。</p></div></div>
         {books.length === 0 ? (
@@ -244,6 +285,8 @@ export function LibraryPage() {
         )}
       </section>
       {books.length > 0 && <p className="library-footnote"><CircleCheck size={17} aria-hidden="true" />阅读位置会自动保存。课程完成以学习记录和检查点结果为准，打开课件不会自动标记为学会。</p>}
+      </FocusRegion>
+      </FocusWorkspace>
     </div>
   );
 }
@@ -525,35 +568,39 @@ export function CourseDetailPage() {
         <div className="course-completion__numbers"><span><strong>{units.length}</strong>{isV2(course) ? "节内容" : "页内容"}</span><span><strong>{prog.checkpoints_passed} / {prog.checkpoints_total}</strong>检查点</span>{neighbors && neighbors.fileCount > 1 && <span><strong>{neighbors.fileCount}</strong>片关联课件</span>}</div>
       </section>}
 
+      <FocusWorkspace key={course.id} className="course-focus" overviewLabel="返回课程概览">
       <div className="course-layout">
         <div className="course-main">
-          {neighbors?.goal && <section className="course-section"><div className="library-section-heading"><h2>学习目标</h2></div><div className="course-learning-goal"><Check size={18} aria-hidden="true" /><p>{neighbors.goal}</p></div>{neighbors.why && <p className="course-goal-reason">学习动机：{neighbors.why}</p>}{neighbors.fileCount > 1 && <p className="course-goal-reason">这是所在大纲课的整体目标，由 {neighbors.fileCount} 片互补课件共同覆盖。</p>}</section>}
+          {neighbors?.goal && <CourseFocusSection id="goals" title="学习目标" summary={neighbors.fileCount > 1 ? `${neighbors.fileCount} 片课件共同覆盖` : "本课学习要求"} preview={neighbors.goal}><div className="course-learning-goal"><Check size={18} aria-hidden="true" /><p>{neighbors.goal}</p></div>{neighbors.why && <p className="course-goal-reason">学习动机：{neighbors.why}</p>}{neighbors.fileCount > 1 && <p className="course-goal-reason">这是所在大纲课的整体目标，由 {neighbors.fileCount} 片互补课件共同覆盖。</p>}</CourseFocusSection>}
 
-          <section className="course-section" aria-labelledby="course-outline-title"><div className="library-section-heading"><h2 id="course-outline-title">本课目录</h2><span>{units.length} {isV2(course) ? "节" : "页"} · {cps.length} 个检查点</span></div>
+          <CourseFocusSection id="outline" title="本课目录" summary={`${units.length} ${isV2(course) ? "节" : "页"} · ${cps.length} 个检查点`} preview={units.slice(0, 3).map((unit) => unit.title).join("、") + (units.length > 3 ? "等" : "")}>
             <ol className="library-surface course-units">{units.map((u, i) => <li key={u.id}>
               <span className="course-unit-number">{String(i + 1).padStart(2, "0")}</span><span className="course-unit-kind" aria-hidden="true">{u.kind ? <KindIcon kind={u.kind} /> : <BookOpen size={17} />}</span>
               <div className="course-unit-name"><h3>{u.title}</h3>{u.sentences > 0 && <span>{u.sentences} 句</span>}</div>
               {u.hasCheckpoint && <span className="course-unit-checkpoint"><CircleCheck size={15} aria-hidden="true" />含复述检查</span>}
               <Button variant="ghost" asChild><Link to={`/read/${course.id}?section=${i + 1}`} viewTransition aria-label={`阅读第 ${i + 1} ${isV2(course) ? "节" : "页"}：${u.title}`}>阅读<ArrowRight size={15} aria-hidden="true" /></Link></Button>
             </li>)}</ol>
-          </section>
+          </CourseFocusSection>
 
-          {(course.meta.depends_on?.length ?? 0) > 0 && <section className="course-section"><div className="library-section-heading"><h2>建议先学</h2></div><ul className="course-prerequisites">{course.meta.depends_on!.map((d) => <li key={d.id}><span className="course-prerequisite-icon"><Route size={20} aria-hidden="true" /></span><div><h3><Link to={`/courses/${d.id}`}>{depTitles[d.id] ?? d.id}</Link></h3>{d.reason && <p>{d.reason}</p>}</div><Link to={`/courses/${d.id}`} aria-label={`查看先修课程 ${depTitles[d.id] ?? d.id}`}><ArrowUpRight size={17} aria-hidden="true" /></Link></li>)}</ul></section>}
+          {(course.meta.depends_on?.length ?? 0) > 0 && <CourseFocusSection id="prerequisites" title="建议先学" summary={`${course.meta.depends_on!.length} 门先修课程`} preview={course.meta.depends_on!.slice(0, 3).map((dependency) => depTitles[dependency.id] ?? dependency.id).join("、") + (course.meta.depends_on!.length > 3 ? "等" : "")}><ul className="course-prerequisites">{course.meta.depends_on!.map((d) => <li key={d.id}><span className="course-prerequisite-icon"><Route size={20} aria-hidden="true" /></span><div><h3><Link to={`/courses/${d.id}`}>{depTitles[d.id] ?? d.id}</Link></h3>{d.reason && <p>{d.reason}</p>}</div><Link to={`/courses/${d.id}`} aria-label={`查看先修课程 ${depTitles[d.id] ?? d.id}`}><ArrowUpRight size={17} aria-hidden="true" /></Link></li>)}</ul></CourseFocusSection>}
 
-          {(course.meta.sources?.length || course.meta.source_notes.length) ? <section className="course-section"><div className="library-section-heading"><h2>来源与关联材料</h2></div><div className="library-surface course-sources">
-            {course.meta.sources?.length ? <details open><summary><span><ExternalLink size={17} aria-hidden="true" />公开来源 <small>{course.meta.sources.length} 条</small></span><ChevronDown size={16} aria-hidden="true" /></summary><ol>{course.meta.sources.map((source, index) => <li key={`${source.url}-${index}`}><span className="course-source-number">{String(index + 1).padStart(2, "0")}</span><a href={source.url} target="_blank" rel="noreferrer"><strong>{source.title || source.url}</strong><span>{source.url}</span></a><ExternalLink size={15} aria-hidden="true" /></li>)}</ol></details> : null}
-            {course.meta.source_notes.length > 0 && <details><summary><span><FileText size={17} aria-hidden="true" />关联材料 <small>{course.meta.source_notes.length} 篇</small></span><ChevronDown size={16} aria-hidden="true" /></summary><ul className="course-materials">{course.meta.source_notes.map((note) => <li key={note} title={note}><FileText size={15} aria-hidden="true" />{note.split("/").slice(-1)[0]}</li>)}</ul></details>}
-          </div><p className="library-detail-note">来源记录用于核查依据；列出来源不代表每条断言都已完成人工确认。</p></section> : null}
+          {(course.meta.sources?.length || course.meta.source_notes.length) ? <CourseFocusSection id="sources" title="来源与关联材料" summary={`${course.meta.sources?.length ?? 0} 条公开来源 · ${course.meta.source_notes.length} 篇关联材料`} preview="查看课程依据、原文链接与关联材料。来源记录用于核查，不代表每条断言都已完成人工确认。"><div className="library-surface course-sources">
+            {course.meta.sources?.length ? <section><h3><ExternalLink size={17} aria-hidden="true" />公开来源 <small>{course.meta.sources.length} 条</small></h3><ol>{course.meta.sources.map((source, index) => <li key={`${source.url}-${index}`}><span className="course-source-number">{String(index + 1).padStart(2, "0")}</span><a href={source.url} target="_blank" rel="noreferrer"><strong>{source.title || source.url}</strong><span>{source.url}</span></a><ExternalLink size={15} aria-hidden="true" /></li>)}</ol></section> : null}
+            {course.meta.source_notes.length > 0 && <section><h3><FileText size={17} aria-hidden="true" />关联材料 <small>{course.meta.source_notes.length} 篇</small></h3><ul className="course-materials">{course.meta.source_notes.map((note) => <li key={note} title={note}><FileText size={15} aria-hidden="true" />{note.split("/").slice(-1)[0]}</li>)}</ul></section>}
+          </div><p className="library-detail-note">来源记录用于核查依据；列出来源不代表每条断言都已完成人工确认。</p></CourseFocusSection> : null}
         </div>
 
         <aside className="course-aside">
+          <FocusRegion id="notes" label="笔记草稿" summary={prog?.ready ? "可以生成草稿，确认后写回" : "完成阅读与检查点后开放"}>
           <section className="library-surface course-note"><span className="course-note__icon"><NotebookPen size={24} aria-hidden="true" /></span><h2>沉淀为自己的笔记</h2><p>将课件、复述纠偏和答疑整理为草稿。先检查内容与目标位置，再确认是否写回。</p><ol><li><span>1</span>生成并预览草稿</li><li><span>2</span>补充修改意见，可重新生成</li><li><span>3</span>你确认后才写回</li></ol>
             <Button onClick={openDraft} disabled={!prog?.ready || draftBusy} title={sinkTip}><SquarePen size={16} aria-hidden="true" />{draftBusy ? "草稿生成中…" : draft ? "查看笔记草稿" : "生成笔记草稿"}</Button>
             <p className="course-note__caption">{prog?.ready ? "预览草稿不会写入知识库" : "完成阅读与全部检查点后开放"}</p>
           </section>
-          {neighbors && <section className="course-neighbors"><h2>在这本书中</h2><p>{neighbors.book} · 第 {stepIdx + 1} / {neighbors.total} 课</p>{prevCourse && <Link className="course-neighbor" to={`/read/${prevCourse.file}`}><span><ArrowLeft size={15} aria-hidden="true" />上一课</span><strong>{prevCourse.title}</strong></Link>}{nextCourse && <Link className="course-neighbor" to={`/read/${nextCourse.file}`}><span>下一课<ArrowRight size={15} aria-hidden="true" /></span><strong>{nextCourse.title}</strong></Link>}<Button variant="ghost" asChild><Link to={`/books/${encodeURIComponent(neighbors.book)}`}><ListTree size={16} aria-hidden="true" />返回整本目录</Link></Button></section>}
+          </FocusRegion>
+          {neighbors && <FocusRegion id="neighbors" label="在这本书中" summary={`${neighbors.book} · 第 ${stepIdx + 1} / ${neighbors.total} 课`}><section className="course-neighbors"><h2>在这本书中</h2><p>{neighbors.book} · 第 {stepIdx + 1} / {neighbors.total} 课</p>{prevCourse && <Link className="course-neighbor" to={`/read/${prevCourse.file}`}><span><ArrowLeft size={15} aria-hidden="true" />上一课</span><strong>{prevCourse.title}</strong></Link>}{nextCourse && <Link className="course-neighbor" to={`/read/${nextCourse.file}`}><span>下一课<ArrowRight size={15} aria-hidden="true" /></span><strong>{nextCourse.title}</strong></Link>}<Button variant="ghost" asChild><Link to={`/books/${encodeURIComponent(neighbors.book)}`}><ListTree size={16} aria-hidden="true" />返回整本目录</Link></Button></section></FocusRegion>}
         </aside>
       </div>
+      </FocusWorkspace>
 
       <Dialog open={draftDialogOpen} onOpenChange={(o) => !o && (written ? finishWritten() : closeDraftDialog())}>
         <DialogContent className="course-draft-dialog">

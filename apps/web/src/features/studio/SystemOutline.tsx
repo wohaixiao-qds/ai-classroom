@@ -1,9 +1,25 @@
-import { ChevronDown } from "lucide-react";
+import { ArrowLeft, ArrowRight, ArrowUpRight, ChevronDown } from "lucide-react";
+import { useRef, useState, type ReactNode } from "react";
+import { useFocusWorkspace } from "../../components/FocusWorkspace";
+import { Button } from "../../components/ui/button";
 import type { components } from "../../types/api.gen";
 
 type View = components["schemas"]["OutlineCandidateView"];
 type Node = components["schemas"]["OutlineNode"];
 type ContractMapping = components["schemas"]["SystemOutlineContractMappingView"];
+
+function OutlineDisclosure({ title, children, className = "" }: { title: string; children: ReactNode; className?: string }) {
+  const { active, enter } = useFocusWorkspace();
+  const details = useRef<HTMLDetailsElement>(null);
+  const focused = active?.id === "outline";
+  return <>
+    <button type="button" hidden={focused} className="studio-outline-entry" onClick={(event) => {
+      if (details.current) details.current.open = true;
+      enter("outline", title, event.currentTarget);
+    }}>{title}<ArrowUpRight size={15} aria-hidden="true" /></button>
+    <details ref={details} hidden={!focused} className={className}><summary className="min-h-11 cursor-pointer content-center font-medium">{title}</summary>{children}</details>
+  </>;
+}
 
 export function SystemOutline({ view, contractMapping, decisionStatus }: {
   view: View;
@@ -11,18 +27,29 @@ export function SystemOutline({ view, contractMapping, decisionStatus }: {
   decisionStatus?: "ready" | "confirmed" | "rejected";
 }) {
   const outline = view.outline;
+  const { active, enter } = useFocusWorkspace();
+  const overview = active === null;
+  const [selected, setSelected] = useState<string | null>(null);
+  const reading = active?.id === "outline" && Boolean(outline?.nodes.some((node) => node.id === selected && node.title === active.title));
   const nodes = new Map(outline?.nodes.map((node) => [node.id, node]) ?? []);
+  const courses = outline?.reading_order.map((id) => nodes.get(id)).filter((node): node is Node => node?.role === "course") ?? [];
+  const previewIds = new Set(courses.slice(0, 3).map((node) => node.id));
   const name = (id: string) => nodes.get(id)?.title ?? id;
+  const position = courses.findIndex((node) => node.id === selected);
+  function openNode(node: Node, trigger?: HTMLElement) {
+    setSelected(node.id);
+    enter("outline", node.title, trigger);
+  }
 
   function chapter(node: Node, position?: number) {
     const sources = view.sources.filter((source) => node.source_ids.includes(String(source.entry_id)));
     const mapped = contractMapping?.contracts?.find((item) => item.node_id === node.id);
     const contract = mapped?.contract;
     return <li key={node.id} className="min-w-0">
-      <details className={node.role === "group" ? "studio-outline-group" : "studio-outline-row"}>
-        <summary>
+      <details open={reading && selected === node.id} className={node.role === "group" ? "studio-outline-group" : "studio-outline-row"}>
+        <summary onClick={(event) => { event.preventDefault(); openNode(node, event.currentTarget); }}>
           {position !== undefined && <span className="studio-outline-number">{position + 1}</span>}
-          <span className="min-w-0"><strong>{node.title}</strong>{node.role !== "group" && <small>课程规划 · 正文尚未生成</small>}</span><ChevronDown size={15} aria-hidden="true" />
+          <span className="min-w-0"><strong>{node.title}</strong>{node.role !== "group" && <small hidden={overview}>课程规划 · 正文尚未生成</small>}</span>{overview ? <ArrowUpRight size={15} aria-hidden="true" /> : <ChevronDown size={15} aria-hidden="true" />}
         </summary>
         <div className="studio-outline-content space-y-4 text-sm leading-7 [overflow-wrap:anywhere]">
           <p><strong>本节学什么：</strong>{node.goal}</p>
@@ -95,26 +122,38 @@ export function SystemOutline({ view, contractMapping, decisionStatus }: {
     </li>;
   }
 
-  return <section aria-label="学习大纲候选" className="studio-system-outline min-w-0 space-y-4">
-    <div className="space-y-2"><h3 className="text-xl font-semibold">{outline?.title ?? "正在准备学习目录"}</h3><p role="status" className="text-sm text-muted-foreground">{decisionStatus === "confirmed" ? "用户已确认此版本 · 单课契约草案可读" : decisionStatus === "rejected" ? "用户已拒绝旧版本 · 等待具名返修与重新审查" : contractMapping?.status === "complete" ? "目录独立审查通过 · 单课契约草案已生成 · 等待用户审阅" : view.status_text}</p></div>
+  return <section aria-label="学习大纲候选" className="studio-system-outline min-w-0 space-y-4" data-reading={reading || undefined} data-overview={overview || undefined}>
+    <div hidden={reading} className="space-y-2"><h3 className="text-xl font-semibold">{outline?.title ?? "正在准备学习目录"}</h3><p role="status" className="text-sm text-muted-foreground">{decisionStatus === "confirmed" ? "用户已确认此版本 · 单课契约草案可读" : decisionStatus === "rejected" ? "用户已拒绝旧版本 · 等待具名返修与重新审查" : contractMapping?.status === "complete" ? "目录独立审查通过 · 单课契约草案已生成 · 等待用户审阅" : view.status_text}</p></div>
     {outline ? <>
-      <details className="text-sm leading-7"><summary className="min-h-11 cursor-pointer font-medium">编排说明与整体范围</summary><p className="whitespace-pre-wrap">{outline.overview}</p></details>
-      <p className="text-sm text-muted-foreground">{outline.reading_order.length} 节 · 按学习顺序展开查看。目录保存、独立审查通过和用户确认分别记录。</p>
+      {reading && <nav aria-label="课程阅读导航" className="studio-focus-course-nav">
+        <Button type="button" variant="ghost" onClick={() => { setSelected(null); enter("outline", "学习大纲与进度"); }}>查看全部目录</Button>
+        {position >= 0 && <div className="flex flex-wrap items-center gap-2"><span className="text-sm text-muted-foreground">第 {position + 1} / {courses.length} 课</span>
+          <Button type="button" variant="outline" disabled={position === 0} onClick={() => { const node = courses[position - 1]; if (node) openNode(node); }}><ArrowLeft size={16} aria-hidden="true" />上一课</Button>
+          <Button type="button" variant="outline" disabled={position === courses.length - 1} onClick={() => { const node = courses[position + 1]; if (node) openNode(node); }}>下一课<ArrowRight size={16} aria-hidden="true" /></Button>
+        </div>}
+      </nav>}
+      <div hidden={overview || reading}><OutlineDisclosure title="编排说明与整体范围" className="text-sm leading-7"><p className="whitespace-pre-wrap">{outline.overview}</p></OutlineDisclosure></div>
+      <p hidden={overview || reading} className="text-sm text-muted-foreground">{courses.length} 课 · 点击课程通栏阅读目标、范围与学习要求。</p>
       <ol className="studio-outline-list">{outline.reading_order.map((id, index) => {
         const node = nodes.get(id);
         if (!node) return null;
         const parent = node.parent_id ? nodes.get(node.parent_id) : null;
         const previous = index > 0 ? nodes.get(outline.reading_order[index - 1]) : null;
-        return <li key={id} className="min-w-0">{parent && previous?.parent_id !== parent.id && <ol className="studio-outline-group-list">{chapter(parent)}</ol>}<ol>{chapter(node, index)}</ol></li>;
+        const startsGroup = parent && previous?.parent_id !== parent.id;
+        return <li key={id} className="min-w-0" hidden={overview ? !previewIds.has(id) : reading && id !== selected && !(startsGroup && parent.id === selected)}>{startsGroup && <ol className="studio-outline-group-list" hidden={overview || (reading && parent.id !== selected)}>{chapter(parent)}</ol>}<ol hidden={reading && parent?.id === selected}>{chapter(node, node.role === "course" ? courses.findIndex((course) => course.id === node.id) : undefined)}</ol></li>;
       })}</ol>
-      <p className="text-sm leading-7">版本与条件：{outline.version_conditions.join("；")}</p>
-      {outline.known_gaps.length > 0 && <p className="text-sm text-warning">已知缺口：{outline.known_gaps.join("；")}</p>}
-      <p className="text-sm text-muted-foreground">{decisionStatus === "confirmed" ? "用户已确认此版本" : decisionStatus === "rejected" ? "旧版本已拒绝，修订版须重新审查和确认" : "用户尚未确认"} · 正文尚未生成。单课契约草案仅用于交接阅读，不会自动创建课程或写入学习记录。</p>
+      <div hidden={overview || reading}><OutlineDisclosure title="版本条件与已知缺口" className="text-sm leading-7">
+        <p>版本与条件：{outline.version_conditions.join("；")}</p>
+        {outline.known_gaps.length > 0 && <p className="text-warning">已知缺口：{outline.known_gaps.join("；")}</p>}
+      </OutlineDisclosure></div>
+      <p hidden={overview || reading} className="text-sm text-muted-foreground">{decisionStatus === "confirmed" ? "用户已确认此版本" : decisionStatus === "rejected" ? "旧版本已拒绝，修订版须重新审查和确认" : "用户尚未确认"} · 正文尚未生成。单课契约草案仅用于交接阅读，不会自动创建课程或写入学习记录。</p>
     </> : <p className="text-sm text-muted-foreground">尚无已保存目录；真实候选保存后会在此显示。刷新、展开与轮询只读取现有成果。</p>}
-    {view.findings.length > 0 && <div className="space-y-2"><h5 className="text-sm font-medium">需修订的具体问题</h5>{view.findings.map((finding, index) => <details key={String(finding.issue_id ?? index)} className="rounded-lg border border-warning/30 p-3 text-sm leading-7">
-      <summary className="cursor-pointer font-medium">{finding.node_id ? name(String(finding.node_id)) : "整体目标"} · {String(finding.field)} · {finding.responsible_work_key === "curriculum_research" ? "回系统调研" : "回大纲编排"}</summary><p>原断言：{String(finding.assertion)}</p><p>缺陷：{String(finding.defect)}</p><p>需要的证据：{String(finding.evidence_target)}</p><p>修复方向：{String(finding.repair_action)}</p><p>定位：{String(finding.repair_target)}</p>
-    </details>)}</div>}
-    <details className="text-sm"><summary className="min-h-11 cursor-pointer text-muted-foreground">审查、返修与运行诊断</summary><div className="space-y-3 [overflow-wrap:anywhere]">
+    <Button hidden={!overview} type="button" variant="ghost" className="studio-outline-all" onClick={(event) => { setSelected(null); enter("outline", "学习大纲与进度", event.currentTarget); }}>{outline ? `查看完整目录 · 共 ${courses.length} 课` : "编排与运行详情"}<ArrowUpRight size={16} aria-hidden="true" /></Button>
+    {(view.findings.length > 0 || view.issues.length > 0) && <button hidden={!overview} type="button" className="studio-outline-entry text-warning" onClick={(event) => { setSelected(null); enter("outline", "学习大纲与进度", event.currentTarget); }}>有 {view.findings.length} 项需修订问题{view.issues.length > 0 ? ` · ${view.issues.length} 条运行提示` : ""}<ArrowUpRight size={15} aria-hidden="true" /></button>}
+    {view.findings.length > 0 && <div hidden={overview || reading} className="space-y-2"><h5 className="text-sm font-medium">需修订的具体问题</h5>{view.findings.map((finding, index) => <OutlineDisclosure key={String(finding.issue_id ?? index)} title={`${finding.node_id ? name(String(finding.node_id)) : "整体目标"} · ${String(finding.field)} · ${finding.responsible_work_key === "curriculum_research" ? "回系统调研" : "回大纲编排"}`} className="rounded-lg border border-warning/30 p-3 text-sm leading-7">
+      <p>原断言：{String(finding.assertion)}</p><p>缺陷：{String(finding.defect)}</p><p>需要的证据：{String(finding.evidence_target)}</p><p>修复方向：{String(finding.repair_action)}</p><p>定位：{String(finding.repair_target)}</p>
+    </OutlineDisclosure>)}</div>}
+    <div hidden={overview || reading}><OutlineDisclosure title="审查、返修与运行诊断" className="text-sm"><div className="space-y-3 [overflow-wrap:anywhere]">
       <p>编排累计 {view.author_turns}/{view.author_turn_limit} 作者轮；独立审查 {view.review_items.length} 项。</p>
       {view.issues.map((issue, index) => <p key={index} className="text-warning">{issue}</p>)}
       {view.review_items.map((item) => <p key={item.id}>{item.id} · {item.verdict}：{item.reason}</p>)}
@@ -123,6 +162,6 @@ export function SystemOutline({ view, contractMapping, decisionStatus }: {
       {view.observations.map((row, index) => <div key={index}><p>行动：{String(row.tool)}</p><pre className="whitespace-pre-wrap text-xs">{JSON.stringify(row.action)}</pre><p>真实观察：{String(row.observation_preview)}</p></div>)}
       {(view.learning_history ?? []).map((episode, index) => <details key={index}><summary className="min-h-11 cursor-pointer">Attempt {String(episode.attempt_id).slice(0, 8)} · {episode.status === "not_needed" ? "成功轨迹归档" : "复盘候选教训"}</summary><p>业务结果：{String(episode.business_outcome)}；归档不改变验收结论。</p><p>{Array.isArray(episode.facts) ? episode.facts.join("；") : ""}</p><p>待验证原因：{Array.isArray(episode.hypotheses) ? episode.hypotheses.join("；") || "未新增归因" : "未新增归因"}</p><p>候选教训：{Array.isArray(episode.lesson_ids) ? episode.lesson_ids.join("；") || "无" : "无"}</p></details>)}
       <p className="text-xs">候选 {view.candidate_hash ?? "尚未交付"}<br />目录 {view.outline_hash}<br />接受报告 {view.research_candidate_hash}</p>
-    </div></details>
+    </div></OutlineDisclosure></div>
   </section>;
 }

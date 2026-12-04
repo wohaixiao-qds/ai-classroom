@@ -1,0 +1,171 @@
+.studio-intent-chat [hidden] {
+  display: none !important;
+}
+
+.studio-intent-overview,
+.studio-intent-full {
+  display: grid;
+  min-width: 0;
+  gap: 24px;
+}
+
+.studio-intent-overview {
+  gap: 16px;
+}
+
+.studio-intent-overview-part {
+  display: grid;
+  min-width: 0;
+  gap: 8px;
+}
+
+.studio-intent-overview-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.studio-intent-overview-heading h3 {
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.6;
+}
+
+.studio-intent-overview-heading > span,
+.studio-intent-overview .studio-intent-overview-status {
+  color: var(--text-muted);
+  font-size: 12px;
+  line-height: 1.7;
+}
+
+.studio-intent-overview p {
+  overflow-wrap: anywhere;
+  font-size: 14px;
+  line-height: 1.85;
+}
+
+.studio-intent-overview .studio-intent-overview-topic {
+  font-size: 16px;
+  font-weight: 550;
+  line-height: 1.7;
+}
+
+.studio-intent-overview .studio-intent-overview-link {
+  justify-self: start;
+  justify-content: flex-start;
+  height: auto;
+  min-height: 44px;
+  padding: 8px 0;
+  color: var(--accent);
+  white-space: normal;
+}
+
+.studio-intent-overview-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 16px;
+}
+
+.studio-intent-overview-notice {
+  color: var(--accent);
+}
+
+.studio-intent-saved-draft {
+  padding-block: 12px;
+  border-block: 1px solid var(--line);
+}
+
+.studio-intent-focus-nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-bottom: 16px;
+  border-bottom: 1px solid var(--line);
+}
+
+.studio-intent-focus-nav > button {
+  min-height: 44px;
+  padding: 10px 16px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  color: var(--text-muted);
+  font-size: 14px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.studio-intent-focus-nav > button[aria-pressed="true"] {
+  border-color: var(--line);
+  background: var(--line-2);
+  color: var(--accent);
+}
+
+.studio-intent-focus-nav > button:hover {
+  color: var(--accent);
+}
+
+.studio-intent-focus-title {
+  margin-bottom: 12px;
+  font-size: 22px;
+  font-weight: 600;
+  line-height: 1.5;
+}
+
+.studio-intent-focus-description {
+  max-width: 70ch;
+  margin-bottom: 28px;
+  font-size: 15px;
+  line-height: 1.9;
+}
+
+.studio-intent-chat[data-focused] .studio-conversation {
+  max-height: none;
+  overflow: visible;
+  padding-right: 0;
+  scrollbar-gutter: auto;
+}
+
+.studio-intent-chat[data-focused] .studio-conversation-turn,
+.studio-intent-chat[data-focused] .studio-conversation .chat-md {
+  font-size: 16px;
+  line-height: 1.9;
+}
+
+.studio-intent-chat[data-focused] .studio-intent-composer {
+  padding-top: 0;
+  border-top: 0;
+}
+
+.studio-intent-chat #outline-intent-message {
+  min-height: 160px;
+  max-height: none;
+  overflow: hidden;
+  resize: none;
+  font-size: 16px;
+  line-height: 1.9;
+}
+
+.studio-intent-full > .studio-chat-usage,
+.studio-intent-full > .studio-chat-boundary {
+  margin-top: 4px;
+}
+
+@media (width < 40rem) {
+  .studio-intent-focus-nav {
+    gap: 4px;
+  }
+
+  .studio-intent-focus-nav > button {
+    padding-inline: 12px;
+  }
+
+  .studio-intent-focus-title {
+    font-size: 20px;
+  }
+
+  .studio-intent-chat[data-focused] .studio-conversation-user {
+    margin-left: 0;
+  }
+}
