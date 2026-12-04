@@ -6,8 +6,8 @@
   display: grid;
   min-width: 0;
   grid-template-columns: minmax(0, 1fr);
-  align-items: start;
-  gap: 28px;
+  align-items: stretch;
+  gap: 24px;
 }
 
 /* One detail reader supplies both the overview and the records below the workspace. */
@@ -35,11 +35,12 @@
 .studio-result-heading,
 .studio-record-heading {
   display: flex;
-  align-items: flex-start;
+  flex-wrap: wrap;
+  align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding-bottom: 18px;
-  margin-bottom: 20px;
+  padding-bottom: 12px;
+  margin-bottom: 16px;
   border-bottom: 1px solid var(--line);
 }
 
@@ -153,7 +154,8 @@
 }
 
 .studio-note-entry {
-  margin-top: 20px;
+  margin-top: 16px;
+  padding-top: 12px;
 }
 
 .studio-stages {
@@ -171,33 +173,25 @@
 }
 
 .studio-stage-track > li {
-  position: relative;
   display: flex;
   min-width: 0;
-  flex-direction: column;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 7px;
+  justify-content: center;
+  gap: 4px 8px;
   text-align: center;
   font-size: 12px;
   line-height: 1.6;
 }
 
-.studio-stage-track > li:not(:last-child)::after {
-  content: "";
-  position: absolute;
-  top: 14px;
-  left: calc(50% + 20px);
-  width: calc(100% - 28px);
-  height: 1px;
-  background: var(--line);
-}
-
 .studio-stage-track strong {
   font-weight: 550;
+  white-space: nowrap;
 }
 
 .studio-stage-icon {
   display: grid;
+  flex-shrink: 0;
   width: 28px;
   height: 28px;
   place-items: center;
@@ -258,7 +252,11 @@
 }
 
 .studio-next-stage > div {
+  display: flex;
   flex: 1;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 12px;
   min-width: 0;
 }
 
@@ -269,7 +267,6 @@
 }
 
 .studio-next-stage p {
-  margin-top: 4px;
   font-size: 12px;
   line-height: 1.7;
 }
@@ -435,7 +432,7 @@
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
   gap: 14px;
-  padding: 18px 20px;
+  padding: 14px 20px;
   border-bottom: 1px solid var(--line);
   text-align: left;
   font-size: 14px;
@@ -529,7 +526,8 @@
   }
 
   .studio-stage-track {
-    gap: 8px;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
   }
 
   .studio-next-stage {

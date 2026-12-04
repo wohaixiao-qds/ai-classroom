@@ -186,7 +186,7 @@ export function LibraryPage() {
   return (
     <div className="workspace-page library-page">
       <header className="workspace-header library-page-header">
-        <div>
+        <div className="workspace-heading">
           <h1 className="workspace-title">学习</h1>
           <p className="workspace-description">回到正在读的内容，也给到期的知识留一点时间。</p>
         </div>
@@ -258,16 +258,18 @@ export function LibraryPage() {
                 <article key={b.topic} className="library-surface library-book">
                   <div className="library-book__top">
                     <Link to={`/books/${encodeURIComponent(b.topic)}`} viewTransition className="library-book__cover-link" aria-label={`打开《${b.topic}》目录`}>
-                      <BookCover title={b.topic} domain={b.domain} parts={partList.length} lessons={b.courses.length} />
+                      <BookCover title={b.topic} domain={b.domain} parts={partList.length} lessons={b.courses.length} compact />
                     </Link>
-                    <Badge variant={busy ? "warning" : allDone || done > 0 ? "success" : "secondary"}>
-                      {busy && <LoaderCircle size={12} className="animate-spin" aria-hidden="true" />}
-                      {busy ? "备课中" : allDone ? "已学完" : done > 0 ? "学习中" : "待开始"}
-                    </Badge>
+                    <div className="library-book__intro">
+                      <Badge variant={busy ? "warning" : allDone || done > 0 ? "success" : "secondary"}>
+                        {busy && <LoaderCircle size={12} className="animate-spin" aria-hidden="true" />}
+                        {busy ? "备课中" : allDone ? "已学完" : done > 0 ? "学习中" : "待开始"}
+                      </Badge>
+                      <h3><Link to={`/books/${encodeURIComponent(b.topic)}`} viewTransition>{b.topic}<ArrowUpRight size={17} aria-hidden="true" /></Link></h3>
+                      <p className="library-book__description">{b.domain || "系统课程"} · {partList.length} 篇内容，按学习顺序逐课展开。</p>
+                    </div>
                   </div>
                   <div className="library-book__body">
-                    <h3><Link to={`/books/${encodeURIComponent(b.topic)}`} viewTransition>{b.topic}<ArrowUpRight size={17} aria-hidden="true" /></Link></h3>
-                    <p className="library-book__description">{b.domain || "系统课程"} · {partList.length} 篇内容，按学习顺序逐课展开。</p>
                     <dl className="library-book__numbers"><div><dt>目录</dt><dd>{partList.length} 篇 {b.courses.length} 课</dd></div><div><dt>已出</dt><dd>{fileCount} <small>/ {b.courses.length}</small></dd></div><div><dt>已学</dt><dd>{done} <small>/ {b.courses.length}</small></dd></div></dl>
                     <div className="library-part-progress" aria-label={`已学 ${done} / ${b.courses.length} 课`}>
                       {partList.map((seg, index) => <span key={`${seg.name}-${index}`} title={`${seg.name} · 已学 ${seg.done}/${seg.total}`}><i style={{ width: `${seg.total ? Math.round((100 * seg.done) / seg.total) : 0}%` }} /></span>)}
@@ -556,7 +558,7 @@ export function CourseDetailPage() {
         <span aria-current="page">课程详情</span>
       </nav>
       <header className="workspace-header library-page-header">
-        <div className="min-w-0"><h1 className="workspace-title">{course.title}</h1><p className="workspace-description">{course.scenario} · {isV2(course) ? `${units.length} 节内容` : `${units.length} 页 · ${sumSentences(course)} 句`} · {cps.length} 个检查点{neighbors && ` · 书内第 ${stepIdx + 1} / ${neighbors.total} 课`}</p></div>
+        <div className="workspace-heading"><h1 className="workspace-title">{course.title}</h1><p className="workspace-description">{course.scenario} · {isV2(course) ? `${units.length} 节内容` : `${units.length} 页 · ${sumSentences(course)} 句`} · {cps.length} 个检查点{neighbors && ` · 书内第 ${stepIdx + 1} / ${neighbors.total} 课`}</p></div>
         <div className="library-actions">
           <Button variant="outline" onClick={openDraft} disabled={!prog?.ready || draftBusy} title={sinkTip}><SquarePen size={16} aria-hidden="true" />生成笔记草稿</Button>
           <Button asChild><Link to={`/read/${course.id}`} viewTransition><BookOpen size={17} aria-hidden="true" />阅读课程</Link></Button>

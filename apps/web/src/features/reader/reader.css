@@ -8,9 +8,9 @@
   color: var(--text);
   font-family: var(--font-sans);
 }
-.course-reader-toolbar { min-height: 76px; display: flex; align-items: center; gap: 24px; padding: 12px 24px; flex-shrink: 0; border-bottom: 1px solid var(--line); background: var(--card); }
-.course-reader-toolbar-title { display: grid; gap: 5px; min-width: 0; }
-.course-reader-toolbar-title > p { font-size: 14px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.course-reader-toolbar { min-height: 64px; display: flex; align-items: center; gap: 24px; padding: 10px 24px; flex-shrink: 0; border-bottom: 1px solid var(--line); background: var(--card); }
+.course-reader-toolbar-title { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; min-width: 0; }
+.course-reader-toolbar-title > p { min-width: 0; max-width: 100%; font-size: 14px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .course-reader-toolbar-title > span { font-size: 13px; color: var(--text-muted); }
 .course-reader-toolbar-actions { display: flex; align-items: center; gap: 8px; margin-left: auto; }
 .course-reader-chat-toggle, .course-reader-toc-toggle, .course-reader-toc-close { display: none; }
@@ -32,9 +32,9 @@
 .course-reader-main { flex: 1; display: flex; flex-direction: column; min-width: 0; }
 .course-reader-scroll { position: relative; min-height: 0; flex: 1; overflow-y: auto; overscroll-behavior: contain; }
 .course-reader-prose { box-sizing: content-box; max-width: 38em; margin: 0 auto; padding: 44px clamp(24px, 3.5vw, 64px) 64px; font-size: 18px; line-height: 1.9; font-family: var(--font-sans); text-autospace: normal; overflow-wrap: break-word; }
-.course-reader-document-heading { margin-bottom: 42px; }
+.course-reader-document-heading { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px 16px; margin-bottom: 32px; }
 .course-reader-document-heading h1 { font-size: 28px; font-weight: 600; line-height: 1.5; letter-spacing: -.02em; text-wrap: balance; }
-.course-reader-document-heading p { margin-top: 16px; font-size: 13px; line-height: 1.8; color: var(--text-muted); }
+.course-reader-document-heading p { font-size: 13px; line-height: 1.8; color: var(--text-muted); }
 .course-reader-section { margin-bottom: 44px; scroll-margin-top: 28px; }
 .course-reader-section > h2 { display: flex; align-items: baseline; gap: 12px; font-size: 20px; font-weight: 600; line-height: 1.6; margin-bottom: 24px; padding-top: 28px; border-top: 1px solid var(--line); text-wrap: balance; }
 .course-reader-section > h2 > span { color: var(--accent); font-size: 13px; font-weight: 500; font-variant-numeric: tabular-nums; }
@@ -54,9 +54,9 @@
 .course-reader-sources a { color: var(--accent); text-decoration: underline; text-underline-offset: .24em; }
 .course-reader-sources li p { margin-top: 6px; font-size: 13px; line-height: 1.8; color: var(--text-muted); overflow-wrap: anywhere; }
 .course-reader-done { display: flex; flex-wrap: wrap; gap: 20px; align-items: center; border-top: 1px solid var(--line); padding-top: 32px; margin-top: 44px; }
-.course-reader-done > div { margin-right: auto; }
+.course-reader-done > div { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; margin-right: auto; }
 .course-reader-done h2 { font-size: 20px; font-weight: 600; }
-.course-reader-done p { font-size: 13px; color: var(--text-muted); margin-top: 6px; }
+.course-reader-done p { font-size: 13px; color: var(--text-muted); }
 .course-reader-done .course-reader-done-status { display: flex; align-items: center; gap: 7px; width: 100%; line-height: 1.8; }
 .course-reader-selection-ask { display: inline-flex; align-items: center; gap: 6px; position: fixed; z-index: 50; transform: translate(-50%, calc(-100% - 8px)); border-radius: var(--radius); border: 1px solid color-mix(in srgb, var(--accent) 36%, var(--line)); background: var(--card); padding: 8px 12px; color: var(--accent); box-shadow: 0 6px 20px #152f3c20; font-size: 13px; cursor: pointer; }
 .course-reader-selection-ask:hover { background: var(--accent-soft); }

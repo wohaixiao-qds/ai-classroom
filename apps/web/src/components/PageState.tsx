@@ -55,13 +55,13 @@ export function EmptyState({
   return (
     <div
       className={cn(
-        "flex flex-col items-center justify-center gap-3 rounded-xl border border-border bg-card px-5 py-10 text-center",
+        "flex flex-wrap items-center gap-x-4 gap-y-3 rounded-xl border border-border bg-card px-5 py-6 text-left",
         className,
       )}
     >
-      <Icon size={24} className="text-primary" aria-hidden="true" />
-      <p className="text-base font-medium">{title}</p>
-      {hint && <p className="max-w-md text-sm leading-relaxed text-muted-foreground">{hint}</p>}
+      <Icon size={24} className="shrink-0 text-primary" aria-hidden="true" />
+      <p className="min-w-0 break-words text-base font-medium">{title}</p>
+      {hint && <p className="min-w-0 max-w-prose break-words text-sm leading-relaxed text-muted-foreground">{hint}</p>}
       {children}
     </div>
   );

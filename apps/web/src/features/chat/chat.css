@@ -1,17 +1,17 @@
 .course-chat { display: flex; flex-direction: column; flex: 1; min-height: 0; min-width: 0; color: var(--text); background: color-mix(in srgb, var(--card) 50%, var(--bg)); font-family: var(--font-sans); }
-.course-chat-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 20px 20px 14px; }
+.course-chat-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 16px 20px 8px; }
 .course-chat-heading h2 { display: flex; align-items: center; gap: 9px; font-size: 15px; font-weight: 600; }
 .course-chat-heading h2 > svg { color: var(--accent); }
 .course-chat-close { display: none; }
-.course-chat-context { display: flex; align-items: flex-start; gap: 7px; padding: 0 20px 18px; border-bottom: 1px solid var(--line); color: var(--text-muted); font-size: 13px; line-height: 1.7; }
+.course-chat-context { display: flex; align-items: flex-start; gap: 7px; padding: 0 20px 12px; border-bottom: 1px solid var(--line); color: var(--text-muted); font-size: 13px; line-height: 1.7; }
 .course-chat-context > svg { flex-shrink: 0; margin-top: 3px; }
 .course-chat-history { max-height: 220px; overflow-y: auto; border-bottom: 1px solid var(--line); background: var(--card); }
 .course-chat-thread { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; padding: 26px 20px; display: flex; flex-direction: column; gap: 28px; scrollbar-width: thin; scrollbar-color: color-mix(in srgb, var(--text-muted) 35%, transparent) transparent; }
-.course-chat-empty { margin-top: 25px; }
-.course-chat-empty > svg { color: color-mix(in srgb, var(--accent) 70%, var(--text-muted)); margin-bottom: 22px; }
-.course-chat-empty h3 { font-size: 16px; font-weight: 550; margin-bottom: 12px; }
-.course-chat-empty p { color: var(--text-muted); font-size: 14px; line-height: 1.9; }
-.course-chat-prompts { display: grid; gap: 10px; margin-top: 26px; }
+.course-chat-empty { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; }
+.course-chat-empty > svg { color: color-mix(in srgb, var(--accent) 70%, var(--text-muted)); flex-shrink: 0; }
+.course-chat-empty h3 { font-size: 16px; font-weight: 550; }
+.course-chat-empty p { flex-basis: 100%; color: var(--text-muted); font-size: 14px; line-height: 1.9; }
+.course-chat-prompts { display: grid; flex-basis: 100%; gap: 8px; margin-top: 8px; }
 .course-chat-prompts button { display: flex; align-items: center; justify-content: space-between; gap: 9px; padding: 12px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--card); color: var(--text); font-size: 13px; line-height: 1.8; text-align: left; cursor: pointer; }
 .course-chat-prompts button > svg { color: var(--text-muted); flex-shrink: 0; }
 .course-chat-prompts button:hover { border-color: color-mix(in srgb, var(--accent) 45%, var(--line)); }

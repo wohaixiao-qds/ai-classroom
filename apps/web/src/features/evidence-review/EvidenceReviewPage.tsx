@@ -213,19 +213,19 @@ export function EvidenceReviewPage() {
   const selectedBlock = detail?.blocks.find((block) => block.id === selectedBlockId) ?? detail?.blocks[0];
   return (
     <div className="workspace-page evidence-page space-y-6">
-      <header className="workspace-header flex-col items-start gap-3 sm:flex-row sm:items-center">
-        <div>
-          <Link to="/eval" className="mb-2 inline-flex min-h-11 items-center gap-2 text-sm text-muted-foreground hover:text-foreground">
-            <ArrowLeft size={15} aria-hidden="true" /> 返回观测
-          </Link>
+      <header className="workspace-header">
+        <div className="workspace-heading">
           <h1 className="workspace-title">人工抽查课件</h1>
           <p className="workspace-description">逐条对照原文，看看课程内容是否真的有依据。</p>
         </div>
+        <Link to="/eval" className="inline-flex min-h-11 items-center gap-2 text-sm text-muted-foreground hover:text-foreground">
+          <ArrowLeft size={15} aria-hidden="true" /> 返回观测
+        </Link>
       </header>
 
       <div className="evidence-guidance">
         <BookOpenCheck size={19} aria-hidden="true" />
-        <div>
+        <div className="evidence-guidance-body">
           <p>先读课件断言，再对照原文；没有把握就选“看不出来”。</p>
           <details>
             <summary>查看判断标准</summary>
@@ -240,8 +240,8 @@ export function EvidenceReviewPage() {
       </div>
 
       <section className="evidence-filters">
-        <label className="space-y-2 text-sm font-medium" htmlFor="review-course">
-          选择课程
+        <label className="evidence-filter text-sm font-medium" htmlFor="review-course">
+          <span>选择课程</span>
           <select id="review-course" value={courseId} onChange={(event) => {
             setOffset(0);
             setSelectedBlockId(null);
@@ -259,8 +259,8 @@ export function EvidenceReviewPage() {
             ))}
           </select>
         </label>
-        <label className="space-y-2 text-sm font-medium" htmlFor="reviewer-name">
-          你的名字或称呼
+        <label className="evidence-filter text-sm font-medium" htmlFor="reviewer-name">
+          <span>你的名字或称呼</span>
           <Input id="reviewer-name" value={reviewer} maxLength={80} onChange={(event) => setReviewer(event.target.value)} className="h-11" />
         </label>
       </section>
@@ -275,11 +275,11 @@ export function EvidenceReviewPage() {
         </EmptyState>
       ) : detail?.course_id === courseId && detail.offset === offset ? <>
         <section className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-card p-4">
-          <div>
+          <div className="evidence-course-summary">
             <h2 className="font-semibold">{detail.title}</h2>
-            <p className="mt-1 text-sm text-muted-foreground">已审 {detail.reviewed_blocks}/{detail.total_blocks} 条 · 有依据 {detail.supported} · 没依据 {detail.unsupported} · 看不出来 {detail.uncertain}</p>
+            <p className="text-sm text-muted-foreground">已审 {detail.reviewed_blocks}/{detail.total_blocks} 条 · 有依据 {detail.supported} · 没依据 {detail.unsupported} · 看不出来 {detail.uncertain}</p>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <Button variant="outline" className="min-h-11" disabled={offset === 0} onClick={() => {
               setDetail(null);
               setSelectedBlockId(null);

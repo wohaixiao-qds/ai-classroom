@@ -27,9 +27,9 @@ export function StudioPage() {
   if (!cat) return <PageLoading />;
 
   return (
-    <FocusWorkspace className="workspace-page studio-page space-y-8" overviewLabel="返回生成概览">
+    <FocusWorkspace className="workspace-page studio-page space-y-6" overviewLabel="返回生成概览">
       <header className="workspace-header">
-        <div>
+        <div className="workspace-heading">
           <h1 className="workspace-title">生成中心</h1>
           <p className="workspace-description">聊清学习目标，跟随真实阶段进展，阅读为你规划的系统学习目录。</p>
         </div>
@@ -42,7 +42,7 @@ export function StudioPage() {
           <div className="studio-note-entry"><Button ref={noteTrigger} variant="ghost" className="min-h-11 text-muted-foreground" onClick={() => setNotePickerOpen(true)}><SquarePen size={16} aria-hidden="true" />从已有笔记生成</Button></div>
         </section></FocusRegion>} />
 
-      <div className="studio-overview-history space-y-8">
+      <div className="studio-overview-history space-y-6">
       <GenerationTasks refreshKey="" focusJob={focusJob} />
       <details className="studio-secondary-panel"><summary className="min-h-11 cursor-pointer text-sm font-medium">历史领域大纲</summary><OutlinePanel /></details>
       <WishlistPanel refreshKey={0} onFocusJob={(job) => setFocusJob({ ...job })} />

@@ -129,8 +129,8 @@ export function EvalPage() {
   const c = data?.summary.cost;
   return (
     <div className="workspace-page eval-page">
-      <header className="workspace-header flex-col items-start sm:flex-row">
-        <div>
+      <header className="workspace-header">
+        <div className="workspace-heading">
           <h1 className="workspace-title">运行观测</h1>
           <p className="workspace-description">
             看执行是否完成、规则是否遵守、证据是否支撑回答。模型审查结果需结合原文复核。
@@ -184,7 +184,7 @@ export function EvalPage() {
             {Object.entries(STAGES).map(([key, name]) => {
               const metrics = data.summary.stages[key];
               return <Button key={key} variant="ghost"
-                className="h-auto min-h-11 flex-col items-start gap-1 whitespace-normal rounded-none p-4 text-left"
+                className="h-auto min-h-11 flex-wrap items-center gap-x-3 gap-y-1 whitespace-normal rounded-none px-4 py-3 text-left"
                 aria-pressed={stage === key} onClick={() => setStage(key as keyof typeof STAGES)}>
                 <span>{name} · {metrics?.total ?? 0}</span>
                 <span className="text-xs font-normal leading-relaxed">{countText(metrics?.statuses ?? {}, STATUS) || "暂无执行"}</span>
@@ -267,9 +267,9 @@ function TraceRow({ trace: t }: { trace: Trace }) {
   return <Card className="eval-trace overflow-hidden">
     <button className="flex min-h-11 w-full items-start gap-3 p-4 text-left text-sm hover:bg-accent/50"
       aria-expanded={open} onClick={() => setOpen((v) => !v)}>
-      <span className="min-w-0 flex-1">
-        <span className="block break-words">{t.question || t.subtopic || t.topic || `${t.course_id} · ${t.page_id ?? ""}`}</span>
-        <span className="mt-1 block text-xs leading-relaxed text-muted-foreground tabular-nums">{t.ts} · {STATUS[t.status ?? "unknown"] ?? t.status} · {t.elapsed_s}s · 循环 {t.turns ?? "未知"} 次</span>
+      <span className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-4 gap-y-1">
+        <span className="min-w-0 max-w-full break-words">{t.question || t.subtopic || t.topic || `${t.course_id} · ${t.page_id ?? ""}`}</span>
+        <span className="text-xs leading-relaxed text-muted-foreground tabular-nums">{t.ts} · {STATUS[t.status ?? "unknown"] ?? t.status} · {t.elapsed_s}s · 循环 {t.turns ?? "未知"} 次</span>
       </span>
       <ChevronDown size={16} className={cn("mt-1 shrink-0 transition-transform", open && "rotate-180")} />
     </button>
@@ -358,6 +358,6 @@ function Metric({ label, value, hint, warn }: { label: string; value: ReactNode;
   return <div className={cn("eval-metric", warn && "bg-warning/5")}>
     <p className="text-sm text-muted-foreground">{label}</p>
     <p className={cn("eval-metric-value", typeof value === "string" && value.length > 20 && "eval-metric-value--text", warn && "text-warning")}>{value}</p>
-    {hint && <p className="mt-2 text-xs leading-relaxed text-muted-foreground">{hint}</p>}
+    {hint && <p className="eval-metric-hint text-xs leading-relaxed text-muted-foreground">{hint}</p>}
   </div>;
 }

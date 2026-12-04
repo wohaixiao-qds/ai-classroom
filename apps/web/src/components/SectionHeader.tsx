@@ -17,11 +17,13 @@ export function SectionHeader({
   className?: string;
 }) {
   return (
-    <div className={cn("mb-4 flex flex-wrap items-center gap-x-3 gap-y-1", className)}>
-      <Icon size={18} className="shrink-0 text-muted-foreground" aria-hidden="true" />
-      <h2 className="text-lg font-semibold leading-snug">{title}</h2>
-      {count !== undefined && <span className="ml-auto text-sm text-muted-foreground tabular-nums">{count}</span>}
-      {hint && <p className="w-full text-sm leading-relaxed text-muted-foreground">{hint}</p>}
+    <div className={cn("mb-4 flex flex-wrap items-baseline gap-x-3 gap-y-1", className)}>
+      <div className="inline-flex max-w-full items-center gap-2">
+        <Icon size={18} className="shrink-0 text-muted-foreground" aria-hidden="true" />
+        <h2 className="text-lg font-semibold leading-snug">{title}</h2>
+        {count !== undefined && <span className="text-sm text-muted-foreground tabular-nums">{count}</span>}
+      </div>
+      {hint && <p className="min-w-0 text-sm leading-relaxed text-muted-foreground">{hint}</p>}
     </div>
   );
 }
