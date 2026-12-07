@@ -22,7 +22,7 @@ from uuid import uuid4
 
 from app.core import cost_store, harness_store
 from app.core.trace import digest
-from app.schemas.cost import CostDecision
+from app.schemas.cost import CostDecision, CostPriceBound
 
 LOGGER = logging.getLogger(__name__)
 
@@ -338,10 +338,20 @@ def provider_attempt(
         yield ProviderAttempt(None, kind)
         return
     context = require_context()
+    # This boundary sends one actual provider attempt. Only its request count
+    # is proven here; input bytes and max_tokens are not payable-token bounds.
+    if cash_bound is None:
+        source = {"boundary": "provider_attempt", "version": "request-count-v1"}
+        cash_bound = CostPriceBound(
+            request_hash=digest(request),
+            route_hash=digest(route),
+            source_ref="app.core.cost_runtime.provider_attempt",
+            source_sha256=digest(source),
+            estimator_version=source["version"],
+            dimensions={"model_requests" if kind == "model" else "tool_requests": 1},
+        ).model_dump(mode="json")
     if cash_bound is not None:
         from pydantic import ValidationError
-
-        from app.schemas.cost import CostPriceBound
 
         try:
             bound = CostPriceBound.model_validate(cash_bound)

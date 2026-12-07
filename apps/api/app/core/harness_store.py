@@ -21,6 +21,7 @@ from datetime import UTC, datetime
 from pathlib import PurePosixPath
 from typing import Any, Literal, cast
 
+from app.core import harness_archive
 from app.core.config import settings
 from app.core.harness_policy import task_policy
 from app.core.trace import digest
@@ -33,7 +34,7 @@ from app.schemas.harness import (
 
 _DB = settings.data_dir / "classroom.db"
 _ARTIFACT_ROOT = settings.data_dir / "harness-artifacts"
-_SCHEMA_VERSION = 13
+_SCHEMA_VERSION = 14
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
 _ACTIVE_TASK_STATUSES = (
     "awaiting_contract",
@@ -596,6 +597,10 @@ def initialize() -> None:
                 migrate_reviews(connection)
                 connection.execute("INSERT INTO harness_schema_migrations VALUES (?, ?)",
                                    (13, _now()))
+            if 14 not in applied:
+                harness_archive.migrate(connection)
+                connection.execute("INSERT INTO harness_schema_migrations VALUES (?, ?)",
+                                   (14, _now()))
             connection.commit()
         except BaseException:
             connection.rollback()
@@ -1137,6 +1142,7 @@ def create_revision(
             if not hmac.compare_digest(prior_request["request_hash"], request_hash):
                 raise HarnessConflict("Revision idempotency key was reused with different input")
             return _revision_record(connection, prior_request["revision_id"]) | {"created": False}
+        harness_archive.require_live(connection, task_id)
         task = connection.execute(
             "SELECT * FROM harness_tasks WHERE task_id=?", (task_id,)
         ).fetchone()
@@ -1304,6 +1310,7 @@ def create_work_item(
             ):
                 raise HarnessConflict("WorkItem key already exists with a different input or kind")
             return _work_item_record(existing) | {"created": False}
+        harness_archive.require_live(connection, task_id)
         work_item_id = uuid.uuid4().hex
         connection.execute(
             "INSERT INTO harness_work_items(work_item_id,revision_id,work_key,kind,status,"
@@ -1407,6 +1414,7 @@ def authorize_budget_run(
                     "BudgetRun idempotency key was reused with different authorization"
                 )
             return _budget_record(existing) | {"created": False}
+        harness_archive.require_live(connection, task_id)
         from app.core import cost_store
         from app.core.harness_resources import COST_CONTROL
 
@@ -1507,6 +1515,7 @@ def claim_attempt(
         raise HarnessValidationError("pid must be a positive integer")
     now = _now()
     with _Transaction() as connection:
+        harness_archive.require_live(connection, task_id)
         replay = connection.execute(
             "SELECT * FROM harness_attempts WHERE task_id=? AND idempotency_key=?",
             (task_id, idempotency_key),
@@ -1705,6 +1714,7 @@ def require_attempt_owner(*, attempt_id: str, owner_token: str) -> dict[str, Any
     with _read_connection() as connection:
         connection.execute("BEGIN")
         attempt, task = _current_attempt(connection, attempt_id, owner_token)
+        harness_archive.require_live(connection, task["task_id"])
         work = connection.execute(
             "SELECT * FROM harness_work_items WHERE work_item_id=?",
             (attempt["work_item_id"],),
@@ -2520,6 +2530,7 @@ def mark_ready_to_preview(
     """Move a fully accepted working Revision into the user-preview state."""
     now = _now()
     with _Transaction() as connection:
+        harness_archive.require_live(connection, task_id)
         task = connection.execute(
             "SELECT * FROM harness_tasks WHERE task_id=?", (task_id,)
         ).fetchone()
@@ -2684,6 +2695,7 @@ def reject_preview(
         )
         if replay is not None:
             return replay
+        harness_archive.require_live(connection, task_id)
         result = _insert_preview_decision(
             connection,
             task_id=task_id,
@@ -2787,6 +2799,7 @@ def confirm_preview(
             if before_commit is not None:
                 before_commit()
             return replay | {"active_revision_id": task["active_revision_id"]}
+        harness_archive.require_live(connection, task_id)
         decision = _insert_preview_decision(
             connection,
             task_id=task_id,
@@ -3162,6 +3175,7 @@ def cancel_harness_task(
         if (task["status"] == "cancelled" and task["owner_attempt_id"] is None
                 and task["owner_epoch"] == expected_owner_epoch + 1):
             return _record_task(connection, task_id) | {"created": False}
+        harness_archive.require_live(connection, task_id)
         if task["status"] in ("cancelled", "delivered"):
             raise HarnessConflict("Task is already terminal and cannot be cancelled")
         if task["owner_epoch"] != expected_owner_epoch:
@@ -3346,6 +3360,7 @@ def map_legacy_ref(
             raise HarnessConflict(
                 "legacy reference already has another mapping or inspection state"
             )
+        harness_archive.require_live(connection, task_id)
         cursor = connection.execute(
             "INSERT INTO harness_legacy_refs("
             "task_id,ref_type,external_id,mapping_state,note,created_at) "
@@ -3378,6 +3393,8 @@ def list_tasks(limit: int = 100) -> list[dict[str, Any]]:
             rows = connection.execute(
                 "SELECT t.*,r.revision_no,r.manifest_json FROM harness_tasks t "
                 "JOIN harness_revisions r ON r.revision_id=t.current_revision_id "
+                "WHERE NOT EXISTS (SELECT 1 FROM harness_task_archives a "
+                "WHERE a.task_id=t.task_id) "
                 "ORDER BY t.updated_at DESC,t.task_id LIMIT ?", (limit,),
             ).fetchall()
             revision_ids = [row["current_revision_id"] for row in rows]
@@ -3966,6 +3983,7 @@ def append_system_outline_feedback(
             if prior["request_hash"] != request_hash:
                 raise HarnessConflict("supplement idempotency key used for another payload")
             return {"ok": True, "created": False, "record": _outline_supplement_record(prior)}
+        harness_archive.require_live(connection, task_id)
         task = _record_task(connection, task_id)
         if (task["current_revision_id"] != expected_revision_id
                 or task["owner_epoch"] != expected_owner_epoch
@@ -4202,6 +4220,7 @@ def decide_system_outline_preview(
                     "outline decision idempotency key was used for another request"
                 )
             return _outline_decision_result(row, created=False)
+        harness_archive.require_live(connection, task_id)
         task = connection.execute(
             "SELECT * FROM harness_tasks WHERE task_id=?", (task_id,),
         ).fetchone()

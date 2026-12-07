@@ -238,7 +238,7 @@ class ResearchCompressionTests(unittest.TestCase):
         research._save_fetch_checkpoint(filename, url, body, [], None)
         path = research._checkpoint_path(filename)
         set_snapshot_checkpoint(path)
-        with patch.object(urllib.request, "urlopen",
+        with patch.object(urllib.request.OpenerDirector, "open",
                           side_effect=AssertionError("read_snapshot 绝不联网")):
             out = read_snapshot(url)
             self.assertTrue(out.startswith(f"[快照 {url} | 字符 0–"))

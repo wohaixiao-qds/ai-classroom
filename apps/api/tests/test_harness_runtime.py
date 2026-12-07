@@ -4,19 +4,22 @@ from __future__ import annotations
 
 import contextlib
 import io
+import json
 import tempfile
 import threading
 import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import copy_context
+from http.client import HTTPMessage
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock, patch
-from urllib.error import URLError
+from urllib.error import HTTPError, URLError
+from urllib.request import OpenerDirector, Request
 
-from app.agent.tools import _net_retry
+from app.agent import tools
 from app.core import call_budget, llm
 from app.core.call_budget import (
     CallBudget,
@@ -183,24 +186,67 @@ class HarnessRuntimeTests(unittest.TestCase):
         self.assertTrue(self.ledger.snapshot()["usage_complete"])
 
     def test_each_network_retry_is_a_separate_attempt(self) -> None:
-        calls = 0
+        response = MagicMock()
+        response.__enter__.return_value = response
+        response.read.return_value = b"fixture result"
 
         def request() -> str:
-            nonlocal calls
-            calls += 1
-            if calls == 1:
-                raise URLError("fixture network failure")
-            return "fixture result"
+            return tools._http_read(
+                Request("https://fixture.test/search?q=fixture",
+                        headers={"Authorization": "Bearer fixture-secret"}),
+                lambda result: str(result.read().decode()),
+                provider="fixture", action="search", timeout=1,
+            )
 
         with (harness_budget_context(self.ledger),
-              patch.object(time, "sleep", return_value=None)):
+              patch.object(time, "sleep", return_value=None),
+              patch.object(tools.urllib.request, "getproxies", return_value={}),
+              patch.object(tools.urllib.request, "proxy_bypass", return_value=True),
+              patch.object(OpenerDirector, "open", side_effect=[
+                  URLError("fixture network failure"), response]),
+              patch.object(tools, "run_tool_attempt", wraps=run_tool_attempt) as attempts):
             with observed_tool("fixture_search", stage="research"):
-                self.assertEqual(_net_retry(request), "fixture result")
+                self.assertEqual(tools._net_retry(request), "fixture result")
+        self.assertEqual(attempts.call_count, 2)
+        self.assertEqual(attempts.call_args_list[0].kwargs["route"],
+                         attempts.call_args_list[1].kwargs["route"])
         saved = self.ledger.snapshot()
         self.assertEqual(len(saved["logical_calls"]), 1)
         self.assertEqual(len(saved["attempts"]), 2)
         self.assertEqual([item["status"] for item in saved["attempts"]], ["failed", "finished"])
         self.assertEqual(len(saved["tool_actions"]), 1)
+        self.assertNotIn("fixture-secret", json.dumps(saved))
+
+    def test_http_redirect_has_own_attempt_and_drops_cross_origin_auth(self) -> None:
+        headers = HTTPMessage()
+        headers["Location"] = "https://other.test/result"
+        response = MagicMock()
+        response.__enter__.return_value = response
+        response.read.return_value = b"redirect result"
+        with (harness_budget_context(self.ledger),
+              patch.object(tools.urllib.request, "getproxies", return_value={}),
+              patch.object(tools.urllib.request, "proxy_bypass", return_value=True),
+              patch.object(OpenerDirector, "open", side_effect=[
+                  HTTPError("https://fixture.test/start", 302, "Found", headers, None),
+                  response]) as transport):
+            with observed_tool("fixture_fetch", stage="research"):
+                result = tools._http_read(
+                    Request("https://fixture.test/start", headers={
+                        "Authorization": "Bearer fixture-secret", "X-Api-Key": "fixture-key",
+                        "Cookie": "fixture-cookie"}),
+                    lambda received: bytes(received.read()),
+                    provider="fixture", action="fetch", timeout=1,
+                )
+        self.assertEqual(result, b"redirect result")
+        self.assertEqual(transport.call_count, 2)
+        redirected = transport.call_args_list[1].args[0]
+        self.assertEqual(redirected.full_url, "https://other.test/result")
+        self.assertEqual(redirected.get_header("Host"), "other.test")
+        for name in ("Authorization", "X-api-key", "Cookie"):
+            self.assertFalse(redirected.has_header(name))
+        saved = self.ledger.snapshot()
+        self.assertEqual(len(saved["attempts"]), 2)
+        self.assertEqual([item["status"] for item in saved["attempts"]], ["failed", "finished"])
 
     def test_late_tool_result_is_not_returned_after_deadline(self) -> None:
         release = threading.Event()

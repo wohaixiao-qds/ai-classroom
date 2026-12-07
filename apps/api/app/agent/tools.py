@@ -9,17 +9,23 @@ from __future__ import annotations
 import html as html_mod
 import json
 import re
+import string
 import time
 import urllib.error
 import urllib.request
+from base64 import b64encode
+from collections.abc import Callable
+from http.client import HTTPMessage
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote, unquote, urljoin, urlsplit, urlunsplit
 
 from app.core.call_budget import observed_tool, run_tool_action, run_tool_attempt
 from app.core.config import settings
 from app.core.cost_runtime import suspend_activity
 from app.core.deadline import DeadlineExceeded
 from app.core.harness_sources import fixed_fetch, fixed_search
+from app.core.trace import digest
 from app.services.evidence import normalized_body, snapshot_window
 
 
@@ -30,15 +36,8 @@ def _net_retry(fn: Any, *args: Any, attempts: int = 3, **kwargs: Any) -> Any:
     last: Exception | None = None
     for i in range(attempts):
         try:
-            timeout = kwargs.get("timeout")
-            return run_tool_attempt(
-                lambda: fn(*args, **kwargs),
-                request={"provider": getattr(fn, "__name__", "http"),
-                         "retry_index": i, "timeout_seconds": timeout},
-                reserved_active_seconds=(
-                    float(timeout) if isinstance(timeout, (int, float)) else None
-                ),
-            )
+            # Each transport below owns admission, including retries and fallback.
+            return fn(*args, **kwargs)
         except DeadlineExceeded:
             raise
         except urllib.error.HTTPError:
@@ -49,6 +48,145 @@ def _net_retry(fn: Any, *args: Any, attempts: int = 3, **kwargs: Any) -> Any:
                 with suspend_activity():
                     time.sleep(2.0 * (2**i))
     raise last  # type: ignore[misc]
+
+
+def _http_attempt[Result](
+    request: urllib.request.Request,
+    function: Callable[[], Result],
+    *,
+    provider: str,
+    action: str,
+    timeout: float,
+    proxy_ref: str,
+    pricing_options: dict[str, Any] | None = None,
+) -> Result:
+    """Bind the actual request without putting retry metadata or secrets in its route."""
+    headers = {name.lower(): value for name, value in request.header_items()}
+    auth = {name: value for name, value in headers.items()
+            if name in {"authorization", "x-api-key"} and value}
+    parsed = urlsplit(request.full_url)
+    route = {
+        "provider": provider,
+        "endpoint": urlunsplit((parsed.scheme, parsed.netloc.rsplit("@", 1)[-1],
+                                parsed.path, "", "")),
+        "action": action,
+        "credential_ref": "sha256:" + digest(auth),
+        # Only explicit service options belong to a reusable price route. Query
+        # text, body length and transport headers bind the individual request.
+        "routing_ref": digest({"method": request.get_method(), "proxy_ref": proxy_ref,
+                               "pricing_options": pricing_options or {}}),
+    }
+    return run_tool_attempt(
+        function,
+        route=route,
+        request={"provider": provider, "action": action, "timeout_seconds": timeout,
+                 "request_fingerprint": digest({"url": request.full_url,
+                     "method": request.get_method(), "body": request.data, "headers": headers})},
+        reserved_active_seconds=timeout,
+    )
+
+
+class _NoHTTPRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(
+        self, req: Any, fp: Any, code: Any, msg: Any, headers: Any, newurl: Any,
+    ) -> None:
+        return None
+
+
+def _http_read[Result](
+    request: urllib.request.Request, read: Callable[[Any], Result], *,
+    provider: str, action: str, timeout: float,
+    pricing_options: dict[str, Any] | None = None,
+) -> Result:
+    """Each send, redirect and explicit retry has its own admission and settlement."""
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoHTTPRedirect())
+    default_headers = opener.addheaders
+    opener.addheaders = []
+    redirect = urllib.request.HTTPRedirectHandler()
+    for hop in range(11):
+        parsed = urlsplit(request.full_url)
+        if parsed.scheme not in {"http", "https"} or parsed.username is not None:
+            raise urllib.error.URLError("工具只支持无内嵌认证的 HTTP/HTTPS 地址")
+        body = request.data
+        if body is not None and not isinstance(body, bytes):
+            raise TypeError("工具请求正文必须是已冻结的字节")
+        # Never reuse a Request mutated by a previous proxy/send or global opener.
+        prepared = urllib.request.Request(request.full_url, data=body,
+            headers=dict(request.header_items()), method=request.get_method())
+        prepared.remove_header("Proxy-authorization")
+        prepared.add_header("Connection", "close")
+        for name, value in [*default_headers, ("Host", parsed.netloc),
+                            ("Accept-Encoding", "identity")]:
+            if not prepared.has_header(name.capitalize()):
+                prepared.add_header(name, value)
+        if body is not None:
+            if not prepared.has_header("Content-length"):
+                prepared.add_header("Content-length", str(len(body)))
+            if not prepared.has_header("Content-type"):
+                prepared.add_header("Content-type", "application/x-www-form-urlencoded")
+        proxies = urllib.request.getproxies()
+        bypass = urllib.request.proxy_bypass(parsed.netloc)
+        proxy = None if bypass else proxies.get(parsed.scheme)
+        if proxy:
+            proxy_url = urlsplit(proxy if "://" in proxy else "//" + proxy)
+            proxy_scheme = proxy_url.scheme or parsed.scheme
+            if proxy_scheme not in {"http", "https"} or (
+                parsed.scheme == "http" and proxy_scheme != "http"
+            ):
+                raise urllib.error.URLError("工具代理不支持此跨协议路由")
+            if proxy_url.username and proxy_url.password:
+                credentials = unquote(proxy_url.username) + ":" + unquote(proxy_url.password)
+                prepared.add_header("Proxy-authorization",
+                    "Basic " + b64encode(credentials.encode()).decode("ascii"))
+            prepared.set_proxy(unquote(proxy_url.netloc.rsplit("@", 1)[-1]), proxy_scheme)
+        proxy_ref = digest({"selected": proxy})
+
+        def send(prepared_request: urllib.request.Request = prepared) -> Result:
+            with opener.open(prepared_request, timeout=timeout) as response:
+                return read(response)
+
+        try:
+            return _http_attempt(prepared, send, provider=provider, action=action,
+                                 timeout=timeout, proxy_ref=proxy_ref,
+                                 pricing_options=pricing_options)
+        except urllib.error.HTTPError as error:
+            try:
+                location = error.headers.get("Location") or error.headers.get("URI")
+                if error.code not in {301, 302, 303, 307, 308} or not location or hop == 10:
+                    raise
+                target = urljoin(request.full_url, quote(location, encoding="iso-8859-1",
+                                                        safe=string.punctuation))
+                destination = urlsplit(target)
+                if destination.scheme not in {"http", "https"}:
+                    raise
+                redirect_headers = HTTPMessage()
+                for name, value in error.headers.items():
+                    redirect_headers[name] = value
+                following = redirect.redirect_request(request, error, error.code,
+                    error.reason, redirect_headers, target)
+                if following is None:
+                    raise
+                origin = (parsed.scheme, parsed.hostname,
+                          parsed.port or (443 if parsed.scheme == "https" else 80))
+                next_origin = (destination.scheme, destination.hostname,
+                               destination.port or (443 if destination.scheme == "https" else 80))
+                if origin != next_origin:
+                    for name in ("Authorization", "X-api-key", "Cookie", "Host"):
+                        following.remove_header(name)
+                following.remove_header("Proxy-authorization")
+                request = following
+            finally:
+                error.close()
+    raise AssertionError("bounded redirect loop exhausted")
+
+
+def _http_json(
+    request: urllib.request.Request, *, provider: str, action: str, timeout: float,
+    pricing_options: dict[str, Any] | None = None,
+) -> Any:
+    return _http_read(request, lambda response: json.loads(response.read()),
+                      provider=provider, action=action, timeout=timeout,
+                      pricing_options=pricing_options)
 
 
 def _bocha_search(query: str, recency: str | None = None) -> str:
@@ -65,8 +203,8 @@ def _bocha_search(query: str, recency: str | None = None) -> str:
             "Content-Type": "application/json",
         },
     )
-    with urllib.request.urlopen(req, timeout=15) as resp:
-        data: Any = json.loads(resp.read())
+    data = _http_json(req, provider="bocha", action="search", timeout=15,
+                      pricing_options={key: value for key, value in body.items() if key != "query"})
     lines = []
     for i, page in enumerate((data.get("data") or {}).get("webPages", {}).get("value", []), 1):
         lines.append(f"[{i}] {page.get('name')}\n{page.get('url')}\n{page.get('summary','')[:300]}")
@@ -86,8 +224,8 @@ def _tavily_search(query: str, recency: str | None = None) -> str:
             "Content-Type": "application/json",
         },
     )
-    with urllib.request.urlopen(req, timeout=15) as resp:
-        data: Any = json.loads(resp.read())
+    data = _http_json(req, provider="tavily", action="search", timeout=15,
+                      pricing_options={key: value for key, value in body.items() if key != "query"})
     lines = []
     for i, r in enumerate(data.get("results", []), 1):
         lines.append(f"[{i}] {r.get('title')}\n{r.get('url')}\n{str(r.get('content',''))[:300]}")
@@ -108,8 +246,8 @@ def _anysearch_search(query: str, recency: str | None = None) -> str:
         data=json.dumps({"query": query, "max_results": 5}).encode(),
         headers=headers,
     )
-    with urllib.request.urlopen(req, timeout=20) as resp:
-        envelope: Any = json.loads(resp.read())
+    envelope = _http_json(req, provider="anysearch", action="search", timeout=20,
+                          pricing_options={"max_results": 5, "client": "classroom/1.0"})
     if envelope.get("code", 0) != 0:
         msg = f"(AnySearch 错误:{envelope.get('message', '?')})"
         raise OSError(msg)
@@ -135,8 +273,8 @@ def anysearch_extract(url: str, *, capture: dict[str, Any] | None = None) -> str
         data=json.dumps({"url": url}).encode(),
         headers=headers,
     )
-    with urllib.request.urlopen(req, timeout=30) as resp:
-        envelope: Any = json.loads(resp.read())
+    envelope = _http_json(req, provider="anysearch", action="extract", timeout=30,
+                          pricing_options={"client": "classroom/1.0"})
     if envelope.get("code", 0) != 0:
         msg = f"AnySearch extract 错误:{envelope.get('message', '?')}"
         raise OSError(msg)
@@ -366,12 +504,8 @@ def _fetch_page(
     网络类失败自动重试 3 次(_net_retry),不烧 agent 轮次。
     """
     try:
-        extracted = run_tool_attempt(
-            lambda: (anysearch_extract(url, capture=capture) if capture is not None
-                     else anysearch_extract(url)),
-            request={"provider": "anysearch_extract", "timeout_seconds": 30},
-            reserved_active_seconds=30,
-        )
+        extracted = (anysearch_extract(url, capture=capture) if capture is not None
+                     else anysearch_extract(url))
         return extracted if full else extracted[:8000]
     except DeadlineExceeded:
         raise
@@ -382,8 +516,9 @@ def _fetch_page(
     )
     def download(*, timeout: float) -> tuple[bytes, str]:
         # Body errors still belong to this transport attempt, before settlement.
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            return resp.read(2_000_001), resp.headers.get("content-type", "")
+        return _http_read(req,
+            lambda response: (response.read(2_000_001), response.headers.get("content-type", "")),
+            provider="direct", action="fetch", timeout=timeout)
 
     raw, ctype = _net_retry(download, timeout=20)
     truncated = len(raw) > 2_000_000

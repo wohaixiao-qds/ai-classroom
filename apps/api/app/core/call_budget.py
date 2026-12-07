@@ -765,6 +765,7 @@ def observed_tool(
 
 def run_tool_attempt[Result](
     function: Callable[[], Result], *, request: dict[str, Any] | None = None,
+    route: dict[str, Any] | None = None,
     reserved_active_seconds: float | None = None,
 ) -> Result:
     """Run one concrete tool request against the shared cumulative deadline."""
@@ -773,7 +774,7 @@ def run_tool_attempt[Result](
 
     def dispatch() -> Result:
         return provider_call(function, kind="tool", request=request or {},
-            route={"provider": "tool", **(request or {})})
+            route=route or {"provider": "tool"})
 
     perform = dispatch if controlled() else function
     context = current_harness_context()

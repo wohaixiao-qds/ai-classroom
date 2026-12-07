@@ -359,6 +359,9 @@ def append(task_id: str, request: dict[str, Any]) -> dict[str, Any]:
             ):
                 raise store.HarnessConflict("provenance correction identity/payload conflict")
             return {"created": False, "receipt_hash": prior["receipt_hash"]}
+        from app.core.harness_archive import require_live
+
+        require_live(connection, task_id)
         task = store._record_task(connection, task_id)
         if (
             task["current_revision_id"] != request["expected_revision_id"]
@@ -606,6 +609,9 @@ def append_context_handoff(
             if prior["from_policy_hash"] != from_policy or prior["reason"] != reason:
                 raise store.HarnessConflict("review context handoff payload conflict")
             return prior
+        from app.core.harness_archive import require_live
+
+        require_live(connection, task_id)
         previous = _context_handoff(record, from_policy)
         previous_roots = previous["roots"] if previous else record["roots"]
         previous_marker = {

@@ -598,6 +598,9 @@ def handoff(task_id: str, *, import_receipt_key: str, expected_receipt_hash: str
             if prior["intent"] != intent:
                 raise store.HarnessConflict("Revision already has another resource handoff")
             return prior | {"receipt_key": key, "receipt_hash": digest(prior), "created": False}
+        from app.core.harness_archive import require_live
+
+        require_live(db, task_id)
         if (task["owner_attempt_id"] is not None or task["owner_epoch"] != expected_owner_epoch
                 or revision["manifest_hash"] != expected_manifest_hash):
             raise store.HarnessConflict("Task/owner/Revision changed before handoff")

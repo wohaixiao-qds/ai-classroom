@@ -19,6 +19,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 from zoneinfo import ZoneInfo
 
+from app.core import harness_archive
 from app.core import harness_store as store
 from app.core.trace import digest
 from app.schemas import cost as cost_schema
@@ -526,7 +527,8 @@ def invalidate(scope_key: str, db: sqlite3.Connection) -> None:
     )
 
 
-def binding_valid(db: sqlite3.Connection, scope: sqlite3.Row, binding: dict[str, Any]) -> None:
+def binding_valid(db: sqlite3.Connection, scope: sqlite3.Row, binding: dict[str, Any], *,
+                  allow_archived: bool = False) -> None:
     if scope["kind"] != "task":
         operation = db.execute(
             "SELECT * FROM cost_operations WHERE operation_id=? AND scope_key=?",
@@ -546,6 +548,8 @@ def binding_valid(db: sqlite3.Connection, scope: sqlite3.Row, binding: dict[str,
         ):
             raise store.HarnessOwnerLost("cost operation is stale, closed or not owned")
         return
+    if not allow_archived:
+        harness_archive.require_live(db, scope["scope_id"])
     attempt_id = binding.get("worker_attempt_id") or binding.get("attempt_id")
     if not attempt_id:
         raise store.HarnessOwnerLost("Task consumption requires an owned worker Attempt")
@@ -646,6 +650,8 @@ def install_completion_plan(
         _amounts(step["amounts"])
     with _write("install_completion_plan", connection) as db:
         scope = _scope(db, scope_key)
+        if scope["kind"] == "task":
+            harness_archive.require_live(db, scope["scope_id"])
         if binding:
             binding_valid(db, scope, binding)
         accounts = _accounts(db, scope)
@@ -2285,6 +2291,7 @@ def enable_scope(
         if row["work_version"] != expected_work_version:
             raise store.HarnessConflict("cost scope changed before enable")
         if row["kind"] == "task":
+            harness_archive.require_live(db, row["scope_id"])
             task = db.execute(
                 "SELECT * FROM harness_tasks WHERE task_id=?", (row["scope_id"],)
             ).fetchone()
@@ -2427,7 +2434,7 @@ def recover_requests(
         scope = _scope(db, scope_key)
         if scope["kind"] != "task" or scope["scope_id"] != binding.get("task_id"):
             raise store.HarnessConflict("recovery Task scope changed")
-        binding_valid(db, scope, binding)
+        binding_valid(db, scope, binding, allow_archived=True)
         attempt = db.execute(
             "SELECT pid FROM harness_attempts WHERE attempt_id=?",
             (worker,),

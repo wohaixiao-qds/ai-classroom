@@ -94,7 +94,10 @@ def describe(task_id: str, policy_version: str = "hy4-autonomy-v1") -> dict[str,
 def validate_creation(connection: sqlite3.Connection, handoff: dict[str, Any],
                       key: str, contract_hash: str) -> None:
     """Called under create_task's write transaction, fencing parent version/owner/decision."""
+    from app.core.harness_archive import require_live
+
     binding = handoff["binding"]
+    require_live(connection, binding["task_id"])
     task = connection.execute("SELECT * FROM harness_tasks WHERE task_id=?",
                               (binding["task_id"],)).fetchone()
     if (task is None or task["owner_attempt_id"] is not None
