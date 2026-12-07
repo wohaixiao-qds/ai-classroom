@@ -5,6 +5,8 @@ from typing import Literal
 
 from fastapi import APIRouter, HTTPException
 
+from app.routes.cost import _call as cost_call
+from app.schemas.cost import CostErrorResponse
 from app.schemas.wishlist import (
     LearningQuestion,
     QuestionOperation,
@@ -39,10 +41,11 @@ def update_wishlist(item_id: str, req: WishlistUpdate) -> WishlistItem:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
-@router.post("/wishlist/{item_id}/start", response_model=WishlistStartResult)
+@router.post("/wishlist/{item_id}/start", response_model=WishlistStartResult,
+             responses={409: {"model": CostErrorResponse}})
 def start_wishlist(item_id: str) -> WishlistStartResult:
     try:
-        return wishlist.start_item(item_id)
+        return cost_call(lambda: wishlist.start_item(item_id))
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ValueError as exc:

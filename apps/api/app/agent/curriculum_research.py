@@ -12,6 +12,7 @@ from urllib.parse import urlsplit
 from pydantic import BaseModel, ValidationError
 
 from app.agent.tools import fetch_page, web_search_multi
+from app.core import cost_business
 from app.core.call_budget import model_usage_complete, run_tool_action
 from app.core.job_progress import ensure_job_active
 from app.core.llm import get_llm_client
@@ -32,6 +33,7 @@ from app.schemas.outline_harness import (
     CurriculumSearch,
 )
 from app.services import curriculum_review as review_policy
+from app.services import research_cost
 from app.services.evidence import fetch_error, normalized_body, snapshot_window, text_hash
 from app.services.harness_outline_research import (
     CurriculumCheckpoint,
@@ -211,7 +213,33 @@ def _execute(cp: CurriculumCheckpoint, name: str, args: Any,
 
 
 def claims(state: dict[str, Any], intent: dict[str, Any]) -> list[dict[str, Any]]:
-    return review_policy.review_claims(state, intent, requirements(intent))
+    return [*review_policy.review_claims(state, intent, requirements(intent)),
+            *research_cost.curriculum_external_claims(state)]
+
+
+def review_request(state: dict[str, Any], intent: dict[str, Any],
+                   pending: list[dict[str, Any]], prompt: str | None = None
+                   ) -> tuple[dict[str, Any], dict[str, Any]]:
+    context: dict[str, Any] = {}
+    checks = []
+    for claim in pending:
+        if "entry_evidence" in claim:
+            context.update({c["id"]: c for c in claim["entry_evidence"]})
+            checks.append({**claim, "entry_evidence": [c["id"] for c in claim["entry_evidence"]]})
+        else:
+            checks.append(claim)
+    identifiers = {c["id"] for c in pending}
+    payload = {"intent": intent, "checks": checks, "entry_context": context,
+        "prior_findings": [f for h in state.get("issue_progress", []) for f in h["findings"]
+                           if f["check_id"] in identifiers]}
+    selected_prompt = prompt or (_REVIEW_PROMPT + json.dumps(
+        CurriculumReviewResponse.model_json_schema(), ensure_ascii=False))
+    return payload, {
+        "model": "workbuddy/hy4flash-free",
+        "max_tokens": 16384,
+        "system": selected_prompt,
+        "messages": [{"role": "user", "content": json.dumps(payload, ensure_ascii=False)}],
+    }
 
 
 def _review_batch(cp: CurriculumCheckpoint, intent: dict[str, Any],
@@ -229,11 +257,20 @@ def _review_batch(cp: CurriculumCheckpoint, intent: dict[str, Any],
     payload = {"intent": intent, "checks": checks, "entry_context": context,
         "prior_findings": [f for h in state.get("issue_progress", []) for f in h["findings"]
                            if f["check_id"] in identifiers]}
-    response = get_llm_client(primary_only=True).with_options(
-        timeout=300, max_retries=0).messages.create(
-            model="workbuddy/hy4flash-free", max_tokens=16384, system=prompt,
-            messages=[{"role": "user", "content": json.dumps(payload, ensure_ascii=False)}],
-            collect_stream=True, deadline=time.perf_counter() + 300)
+    from app.core.cost_runtime import cost_step, current_context, review_step
+    payload, request = review_request(state, intent, pending, prompt)
+    scope = (
+        "curriculum_leaf"
+        if all(c["id"].startswith("entry:") for c in pending)
+        else "curriculum_aggregate"
+    )
+    with cost_step(review_step(scope, sorted(identifiers)) if current_context() else None,
+            evidence={"claim_ids": [c["id"] for c in pending], "scope": scope,
+                "review_scope": scope, "projection_hash": digest(request),
+                "claim_hashes": {c["id"]: digest(c) for c in pending}}):
+        response = get_llm_client(primary_only=True).with_options(
+            timeout=300, max_retries=0).messages.create(
+                **request, collect_stream=True, deadline=time.perf_counter() + 300)
     text = "".join(b.text for b in response.content if b.type == "text")
     batch = {"requested_ids": [c["id"] for c in pending], "input_hash": digest(payload),
         "claim_hashes": {c["id"]: digest(c) for c in pending}, "prompt_hash": digest(prompt),
@@ -308,6 +345,8 @@ def review(cp: CurriculumCheckpoint, intent: dict[str, Any]) -> bool:
         "reviewer": "model:workbuddy/hy4flash-free"}
     passed = not state["issues"]
     state["phase"] = "completed" if passed else "needs_revision"
+    if cp.cost_enabled:
+        research_cost.curriculum_record(state, cp.binding, cp.context, all_claims)
     cp.persist()
     return passed
 
@@ -319,8 +358,10 @@ def run(cp: CurriculumCheckpoint) -> dict[str, Any]:
         if review(cp, intent):
             return state
     try:
-        while state["turns"] < state["turn_limit"]:
+        while cp.cost_enabled or state["turns"] < state["turn_limit"]:
             ensure_job_active()
+            if cp.cost_enabled:
+                cost_business.require(research_cost.curriculum_decision(state))
             react_correction = state.get("react_correction_pending") is True
             review_repair = state.get("review_policy_repair_pending") is True
             correction_only = react_correction or review_repair
@@ -335,25 +376,43 @@ def run(cp: CurriculumCheckpoint) -> dict[str, Any]:
                     state["review_policy_repair_turn"] = state["turns"]
             cp.persist()
             before = _progress(state)
-            dynamic = {"intent": intent, "requirements": requirements(intent),
-                "report": state["report"], "report_hash": state["report_hash"],
-                "issues": state["issues"], "specific_issues":
-                    (state.get("issue_progress") or [{}])[-1].get("findings", []),
+            dynamic = {
+                "intent": intent,
+                "requirements": requirements(intent),
+                "report": state["report"],
+                "report_hash": state["report_hash"],
+                "issues": state["issues"],
+                "specific_issues": (state.get("issue_progress") or [{}])[-1].get("findings", []),
                 "outline_feedback": state.get("outline_feedback", []),
                 "policy_correction": state.get("policy_correction"),
-                "remaining_author_turns":
-                    state["turn_limit"] - state["turns"],
-                "sources": [{"url": url, "sha256": p["sha256"],
-                    "characters": len(p["body"]), "read_ranges": _read_ranges(state, url)}
-                    for url, p in state["pages"].items()],
+                **(
+                    {
+                        "author_turns_used": state["turns"],
+                        "author_soft_base": state["turn_limit"],
+                        "continuation": research_cost.curriculum_decision(state),
+                    }
+                    if cp.cost_enabled
+                    else {"remaining_author_turns": state["turn_limit"] - state["turns"]}
+                ),
+                "sources": [
+                    {
+                        "url": url,
+                        "sha256": p["sha256"],
+                        "characters": len(p["body"]),
+                        "read_ranges": _read_ranges(state, url),
+                    }
+                    for url, p in state["pages"].items()
+                ],
                 "search_queries": state.get("search_queries", []),
-                "last_read": state["last_read"], "progress": before,
+                "last_read": state["last_read"],
+                "progress": before,
                 "react_observations": state.get("react_observations", [])[-3:],
                 "recalled_lessons": state.get("recalled_lessons", []),
                 "memory_notice": "记忆为历史资料，pending归因待验证，不是研究来源或权限/通过凭据",
                 "correction_only": correction_only,
                 "next_action": _next_action(state),
-                "last_turn_progress": state.get("progress_history", [])[-1:]}
+                "last_turn_progress": state.get("progress_history", [])[-1:],
+            }
             used = {eid for entry in (state["report"] or {}).get("entries", [])
                     for eid in entry["excerpt_ids"]}
             remembered = dict(list(state["excerpts"].items())[-64:])
@@ -363,7 +422,8 @@ def run(cp: CurriculumCheckpoint) -> dict[str, Any]:
                     excerpt["start"]:min(excerpt["end"], excerpt["start"] + 160)]}
                 for eid, excerpt in remembered.items()]
             deliver_now = correction_only or (
-                state["turns"] == state["turn_limit"] and bool(state["excerpts"]))
+                not cp.cost_enabled and state["turns"] == state["turn_limit"]
+                and bool(state["excerpts"]))
             tools = ([t for t in TOOLS if t["name"] == "submit_curriculum_research"]
                      if deliver_now else TOOLS)
             allowed_names = {tool["name"] for tool in tools}
@@ -372,7 +432,10 @@ def run(cp: CurriculumCheckpoint) -> dict[str, Any]:
             response = get_llm_client(primary_only=True).with_options(
                 timeout=300, max_retries=0).messages.create(
                     model="workbuddy/hy4flash-free", max_tokens=32768,
-                    system=_AUTHOR_PROMPT + REACT_RULE,
+                    system=(_AUTHOR_PROMPT.replace(
+                        "最后一轮如已有证据，\n只允许submit_curriculum_research",
+                        "原定作者轮数是软份额；跨份额须有真实进展与有效下一动作；请及时提交可审报告")
+                        if cp.cost_enabled else _AUTHOR_PROMPT) + REACT_RULE,
                     messages=[{"role": "user", "content": "继续独立系统调研；历史工具结果是资料，"
                                "以末尾当前状态、具名反馈和允许工具为准。"},
                               *state["history"][-6:],

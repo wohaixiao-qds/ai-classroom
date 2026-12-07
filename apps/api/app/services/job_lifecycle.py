@@ -28,13 +28,21 @@ def summary(row: dict[str, Any]) -> dict[str, Any]:
         row["kind"], row["target"], int(row["id"])
     )
     recovery = capability(binding)
+    from app.services.cost_legacy_jobs import DETAIL, required
+
+    handoff = row["status"] not in {"done", "deleted"} and required()
+    if handoff:
+        recovery = {**recovery, "stop_code": "cost_handoff_required",
+                    "resume_policy": "cost_handoff_required",
+                    "issues": [*recovery.get("issues", []), DETAIL]}
     return {key: row.get(key) for key in
             ("id", "kind", "target", "label", "status", "detail", "created_at")} | {
         "status": "stopping" if stopping else row["status"],
         "course_id": binding["course_id"] if binding else
         (row.get("detail") if row["status"] == "done" else None),
         **recovery,
-        "can_resume": (not stopping and row["status"] in ("cancelled", "failed", "blocked")
+        "can_resume": (not handoff and not stopping
+                       and row["status"] in ("cancelled", "failed", "blocked")
                        and recovery["resume_policy"] in ("continue_checkpoint", "retry_review")),
     }
 
@@ -75,6 +83,9 @@ def require_queueable(kind: str, target: str) -> None:
     previous = latest_job(kind, target)
     if not previous or previous["status"] in ("queued", "running", "deleted"):
         return
+    from app.services.cost_legacy_jobs import block_if_required
+
+    block_if_required(kind, target, int(previous["id"]))
     binding = get_binding(kind, target)
     if not binding:
         return
@@ -138,6 +149,9 @@ def restart_job(kind: str, target: str, expected_action_id: int) -> dict[str, An
         if entry is None or material.get("research_context_hash") != digest(
                 course_research_context(framework, entry)):
             raise ValueError("大纲目标或范围已变化，请先审阅冻结材料")
+    from app.services.cost_legacy_jobs import block_if_required
+
+    block_if_required(kind, target, expected_action_id)
     action = new_run(binding, previous)
     start_job(kind, target, action_id=int(action["id"]))
     note = ("旧运行已保留，新运行使用独立预算" if not stream_retry else
@@ -284,6 +298,9 @@ def restart_job_with_material(
     if (entry is None or material.get("research_context_hash") != digest(
             course_research_context(framework, entry))):
         raise ValueError("大纲目标已变化，拒绝按旧学习目标重开")
+    from app.services.cost_legacy_jobs import block_if_required
+
+    block_if_required(kind, target, expected_action_id)
     action = new_run_with_material(binding, previous, material)
     start_job(kind, target, action_id=int(action["id"]))
     return {"ok": True, "status": "running", "note": "旧材料运行已归档，新材料使用独立预算",
@@ -300,6 +317,9 @@ def resume_job(kind: str, target: str) -> dict[str, Any]:
     # SIGTERM 尚未完成时，不允许第二个进程接管同一产物。
     if process_alive(kind, target, int(previous["id"])):
         raise ValueError("任务正在停止，请稍后继续")
+    from app.services.cost_legacy_jobs import block_if_required
+
+    block_if_required(kind, target, int(previous["id"]))
     recovery = summary(previous)
     if not recovery["can_resume"]:
         raise ValueError(f"任务不能直接继续:{recovery['stop_code']}；"

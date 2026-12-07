@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import time
+from contextlib import nullcontext
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -69,9 +70,12 @@ def compute_mastery(verdicts: list[str]) -> float:
     return round(min(score, _CAPS.get(len(verdicts), 1.0)), 3)
 
 
-def record_grade(course_id: str, page_id: str, verdict: str) -> None:
-    """批改后回写:累积历史 → 重算掌握度 → 推进/回退复习档位。幂等无害,可重复调。"""
-    with _conn() as c:
+def record_grade(
+    course_id: str, page_id: str, verdict: str, *,
+    connection: sqlite3.Connection | None = None,
+) -> None:
+    """追加一次批改历史并更新复习档位；幂等由调用方的操作收据保证。"""
+    with nullcontext(connection) if connection is not None else _conn() as c:
         row = c.execute(
             "SELECT history, stage FROM checkpoint_mastery WHERE course_id=? AND page_id=?",
             (course_id, page_id),

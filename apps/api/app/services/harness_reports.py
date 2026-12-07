@@ -493,6 +493,14 @@ def build_research_admission_report(
                 and isinstance(item.get("reason"), str) and bool(item["reason"].strip())
                 for item in evidence)
     )
+    from app.services.research_material_cost import marked, point_receipt_valid
+
+    if marked(material):
+        evidence_review_valid = evidence_review_valid and all(
+            point_receipt_valid(item, claim, evidence_review_binding["prompt_hash"])
+            for item, claim in zip(raw_items, evidence_claims, strict=False))
+        if receipt is not None and receipt.required and receipt.schema_version != 3:
+            receipt = None
     coverage_passed = receipt is not None and receipt.status in {"passed", "not_required"}
     semantic_passed = coverage_passed and evidence_review_valid and not evidence_errors
     coverage_prompt_hash = receipt.prompt_hash if receipt is not None else digest(None)

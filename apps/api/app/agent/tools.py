@@ -17,6 +17,7 @@ from typing import Any
 
 from app.core.call_budget import observed_tool, run_tool_action, run_tool_attempt
 from app.core.config import settings
+from app.core.cost_runtime import suspend_activity
 from app.core.deadline import DeadlineExceeded
 from app.core.harness_sources import fixed_fetch, fixed_search
 from app.services.evidence import normalized_body, snapshot_window
@@ -32,7 +33,8 @@ def _net_retry(fn: Any, *args: Any, attempts: int = 3, **kwargs: Any) -> Any:
             timeout = kwargs.get("timeout")
             return run_tool_attempt(
                 lambda: fn(*args, **kwargs),
-                request={"retry_index": i, "timeout_seconds": timeout},
+                request={"provider": getattr(fn, "__name__", "http"),
+                         "retry_index": i, "timeout_seconds": timeout},
                 reserved_active_seconds=(
                     float(timeout) if isinstance(timeout, (int, float)) else None
                 ),
@@ -44,7 +46,8 @@ def _net_retry(fn: Any, *args: Any, attempts: int = 3, **kwargs: Any) -> Any:
         except (urllib.error.URLError, TimeoutError, ConnectionError, OSError) as exc:
             last = exc
             if i < attempts - 1:
-                time.sleep(2.0 * (2**i))
+                with suspend_activity():
+                    time.sleep(2.0 * (2**i))
     raise last  # type: ignore[misc]
 
 
@@ -377,9 +380,12 @@ def _fetch_page(
     req = urllib.request.Request(
         url, headers={"User-Agent": "Mozilla/5.0 (compatible; ClassroomResearch/1.0)"}
     )
-    with _net_retry(urllib.request.urlopen, req, timeout=20) as resp:
-        raw = resp.read(2_000_001)
-        ctype = resp.headers.get("content-type", "")
+    def download(*, timeout: float) -> tuple[bytes, str]:
+        # Body errors still belong to this transport attempt, before settlement.
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return resp.read(2_000_001), resp.headers.get("content-type", "")
+
+    raw, ctype = _net_retry(download, timeout=20)
     truncated = len(raw) > 2_000_000
     raw = raw[:2_000_000]
     if capture is not None:

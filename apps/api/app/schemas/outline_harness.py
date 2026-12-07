@@ -6,6 +6,7 @@ from typing import Any, Literal
 
 from pydantic import Field, field_validator, model_validator
 
+from app.schemas.cost import CostDecision, CostPolicyView
 from app.schemas.harness import (
     Applicability,
     EvidenceRequirement,
@@ -78,6 +79,7 @@ class OutlineModelPolicy(HarnessSchema):
 
 class OutlineIntentPreviewRequest(HarnessSchema):
     intent: OutlineIntent
+    resource_policy_version: Literal["hy4-autonomy-v1", "cost-control-v1"] = "hy4-autonomy-v1"
 
 
 class OutlineIntentPreview(HarnessSchema):
@@ -85,6 +87,7 @@ class OutlineIntentPreview(HarnessSchema):
     intent_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
     suggested_positioning: str
     resource_policy: dict[str, Any]
+    resource_policy_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
     model_policy: OutlineModelPolicy
 
 
@@ -94,6 +97,8 @@ class OutlineTaskCreate(HarnessSchema):
     confirmed: Literal[True]
     confirmed_by: str = Field(min_length=1, max_length=2000)
     idempotency_key: str = Field(min_length=1, max_length=128)
+    resource_policy_version: Literal["hy4-autonomy-v1", "cost-control-v1"] = "hy4-autonomy-v1"
+    expected_resource_policy_hash: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
 
 
 class OutlineTaskCreated(HarnessSchema):
@@ -160,6 +165,8 @@ class OutlineChatConfirm(HarnessSchema):
     expected_draft_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
     idempotency_key: str = Field(min_length=1, max_length=128)
     confirmed: Literal[True]
+    resource_policy_version: Literal["hy4-autonomy-v1", "cost-control-v1"] = "hy4-autonomy-v1"
+    expected_resource_policy_hash: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
 
 
 class OutlineChatConfirmation(HarnessSchema):
@@ -174,6 +181,8 @@ class OutlineChatConfirmation(HarnessSchema):
     pid: int | None = None
     status: Literal["creating", "created", "dispatching", "started", "failed"]
     error: str | None = None
+    resource_policy_version: str = "hy4-autonomy-v1"
+    resource_policy_hash: str | None = None
 
 
 class OutlineChatPolicy(HarnessSchema):
@@ -234,9 +243,12 @@ class OutlineChatSession(HarnessSchema):
     unavailable_reason: str
     confirmation: OutlineChatConfirmation | None = None
     task_resource_policy: dict[str, Any]
+    task_resource_policies: list[CostPolicyView] = Field(default_factory=list)
     task_model_policy: OutlineModelPolicy = Field(default_factory=OutlineModelPolicy)
     policy: OutlineChatPolicy = Field(default_factory=OutlineChatPolicy)
     messages: list[OutlineChatMessage]
+    cost_scope_key: str | None = None
+    cost_decision: CostDecision | None = None
 
 
 class CurriculumExperience(HarnessSchema):

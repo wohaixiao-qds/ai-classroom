@@ -13,9 +13,10 @@ import math
 import os
 import re
 import sqlite3
+import time
 import uuid
 from collections.abc import Callable, Iterator
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, nullcontext
 from datetime import UTC, datetime
 from pathlib import PurePosixPath
 from typing import Any, Literal, cast
@@ -32,7 +33,7 @@ from app.schemas.harness import (
 
 _DB = settings.data_dir / "classroom.db"
 _ARTIFACT_ROOT = settings.data_dir / "harness-artifacts"
-_SCHEMA_VERSION = 7
+_SCHEMA_VERSION = 13
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
 _ACTIVE_TASK_STATUSES = (
     "awaiting_contract",
@@ -79,6 +80,21 @@ class HarnessValidationError(HarnessStoreError):
 class _Transaction:
     def __init__(self) -> None:
         self.connection: sqlite3.Connection | None = None
+        self.started = 0.0
+        self.acquired: float | None = None
+
+    def _observe(self, error: object) -> None:
+        from app.core.cost_monitoring import observe_transaction
+
+        ended = time.perf_counter()
+        busy = isinstance(error, sqlite3.OperationalError) and any(
+            word in str(error).lower() for word in ("locked", "busy")
+        )
+        observe_transaction(
+            wait_ms=((self.acquired or ended) - self.started) * 1000,
+            hold_ms=(ended - (self.acquired or ended)) * 1000,
+            outcome="busy" if busy else "failed" if error else "ok",
+        )
 
     def __enter__(self) -> sqlite3.Connection:
         if not _DB.exists():
@@ -90,25 +106,33 @@ class _Transaction:
         self.connection.row_factory = sqlite3.Row
         self.connection.execute("PRAGMA foreign_keys=ON")
         self.connection.execute("PRAGMA busy_timeout=10000")
+        self.started = time.perf_counter()
         try:
             self.connection.execute("BEGIN IMMEDIATE")
+            self.acquired = time.perf_counter()
             _require_schema(self.connection)
-        except BaseException:
+        except BaseException as error:
             self.connection.rollback()
             self.connection.close()
             self.connection = None
+            self._observe(error)
             raise
         return self.connection
 
     def __exit__(self, exc_type: object, exc: object, tb: object) -> Literal[False]:
         assert self.connection is not None
+        failure = exc
         try:
             if exc_type is None:
                 self.connection.commit()
             else:
                 self.connection.rollback()
+        except BaseException as error:
+            failure = error
+            raise
         finally:
             self.connection.close()
+            self._observe(failure)
         if isinstance(exc, sqlite3.IntegrityError):
             raise HarnessConflict(
                 "Harness index uniqueness or reference constraint failed"
@@ -534,6 +558,44 @@ def initialize() -> None:
                     "INSERT INTO harness_schema_migrations(version,applied_at) VALUES(?,?)",
                     (7, _now()),
                 )
+            if 8 not in applied:
+                from app.core.cost_store import migrate_runtime
+
+                migrate_runtime(connection)
+                connection.execute(
+                    "INSERT INTO harness_schema_migrations VALUES (?, ?)", (8, _now())
+                )
+            if 9 not in applied:
+                from app.core.cost_store import migrate_runtime
+
+                migrate_runtime(connection)
+                connection.execute(
+                    "INSERT INTO harness_schema_migrations VALUES (?, ?)", (9, _now())
+                )
+            if 10 not in applied:
+                from app.core.cost_store import migrate_operations
+
+                migrate_operations(connection)
+                connection.execute("INSERT INTO harness_schema_migrations VALUES (?, ?)",
+                                   (10, _now()))
+            if 11 not in applied:
+                from app.core.cost_store import migrate_operation_owners
+
+                migrate_operation_owners(connection)
+                connection.execute("INSERT INTO harness_schema_migrations VALUES (?, ?)",
+                                   (11, _now()))
+            if 12 not in applied:
+                from app.core.cost_store import migrate_operation_work
+
+                migrate_operation_work(connection)
+                connection.execute("INSERT INTO harness_schema_migrations VALUES (?, ?)",
+                                   (12, _now()))
+            if 13 not in applied:
+                from app.core.cost_store import migrate_reviews
+
+                migrate_reviews(connection)
+                connection.execute("INSERT INTO harness_schema_migrations VALUES (?, ?)",
+                                   (13, _now()))
             connection.commit()
         except BaseException:
             connection.rollback()
@@ -573,9 +635,9 @@ def _revision_manifest(contract: LearningContract, contract_hash: str, *,
     if research_format_policy is not None:
         manifest["research_format_policy"] = research_format_policy
     if resource_policy is not None:
-        from app.core.harness_resources import HY4_AUTONOMY, HY4_CALIBRATION
+        from app.core.harness_resources import COST_CONTROL, HY4_AUTONOMY, HY4_CALIBRATION
 
-        if resource_policy not in (HY4_CALIBRATION, HY4_AUTONOMY):
+        if resource_policy not in (HY4_CALIBRATION, HY4_AUTONOMY, COST_CONTROL):
             raise ValueError("unknown Harness resource policy")
         manifest["resource_policy"] = resource_policy
     if execution_policy is not None:
@@ -596,9 +658,12 @@ def _revision_manifest(contract: LearningContract, contract_hash: str, *,
     elif artifact_type != "course" or outline_intent is not None:
         raise ValueError("course manifest cannot carry system outline identity")
     elif outline_course_handoff is not None:
-        from app.core.harness_resources import HY4_AUTONOMY, OUTLINE_MODEL_POLICY
+        from app.core.harness_resources import COST_CONTROL, HY4_AUTONOMY, OUTLINE_MODEL_POLICY
 
-        if model_policy != OUTLINE_MODEL_POLICY or resource_policy != HY4_AUTONOMY:
+        if model_policy != OUTLINE_MODEL_POLICY or resource_policy not in (
+            HY4_AUTONOMY,
+            COST_CONTROL,
+        ):
             raise ValueError("outline course requires the frozen single-Hy4 policy")
         manifest["model_policy"] = model_policy
         manifest["outline_course_handoff"] = outline_course_handoff
@@ -680,11 +745,18 @@ def create_task(
         (idempotency_key, "idempotency_key"),
     ):
         _require_nonempty(value, label)
-    from app.core.harness_resources import HY4_AUTONOMY, HY4_CALIBRATION
+    from app.core.harness_resources import COST_CONTROL, HY4_AUTONOMY, HY4_CALIBRATION
 
-    if (resource_policy is not None and resource_policy not in (HY4_CALIBRATION, HY4_AUTONOMY)
-            or active_time_limit_seconds != (
-                resource_policy["active_seconds"] if resource_policy else 2700)):
+    if (
+        resource_policy is not None
+        and resource_policy not in (HY4_CALIBRATION, HY4_AUTONOMY, COST_CONTROL)
+        or active_time_limit_seconds
+        != (
+            (1 if resource_policy == COST_CONTROL else resource_policy["active_seconds"])
+            if resource_policy
+            else 2700
+        )
+    ):
         raise HarnessValidationError(
             "the initial full-chain BudgetRun must use 2700 active seconds"
         )
@@ -728,7 +800,7 @@ def create_task(
         from app.core.harness_resources import OUTLINE_MODEL_POLICY
 
         if (artifact_type != "course" or model_policy != OUTLINE_MODEL_POLICY
-                or resource_policy != HY4_AUTONOMY):
+                or resource_policy not in (HY4_AUTONOMY, COST_CONTROL)):
             raise HarnessValidationError("outline course policy mismatch")
 
     contract_hash = contract_digest(contract)
@@ -793,7 +865,12 @@ def create_task(
             "active_time_limit_seconds": active_time_limit_seconds,
             "limits": {"logical_calls": None, "request_attempts": None, "usage": None},
         }
-        if resource_policy is not None:
+        if resource_policy == COST_CONTROL:
+            authorization = {"authority": "sqlite", "metadata_only": True,
+                "amount_granted": {}, "authorized_by": authorized_by, "authorized_at": now,
+                "reason": authorization_reason, "resource_policy": resource_policy,
+                "compatibility": {"active_time_limit_seconds": 1}}
+        elif resource_policy is not None:
             authorization["resource_policy"] = resource_policy
             authorization["limits"]["request_attempts"] = resource_policy["model_attempts"]
         connection.execute(
@@ -847,6 +924,13 @@ def create_task(
                 now,
             ),
         )
+        if resource_policy == COST_CONTROL:
+            from app.core import cost_store
+
+            scope_key = cost_store.register_scope(kind="task", scope_id=task_id,
+                                                   connection=connection)
+            cost_store.create_run(run_key=budget_run_id, scope_key=scope_key,
+                                  connection=connection)
         connection.execute(
             "INSERT INTO harness_task_requests(project_key,idempotency_key,request_hash,task_id) "
             "VALUES(?,?,?,?)",
@@ -1091,6 +1175,8 @@ def create_revision(
             raise HarnessValidationError(
                 "outline course contract changes require a new explicit parent-bound authorization")
         manifest = _revision_manifest(contract, new_hash, review_policy=PREP_REVIEW_RETRY_POLICY,
+            resource_policy=current_manifest.get("resource_policy"),
+            research_format_policy=current_manifest.get("research_format_policy"),
             execution_policy=current_manifest.get("execution_policy"),
             artifact_type=current_manifest.get("artifact_type", "course"),
             outline_intent=current_manifest.get("outline_intent"),
@@ -1157,6 +1243,9 @@ def _revision_record(connection: sqlite3.Connection, revision_id: str) -> dict[s
         raise HarnessNotFound("Harness Revision not found")
     result = dict(row)
     result["manifest"] = json.loads(result.pop("manifest_json"))
+    from app.core import cost_legacy
+
+    result["resource_execution_policy"] = cost_legacy.effective_policy(result, connection)
     return result
 
 
@@ -1318,6 +1407,21 @@ def authorize_budget_run(
                     "BudgetRun idempotency key was reused with different authorization"
                 )
             return _budget_record(existing) | {"created": False}
+        from app.core import cost_store
+        from app.core.harness_resources import COST_CONTROL
+
+        if _revision_record(connection, task["current_revision_id"])[
+            "resource_execution_policy"
+        ]["resource_policy"] == COST_CONTROL:
+            raise HarnessValidationError(
+                "cost policy uses explicit multi-dimensional account authorization; "
+                "Run creation grants nothing"
+            )
+        if cost_store.control_active(connection):
+            raise HarnessConflict(
+                "cost_handoff_required: shared account is enabled; "
+                "legacy BudgetRun authorization cannot grant resources"
+            )
         if expected_owner_epoch is not None and int(task["owner_epoch"]) != expected_owner_epoch:
             raise HarnessConflict(
                 "Task owner epoch changed; refresh before authorizing a BudgetRun"
@@ -1391,6 +1495,8 @@ def claim_attempt(
     trace_run_id: str | None = None,
     pid: int | None = None,
     allow_blocked: bool = False,
+    resource_policy_hash: str | None = None,
+    cost_policy_handoff_hash: str | None = None,
 ) -> dict[str, Any]:
     """CAS-claim a single worker Attempt for a Task's current Revision."""
     for value, label in ((owner_token, "owner_token"), (idempotency_key, "idempotency_key")):
@@ -1418,6 +1524,12 @@ def claim_attempt(
                 raise HarnessConflict(
                     "Attempt idempotency key was reused with different owner input"
                 )
+            from app.core import cost_legacy
+
+            cost_legacy.require_attempt_binding(connection, replay["attempt_id"], {
+                "resource_policy_hash": resource_policy_hash,
+                "cost_policy_handoff_hash": cost_policy_handoff_hash,
+            })
             return _attempt_record(replay) | {"created": False}
 
         task = connection.execute(
@@ -1472,7 +1584,29 @@ def claim_attempt(
         if budget is None:
             raise HarnessConflict("Attempt must use the Task's active BudgetRun")
         used = json.loads(budget["used_json"])
-        if float(used.get("active_time_seconds", 0)) >= int(budget["active_time_limit_seconds"]):
+        from app.core import cost_legacy, cost_store
+        from app.core.harness_resources import COST_CONTROL
+
+        revision_record = _revision_record(connection, work["revision_id"])
+        policy_input = {"resource_policy_hash": resource_policy_hash,
+                        "cost_policy_handoff_hash": cost_policy_handoff_hash}
+        cost_legacy.require_binding(revision_record, policy_input)
+        is_cost = revision_record["resource_execution_policy"]["resource_policy"] == COST_CONTROL
+        if not is_cost and cost_store.control_active(connection):
+            raise HarnessConflict(
+                "cost_handoff_required: shared account is enabled; "
+                "legacy Task must be handed over before dispatch"
+            )
+        if is_cost:
+            run = connection.execute("SELECT scope_key FROM cost_runs WHERE run_key=?",
+                                     (budget_run_id,)).fetchone()
+            if not run or run["scope_key"] != "task:" + task_id:
+                raise HarnessConflict("cost Run is not bound to this Task")
+            if not cost_store._scope(connection, run["scope_key"])["enabled"]:
+                raise HarnessConflict("cost policy needs explicit account authorization and enable")
+        if not is_cost and float(used.get("active_time_seconds", 0)) >= int(
+            budget["active_time_limit_seconds"]
+        ):
             raise HarnessConflict("BudgetRun active-time authorization is exhausted")
         epoch = expected_owner_epoch + 1
         attempt_id = uuid.uuid4().hex
@@ -1510,6 +1644,8 @@ def claim_attempt(
                 now,
             ),
         )
+        if is_cost:
+            cost_legacy.bind_attempt(connection, attempt_id, revision_record, policy_input)
         row = connection.execute(
             "SELECT * FROM harness_attempts WHERE attempt_id=?", (attempt_id,)
         ).fetchone()
@@ -1678,9 +1814,14 @@ def _verified_checkpoint(
         raise HarnessValidationError("Checkpoint envelope is incomplete")
     assert isinstance(binding, dict) and isinstance(context, dict) and isinstance(state, dict)
     if state.get("artifact_type") == "system_outline_stage":
+        from app.core.harness_policy import manifest_policy
         from app.services.system_outline import verify_checkpoint
 
-        verify_checkpoint(connection, checkpoint, work, envelope)
+        revision = _revision_record(connection, work["revision_id"])
+        projection = (revision["resource_execution_policy"]
+                      if binding.get("resource_policy_handoff") else None)
+        with manifest_policy(revision["manifest"], projection):
+            verify_checkpoint(connection, checkpoint, work, envelope)
         return envelope
     origin = connection.execute(
         "SELECT * FROM harness_attempts WHERE attempt_id=?", (checkpoint["attempt_id"],),
@@ -1815,6 +1956,53 @@ def _save_handoff_checkpoint(
          artifact_ref, artifact_hash, _now()))
 
 
+
+def _save_section_review_checkpoint(
+    connection: sqlite3.Connection, *, actor: sqlite3.Row, work: sqlite3.Row,
+    envelope: dict[str, Any], expected_checkpoint_id: int | None, candidate_hash: str,
+    accepted: bool,
+) -> None:
+    """Append only a bound independent-review proof inside its owner result CAS."""
+    from app.core import cost_business
+
+    if work["kind"] != "section" or work["candidate_hash"] != candidate_hash:
+        raise HarnessConflict("Review checkpoint requires the same exact Section candidate")
+    latest = connection.execute(
+        "SELECT * FROM harness_checkpoints WHERE work_item_id=? "
+        "ORDER BY checkpoint_id DESC LIMIT 1", (work["work_item_id"],)).fetchone()
+    if (latest is None or type(expected_checkpoint_id) is not int
+            or latest["checkpoint_id"] != expected_checkpoint_id):
+        raise HarnessConflict("Section review checkpoint changed")
+    previous = _verified_checkpoint(connection, latest, work)
+    old, new = previous["state"], envelope.get("state", {})
+    if (envelope.get("kind") != "section" or envelope.get("schema_version") != 1
+            or envelope.get("binding") != previous["binding"]
+            or envelope.get("context") != previous["context"]
+            or {k: v for k, v in new.items() if k != "runtime"}
+               != {k: v for k, v in old.items() if k != "runtime"}
+            or new.get("candidate_section") != json.loads(_verify_artifact(
+                work["candidate_ref"], candidate_hash))):
+        raise HarnessConflict("Section review proof cannot change author state or candidate")
+    old_runtime, new_runtime = old["runtime"], new["runtime"]
+    if ({k: v for k, v in new_runtime.items() if k not in {"cost_continuation", "feedback"}}
+            != {k: v for k, v in old_runtime.items()
+                if k not in {"cost_continuation", "feedback"}}):
+        raise HarnessConflict("Section review proof cannot change counters or permissions")
+    sid = str(envelope["context"]["section_id"])
+    old_feedback = old_runtime.get("feedback", {})
+    expected_feedback = {k: v for k, v in old_feedback.items() if not accepted or k != sid}
+    if new_runtime.get("feedback", {}) != expected_feedback:
+        raise HarnessConflict("Section review proof cannot replace author feedback")
+    key = f"section:{sid}"
+    if ({k: v for k, v in old_runtime.get("cost_continuation", {}).items() if k != key}
+            != {k: v for k, v in new_runtime.get("cost_continuation", {}).items() if k != key}):
+        raise HarnessConflict("Section review proof cannot change another stage")
+    cost_business.validate(new_runtime, old_runtime)
+    assert expected_checkpoint_id is not None
+    _save_handoff_checkpoint(connection, actor=actor, work=work, envelope=envelope,
+                             expected_checkpoint_id=expected_checkpoint_id)
+
+
 def read_latest_checkpoint(work_item_id: str) -> dict[str, Any] | None:
     """Read the latest registered envelope; never fall back to an older snapshot."""
     with _read_connection() as connection:
@@ -1935,6 +2123,8 @@ def require_section_revision(
     gate_report_hash: str, review_report_hash: str,
     reason_code: str = "section_content_rejected",
     gate_passed: bool = True, semantic_verdict: str | None = "partial",
+    section_review_checkpoint: dict[str, Any] | None = None,
+    expected_section_checkpoint_id: int | None = None,
 ) -> dict[str, Any]:
     """Persist a Runtime-rebuilt section review; this boundary does not perform review.
 
@@ -1987,6 +2177,11 @@ def require_section_revision(
             "SELECT * FROM harness_work_items WHERE work_item_id=?", (work["work_item_id"],),
         ).fetchone()
         assert row is not None
+        if section_review_checkpoint is not None:
+            _save_section_review_checkpoint(connection, actor=attempt, work=row,
+                envelope=section_review_checkpoint,
+                expected_checkpoint_id=expected_section_checkpoint_id,
+                candidate_hash=candidate_hash, accepted=False)
         return _work_item_record(row) | {"created": True}
 
 
@@ -2094,6 +2289,8 @@ def accept_candidate(
     block_reason: str | None = None,
     downstream_work_items: list[dict[str, Any]] | None = None,
     downstream_rebases: list[dict[str, Any]] | None = None,
+    section_review_checkpoint: dict[str, Any] | None = None,
+    expected_section_checkpoint_id: int | None = None,
 ) -> dict[str, Any]:
     """Accept only the exact candidate that passes the hard Gate and review policy."""
     _require_sha256(gate_report_hash, "gate_report_hash")
@@ -2202,6 +2399,13 @@ def accept_candidate(
                 downstream_work_items,
                 now=now,
             )
+        if section_review_checkpoint is not None:
+            if status != "accepted":
+                raise HarnessConflict("Review proof acceptance requires supported outcome")
+            _save_section_review_checkpoint(connection, actor=attempt, work=row,
+                envelope=section_review_checkpoint,
+                expected_checkpoint_id=expected_section_checkpoint_id,
+                candidate_hash=gate_candidate_hash, accepted=True)
         return _work_item_record(row) | {"created": True}
 
 
@@ -2674,6 +2878,7 @@ def settle_interrupted_attempt(
     usage_complete: bool,
     source_hash: str,
     before_commit: Callable[[], None],
+    connection: sqlite3.Connection | None = None,
 ) -> dict[str, Any]:
     """Settle a dead worker only from Runtime's verified, fully closed root phase.
 
@@ -2700,7 +2905,7 @@ def settle_interrupted_attempt(
         raise HarnessValidationError("interruption requires a before_commit proof recheck")
     usage_json = None if usage is None else _json(usage)
     terminal = {"stop_code": "worker_interrupted", "reconciliation_hash": source_hash}
-    with _Transaction() as connection:
+    with (nullcontext(connection) if connection is not None else _Transaction()) as connection:
         attempt = connection.execute(
             "SELECT * FROM harness_attempts WHERE attempt_id=?", (attempt_id,),
         ).fetchone()

@@ -88,6 +88,7 @@ class EvidenceReviewSaved(BaseModel):
 
 
 class EvidenceReviewTranslate(BaseModel):
+    request_id: str | None = Field(default=None, min_length=1, max_length=128)
     block_id: str = Field(min_length=1, max_length=240)
     evidence_id: str = Field(min_length=1, max_length=120)
     input_hash: str = Field(min_length=64, max_length=64)

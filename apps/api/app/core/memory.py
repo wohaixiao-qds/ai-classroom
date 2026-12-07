@@ -12,6 +12,7 @@ import json
 import sqlite3
 import time
 import uuid
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Any
 
@@ -53,25 +54,37 @@ def _now() -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%S")
 
 
-def new_session(course_id: str) -> str:
+def request_session_id(course_id: str, request_id: str) -> str:
+    """Stable identity only; this does not create or update a conversation."""
+    return uuid.uuid5(uuid.NAMESPACE_URL, f"tutor:{course_id}:{request_id}").hex
+
+
+def new_session(course_id: str, *, request_id: str | None = None) -> str:
     """开一轮干净对话(A5 会话管理的基础)。"""
-    sid = uuid.uuid4().hex[:12]
+    sid = (
+        request_session_id(course_id, request_id)
+        if request_id
+        else uuid.uuid4().hex[:12]
+    )
     with _conn() as c:
         c.execute(
-            "INSERT INTO sessions(id, course_id, title, created_at, updated_at) VALUES(?,?,?,?,?)",
+            "INSERT OR IGNORE INTO sessions(id, course_id, title, created_at, updated_at)"
+            " VALUES(?,?,?,?,?)",
             (sid, course_id, None, _now(), _now()),
         )
     return sid
 
 
-def ensure_session(session_id: str | None, course_id: str) -> str:
+def ensure_session(session_id: str | None, course_id: str, *, request_id: str | None = None) -> str:
     """没给 session_id 或查不到 → 新建一个。前端首次提问不必先建会话。"""
     if session_id:
         with _conn() as c:
-            row = c.execute("SELECT id FROM sessions WHERE id=?", (session_id,)).fetchone()
+            row = c.execute("SELECT course_id FROM sessions WHERE id=?", (session_id,)).fetchone()
         if row:
+            if row["course_id"] != course_id:
+                raise ValueError("会话不属于当前课程")
             return session_id
-    return new_session(course_id)
+    return new_session(course_id, request_id=request_id)
 
 
 def append_turn(
@@ -82,10 +95,20 @@ def append_turn(
     *,
     kind: str = "text",
     page_id: str | None = None,
+    connection: sqlite3.Connection | None = None,
 ) -> None:
     """追加一轮。content 非字符串则 JSON 序列化(工具块用)。"""
     payload = content if isinstance(content, str) else json.dumps(content, ensure_ascii=False)
-    with _conn() as c:
+    from app.core.cost_runtime import controlled, require_content_owner
+
+    with nullcontext(connection) if connection is not None else _conn() as c:
+        if controlled():
+            if not c.in_transaction:
+                c.execute("BEGIN IMMEDIATE")
+            require_content_owner(connection=c)
+        row = c.execute("SELECT course_id FROM sessions WHERE id=?", (session_id,)).fetchone()
+        if row is None or row["course_id"] != course_id:
+            raise ValueError("会话不属于当前课程")
         c.execute(
             "INSERT INTO turns(session_id, course_id, page_id, role, content, kind, ts)"
             " VALUES(?,?,?,?,?,?,?)",
@@ -99,18 +122,21 @@ def append_turn(
         )
 
 
-def load_messages(session_id: str, limit_turns: int = 12) -> list[dict]:
-    """取最近 limit_turns 条,还原成 Anthropic messages 格式(含工具块)。
-
-    工具块(kind != text)的 content 是 JSON,反序列化回 list/dict——
-    这样追问时模型能看到上轮查到的原始资料,而不只是自己的结论。
-    """
+def session_snapshot(session_id: str, limit_turns: int = 12) -> tuple[int, list[dict[str, Any]]]:
+    """Capture the history and its append cursor in the same SQLite read snapshot."""
     with _conn() as c:
+        c.execute("BEGIN")
+        cursor = int(
+            c.execute(
+                "SELECT COALESCE(MAX(id),0) FROM turns WHERE session_id=?",
+                (session_id,),
+            ).fetchone()[0]
+        )
         rows = c.execute(
             "SELECT role, content, kind FROM turns WHERE session_id=? ORDER BY id DESC LIMIT ?",
             (session_id, limit_turns),
         ).fetchall()
-    msgs: list[dict] = []
+    msgs: list[dict[str, Any]] = []
     for r in reversed(rows):
         content: Any = r["content"]
         if r["kind"] != "text":
@@ -119,10 +145,15 @@ def load_messages(session_id: str, limit_turns: int = 12) -> list[dict]:
             except json.JSONDecodeError:
                 pass
         msgs.append({"role": r["role"], "content": content})
-    return _repair(msgs)
+    return cursor, _repair(msgs)
 
 
-def _repair(msgs: list[dict]) -> list[dict]:
+def load_messages(session_id: str, limit_turns: int = 12) -> list[dict[str, Any]]:
+    """Read recent complete message pairs, including the original tool results."""
+    return session_snapshot(session_id, limit_turns)[1]
+
+
+def _repair(msgs: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """修 messages 合法性:Anthropic 要求首条为 user、且 tool_use/tool_result 成对。
 
     截断可能切断配对(如首条恰是 tool_result),会被 API 拒。这里从前面丢掉
@@ -133,7 +164,7 @@ def _repair(msgs: list[dict]) -> list[dict]:
     return msgs
 
 
-def list_sessions(course_id: str, limit: int = 20) -> list[dict]:
+def list_sessions(course_id: str, limit: int = 20) -> list[dict[str, Any]]:
     with _conn() as c:
         rows = c.execute(
             "SELECT s.id, s.title, s.created_at, s.updated_at,"
@@ -145,7 +176,7 @@ def list_sessions(course_id: str, limit: int = 20) -> list[dict]:
     return [dict(r) for r in rows]
 
 
-def session_history(session_id: str) -> list[dict]:
+def session_history(session_id: str) -> list[dict[str, Any]]:
     """给前端渲染用:只要文本轮(工具块不展示)。"""
     with _conn() as c:
         rows = c.execute(

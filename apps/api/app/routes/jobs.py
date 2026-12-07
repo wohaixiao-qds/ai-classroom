@@ -9,6 +9,8 @@ from __future__ import annotations
 from fastapi import APIRouter, HTTPException, Query
 
 from app.core.catalog_store import set_status
+from app.routes.cost import _call as cost_call
+from app.schemas.cost import CostErrorResponse
 from app.schemas.jobs import JobDetail, JobOperation, JobSummary, Kind
 from app.services import job_lifecycle
 from app.services.executor import cancel_job, log_path_for
@@ -55,11 +57,12 @@ def job_detail(kind: Kind, target: str) -> dict[str, object]:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
-@router.post("/jobs/resume", response_model=JobOperation)
+@router.post("/jobs/resume", response_model=JobOperation,
+             responses={409: {"model": CostErrorResponse}})
 def job_resume(kind: Kind, target: str) -> dict[str, object]:
     """Legacy checkpoint/review continuation; never authorizes Harness resources or a Revision."""
     try:
-        return job_lifecycle.resume_job(kind, target)
+        return cost_call(lambda: job_lifecycle.resume_job(kind, target))
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ValueError as exc:
@@ -74,12 +77,13 @@ def job_delete(kind: Kind, target: str) -> dict[str, object]:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
-@router.post("/jobs/restart", response_model=JobOperation)
+@router.post("/jobs/restart", response_model=JobOperation,
+             responses={409: {"model": CostErrorResponse}})
 def job_restart(kind: Kind, target: str,
                 expected_action_id: int = Query(ge=1)) -> dict[str, object]:
     """Legacy ended-run restart with action CAS; not a Harness new-budget/revision alias."""
     try:
-        return job_lifecycle.restart_job(kind, target, expected_action_id)
+        return cost_call(lambda: job_lifecycle.restart_job(kind, target, expected_action_id))
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except (ValueError, RuntimeError) as exc:

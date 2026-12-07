@@ -246,6 +246,9 @@ def start_job(kind: str, target: str, *, action_id: int | None = None) -> str:
     args = [sys.executable, "-u", "-m", "app.job_runner", kind, target]
     if action_id is not None:
         args.append(str(action_id))
+    from app.services.cost_legacy_jobs import pause_dispatch
+
+    cost_error = None
     try:
         # Spawn + PID registration is atomic against stop/delete. A cancelled
         # queued attempt must never start later and recreate discarded files.
@@ -260,18 +263,22 @@ def start_job(kind: str, target: str, *, action_id: int | None = None) -> str:
                 or current["status"] not in ("queued", "running")
             ):
                 raise ValueError("任务已停止、删除或被新尝试替代，拒绝启动旧进程")
-            with log_path.open("w", encoding="utf-8") as log:
-                proc = subprocess.Popen(  # noqa: S603 固定参数调用自家模块
-                    args, cwd=str(settings.courses_dir.parent),
-                    stdout=log, stderr=subprocess.STDOUT, start_new_session=True,
-                )
-            log_path.with_suffix(".pid").write_text(str(proc.pid), encoding="utf-8")
-            if action_id is not None:
-                connection.execute("UPDATE catalog_actions SET status='running' WHERE id=?",
-                                   (action_id,))
+            cost_error = pause_dispatch(kind, target, action_id, connection=connection)
+            if cost_error is None:
+                with log_path.open("w", encoding="utf-8") as log:
+                    proc = subprocess.Popen(  # noqa: S603 固定参数调用自家模块
+                        args, cwd=str(settings.courses_dir.parent),
+                        stdout=log, stderr=subprocess.STDOUT, start_new_session=True,
+                    )
+                log_path.with_suffix(".pid").write_text(str(proc.pid), encoding="utf-8")
+                if action_id is not None:
+                    connection.execute("UPDATE catalog_actions SET status='running' WHERE id=?",
+                                       (action_id,))
     except OSError as exc:
         set_status(target, "failed", f"任务进程启动失败: {exc}", action_id=action_id)
         raise
+    if cost_error is not None:
+        raise cost_error  # durable blocked receipt/catalog status have already committed
     return str(log_path)
 
 
@@ -300,6 +307,9 @@ def cancel_job(kind: str, target: str) -> dict[str, object]:
     if row["status"] not in ("queued", "running"):
         return {"cancelled": False, "note": "该执行尝试已结束"}
     action_id = int(row["id"]) if row else None
+    from app.services.cost_legacy_jobs import cancel as cancel_cost_job
+
+    cancel_cost_job(kind, target, action_id)
     pid_path = log_path_for(kind, target, action_id).with_suffix(".pid")
     if not pid_path.exists():
         set_status(target, "cancelled", "已停止，保留有效产物", action_id=action_id)

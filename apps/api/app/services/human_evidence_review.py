@@ -13,6 +13,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from app.core.config import settings
+from app.core.cost_runtime import require_content_owner
 from app.core.llm import get_llm_client
 from app.core.prompts import parse_json_reply
 from app.schemas.evidence_review import (
@@ -25,6 +26,7 @@ from app.schemas.evidence_review import (
     EvidenceReviewTranslation,
     ReviewVerdict,
 )
+from app.services.cost_execution import begin, known_operation
 from app.services.csl_validator import validate_course
 from app.services.evidence import course_evidence_report, human_review_hash
 from app.services.publication import is_review_draft
@@ -219,8 +221,17 @@ def get_course(
 
 def translate_evidence(
     course_id: str, *, block_id: str, evidence_id: str, input_hash: str,
+    request_id: str | None = None,
 ) -> dict[str, Any]:
-    """按需翻译一条当前证据；只返回结果，不持久化、不修改审查结论。"""
+    """按需翻译当前证据；持久操作收据可重放，不修改人工审查结论。"""
+    client_inputs = {"course_id": course_id, "block_id": block_id,
+                     "evidence_id": evidence_id, "input_hash": input_hash}
+    previous = known_operation(
+        kind="job", identity="evidence-translation:" + course_id, name="evidence_translation",
+        request_id=request_id, client_inputs=client_inputs,
+    )
+    if previous is not None:
+        return previous.cached()
     course = _read_course(course_id)
     block = next((item for item in _blocks(course) if item["id"] == block_id), None)
     if block is None or input_hash != human_review_hash(block):
@@ -242,38 +253,67 @@ def translate_evidence(
         "保持 quote 和 context 字段一一对应；输入为 null 的字段输出 null。"
         '只输出 JSON：{"quote":"翻译","context":"翻译或原样空字符串"}。\n输入：'
     )
+    op = begin(
+        kind="job", identity="evidence-translation:" + course_id, name="evidence_translation",
+        request_id=request_id,
+        inputs={"course_id": course_id, "block_id": block_id, "evidence_id": evidence_id,
+                "input_hash": input_hash, "payload": payload},
+        input_ref={"course_id": course_id, "block_id": block_id,
+                   "evidence_id": evidence_id, "input_hash": input_hash},
+        client_inputs=client_inputs,
+    )
+    if op.replay:
+        return op.cached()
     try:
-        response = get_llm_client().with_options(timeout=120.0).messages.create(
-            model=settings.llm_model,
-            max_tokens=8192,
-            messages=[{
-                "role": "user",
-                "content": prompt + json.dumps(payload, ensure_ascii=False),
-            }],
-        )
-    except Exception as exc:  # noqa: BLE001 外部模型服务失败，页面提供可重试提示
-        raise ReviewTranslationFailed("翻译服务暂时不可用，请稍后重试") from exc
-    text = "".join(block.text for block in response.content if block.type == "text")
-    result = parse_json_reply(text)
-    if getattr(response, "stop_reason", None) == "max_tokens" or not isinstance(result, dict):
-        raise ReviewTranslationFailed("翻译结果不完整，请稍后重试")
-    quote_translation = result.get("quote")
-    context_translation = result.get("context")
-    if (
-        (quote and (not isinstance(quote_translation, str) or not quote_translation.strip()))
-        or (
-            context
-            and (not isinstance(context_translation, str) or not context_translation.strip())
-        )
-        or (not quote and quote_translation is not None)
-        or (not context and context_translation is not None)
-    ):
-        raise ReviewTranslationFailed("翻译结果格式不完整，请稍后重试")
-    return EvidenceReviewTranslation(
-        evidence_id=evidence_id,
-        quote_translation=quote_translation,
-        context_translation=context_translation,
-    ).model_dump()
+        with op.execution():
+            try:
+                response = get_llm_client().with_options(timeout=120.0).messages.create(
+                    model=settings.llm_model,
+                    max_tokens=8192,
+                    messages=[{
+                        "role": "user",
+                        "content": prompt + json.dumps(payload, ensure_ascii=False),
+                    }],
+                )
+            except Exception as exc:
+                raise ReviewTranslationFailed("翻译服务暂时不可用，请稍后重试") from exc
+            text = "".join(block.text for block in response.content if block.type == "text")
+            result = parse_json_reply(text)
+            if getattr(response, "stop_reason", None) == "max_tokens" or not isinstance(
+                result, dict
+            ):
+                raise ReviewTranslationFailed("翻译结果不完整，请稍后重试")
+            quote_translation = result.get("quote")
+            context_translation = result.get("context")
+            if (
+                (
+                    quote
+                    and (not isinstance(quote_translation, str) or not quote_translation.strip())
+                )
+                or (
+                    context
+                    and (
+                        not isinstance(context_translation, str) or not context_translation.strip()
+                    )
+                )
+                or (not quote and quote_translation is not None)
+                or (not context and context_translation is not None)
+            ):
+                raise ReviewTranslationFailed("翻译结果格式不完整，请稍后重试")
+            translated = EvidenceReviewTranslation(
+                evidence_id=evidence_id,
+                quote_translation=quote_translation,
+                context_translation=context_translation,
+            ).model_dump()
+            require_content_owner()
+            current = next((item for item in _blocks(_read_course(course_id))
+                            if item["id"] == block_id), None)
+            if current is None or input_hash != human_review_hash(current):
+                raise ReviewConflict("课件或证据在翻译期间发生变化，请刷新后重试")
+        return op.finish(translated)
+    except BaseException as error:
+        op.failed(error)
+        raise
 
 
 def save_review(

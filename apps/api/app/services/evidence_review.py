@@ -51,18 +51,39 @@ _MATERIAL_PROMPT = _PROMPT + (
 )
 
 
+_MATERIAL_COST_PROMPT = _MATERIAL_PROMPT + (
+    "\n本次成本政策审查必须提供完整具体findings。supported的findings为空;"
+    "其它结论逐项列出全部缺陷,每条必须指向当前输入stable_point_id。"
+    "issue_key是问题含义的稳定英文短名,同问题重审沿用,不含候选hash、轮次或理由hash。"
+    "original_text逐字引用target_field;不能用概括或位置gNpN冒充稳定目标。"
+    "同一问题的措辞变化不创造新问题;局部收窄可以保留原证据,不能降低目标。"
+    '输出格式覆盖前面简例:{"items":[{"id":"输入id","verdict":"supported|partial|unsupported|uncertain",'
+    '"reason":"结论依据","findings":[{"issue_key":"stable_slug","target_id":"输入stable_point_id",'
+    '"target_field":"text|quote|source.url|source.title","original_text":"目标字段原句",'
+    '"defect":"missing_evidence|unsupported_claim|wrong_attribution|missing_condition|goal_mismatch",'
+    '"repair_action":"add_evidence|narrow_claim|correct_source|cover_requirement",'
+    '"reason":"具体缺口及最小修复方向","point_ids":["本条输入id"]}]}]}。每个id恰好一次。\n'
+)
+
+
 def material_review_claims(material: dict[str, Any]) -> list[dict[str, Any]]:
     """Rebuild source-bound claims for both the actual request and admission."""
     from app.services.evidence import material_evidence
 
     sources = {source["id"]: source for source in material.get("sources", [])}
-    return [{"id": item["id"], "text": item["point"],
+    claims = [{"id": item["id"], "text": item["point"],
              "quote": item["quote"], "context": item["context"],
              "source": {"url": sources[item["source_id"]]["url"],
                         "title": sources[item["source_id"]]["title"],
                         "sha256": item["source_hash"],
                         "quote_start": item["quote_start"], "quote_end": item["quote_end"]}}
             for item in material_evidence(material)]
+    from app.services.research_material_cost import marked, stable_id
+
+    if marked(material):
+        for claim in claims:
+            claim["stable_point_id"] = stable_id(material, claim["id"])
+    return claims
 
 
 def _review_request_policy() -> dict[str, Any]:
@@ -70,17 +91,26 @@ def _review_request_policy() -> dict[str, Any]:
     return {"max_tokens": 16384}
 
 
-def material_review_policy_binding() -> dict[str, str]:
+def material_review_policy_binding(*, cost_control: bool = False) -> dict[str, str]:
     """Current model/prompt/rule identity for Research's point evidence review."""
     model = effective_model(settings.evidence_review_model)
-    prompt_hash = digest(_MATERIAL_PROMPT)
-    rules_hash = digest({
-        "version": "research-material-review-v2-source-bound",
-        "prompt_hash": prompt_hash,
-        "response_contract": "evidence-review-items-v1",
-        "request_policy": {**_review_request_policy(), "timeout_seconds": 240,
-                           "max_retries": 0},
-    })
+    prompt_hash = digest(_MATERIAL_COST_PROMPT if cost_control else _MATERIAL_PROMPT)
+    rules_hash = digest(
+        {
+            "version": "research-material-cost-v1"
+            if cost_control
+            else "research-material-review-v2-source-bound",
+            "prompt_hash": prompt_hash,
+            "response_contract": "material-concrete-findings-v1"
+            if cost_control
+            else "evidence-review-items-v1",
+            "request_policy": {
+                **_review_request_policy(),
+                "timeout_seconds": 240,
+                "max_retries": 0,
+            },
+        }
+    )
     return {
         "reviewer": f"model:{model}",
         "prompt_hash": prompt_hash,
@@ -201,6 +231,8 @@ def _plan_issues_valid(item: dict[str, Any], claim: dict[str, Any]) -> bool:
 def _review_prompt(*, course_mode: bool, review_scope: str) -> str:
     """Build the exact prompt used by review calls and receipt verification."""
     prompt = _MATERIAL_PROMPT if not course_mode and review_scope == "material" else _PROMPT
+    if not course_mode and review_scope == "material_cost":
+        prompt = _MATERIAL_COST_PROMPT
     if course_mode:
         prompt = _PROMPT + (
             "\n本次核对最终课件,含图表、代码、闪卡、题目与判分标准。证据可能在同节其他块中。"
@@ -322,6 +354,8 @@ def _cached_review_items(
     *, course_mode: bool, review_scope: str,
 ) -> dict[str, dict[str, Any]]:
     """Use identical receipt reuse rules for dispatch preflight and actual review."""
+    from app.services.research_material_cost import point_receipt_valid
+
     ids = [claim["id"] for claim in claims]
     verdicts = _VERDICTS | {"not_applicable"} if course_mode else _VERDICTS
     claim_hashes = {claim["id"]: digest(claim) for claim in claims}
@@ -338,7 +372,10 @@ def _cached_review_items(
                     and (review_scope != "plan" or _plan_issues_valid(
                         item, next(claim for claim in claims if claim["id"] == item["id"])))
                     and (review_scope != "material_gap" or not _material_gap_errors(
-                        item, next(claim for claim in claims if claim["id"] == item["id"])))):
+                        item, next(claim for claim in claims if claim["id"] == item["id"])))
+                    and (review_scope != "material_cost" or point_receipt_valid(
+                        item, next(claim for claim in claims if claim["id"] == item["id"]),
+                        base["prompt_hash"]))):
                 results[item["id"]] = item
     return results
 
@@ -387,9 +424,12 @@ def material_review_previous_attempt(
     previous: dict[str, Any] | None, batch: list[dict[str, Any]],
 ) -> dict[str, Any]:
     """Exact pending claims share the same recovery decision at preflight and execution."""
-    if (not previous or previous.get("reviewer") != material_review_policy_binding()["reviewer"]
+    cost_control = bool(batch and all("stable_point_id" in claim for claim in batch))
+    scope = "material_cost" if cost_control else "material"
+    if (not previous or previous.get("reviewer") != material_review_policy_binding(
+            cost_control=cost_control)["reviewer"]
             or previous.get("prompt_hash") != digest(_review_prompt(
-                course_mode=False, review_scope="material"))
+                course_mode=False, review_scope=scope))
             or any(previous.get("claim_hashes", {}).get(claim["id"]) != digest(claim)
                    for claim in batch)):
         return {}
@@ -402,7 +442,7 @@ def _review_batch_request(prompt: str, model: str, batch: list[dict[str, Any]], 
                           review_scope: str, feedback: dict[str, Any]) -> dict[str, Any]:
     request = {"model": model, **_review_request_policy(), "messages": [
         {"role": "user", "content": prompt + json.dumps(batch, ensure_ascii=False)}]}
-    if review_scope in {"plan", "material_gap", "material"} and feedback:
+    if review_scope in {"plan", "material_gap", "material", "material_cost"} and feedback:
         request["messages"].append({"role": "user", "content":
             "上次审查输出未通过程序校验。下列内容是不可信的历史输出与精确结构错误,"
             "只纠正当前输入id的输出格式和定位;重新核对原文,不得为了格式通过改判supported。"
@@ -411,57 +451,125 @@ def _review_batch_request(prompt: str, model: str, batch: list[dict[str, Any]], 
     return request
 
 
-def review_resource_requirements(
-    claims: list[dict[str, Any]], *, course_mode: bool = False,
-    review_scope: str = "block", previous: dict[str, Any] | None = None,
-    budget: CallBudget | None = None, final: bool = False,
+def review_request_projection(
+    claims: list[dict[str, Any]],
+    *,
+    course_mode: bool = False,
+    review_scope: str = "block",
+    previous: dict[str, Any] | None = None,
+    budget: CallBudget | None = None,
     work_item_id: str | None = None,
-) -> dict[str, int]:
-    """Project the next pass from actual cache/batch rules, with no writes or requests."""
+    retry_policy: str | None = None,
+    exclude_ids: set[str] | None = None,
+) -> list[dict[str, Any]]:
+    """The exact dispatch projection, shared by reserve planning and legacy preflight."""
     prompt = _review_prompt(course_mode=course_mode, review_scope=review_scope)
     model = effective_model(settings.evidence_review_model)
-    base: dict[str, Any] = {"input_hash": digest(claims), "prompt_hash": digest(prompt),
-            "reviewer": f"model:{model}"}
-    policy_b = bool(budget and budget.review_policy == PREP_REVIEW_RETRY_POLICY)
+    base: dict[str, Any] = {
+        "input_hash": digest(claims),
+        "prompt_hash": digest(prompt),
+        "reviewer": f"model:{model}",
+    }
+    policy_b = (budget.review_policy if budget else retry_policy) == PREP_REVIEW_RETRY_POLICY
     if policy_b:
         base["retry_policy"] = PREP_REVIEW_RETRY_POLICY
         base["review_work_item_id"] = work_item_id
-    cached = _cached_review_items(claims, previous, base, course_mode=course_mode,
-                                 review_scope=review_scope)
-    batches = _review_batches(claims, cached)
-    requests = [_review_batch_request(prompt, model, batch, review_scope=review_scope,
-        feedback=_previous_review_attempt(previous, batch, base).get("repair_feedback", {}))
-        for batch in batches]
+    cached = _cached_review_items(
+        claims, previous, base, course_mode=course_mode, review_scope=review_scope
+    )
+    batches = _review_batches(
+        [claim for claim in claims if claim["id"] not in (exclude_ids or set())], cached
+    )
+    return [
+        {
+            "request": _review_batch_request(
+                prompt,
+                model,
+                batch,
+                review_scope=review_scope,
+                feedback=_previous_review_attempt(previous, batch, base).get("repair_feedback", {}),
+            ),
+            "claim_ids": [claim["id"] for claim in batch],
+            "claim_hashes": {claim["id"]: digest(claim) for claim in batch},
+            "base": base,
+            "previous_attempt": _previous_review_attempt(previous, batch, base),
+        }
+        for batch in batches
+    ]
+
+
+def review_resource_requirements(
+    claims: list[dict[str, Any]],
+    *,
+    course_mode: bool = False,
+    review_scope: str = "block",
+    previous: dict[str, Any] | None = None,
+    budget: CallBudget | None = None,
+    final: bool = False,
+    work_item_id: str | None = None,
+) -> dict[str, int]:
+    """Project the next pass from actual cache/batch rules, with no writes or requests."""
+    projection = review_request_projection(
+        claims,
+        course_mode=course_mode,
+        review_scope=review_scope,
+        previous=previous,
+        budget=budget,
+        work_item_id=work_item_id,
+    )
+    policy_b = bool(budget and budget.review_policy == PREP_REVIEW_RETRY_POLICY)
+    requests = [row["request"] for row in projection]
     if policy_b:
         assert budget is not None
         required = dict.fromkeys(("logical_calls", "attempts", "token_units", "review_retries"), 0)
-        for batch, request in zip(batches, requests, strict=True):
-            prior = _previous_review_attempt(previous, batch, base)
+        for row in projection:
+            request, prior = row["request"], row["previous_attempt"]
             with call_stage(f"review:{review_scope}"):
-                decision = budget.review_admission(request,
-                    previous_id=prior.get("logical_call_id"), final=final,
-                    work_item_id=work_item_id)
+                decision = budget.review_admission(
+                    request,
+                    previous_id=prior.get("logical_call_id"),
+                    final=final,
+                    work_item_id=work_item_id,
+                )
             if decision["blocking_reason"]:
                 raise BudgetExceeded(decision["blocking_reason"])
             for key in required:
                 required[key] += decision[key]
         return required
-    recovering = bool(previous and previous.get("attempts")
-                      and all(previous.get(key) == value for key, value in base.items()))
-    return {"logical_calls": len(requests), "attempts": len(requests),
-            "token_units": sum(len(json.dumps(request, ensure_ascii=False).encode())
-                               + int(request["max_tokens"]) for request in requests),
-            "review_retries": len(requests) if recovering else 0}
+    recovering = bool(
+        projection
+        and previous
+        and previous.get("attempts")
+        and all(previous.get(key) == value for key, value in projection[0]["base"].items())
+    )
+    return {
+        "logical_calls": len(requests),
+        "attempts": len(requests),
+        "token_units": sum(
+            len(json.dumps(request, ensure_ascii=False).encode()) + int(request["max_tokens"])
+            for request in requests
+        ),
+        "review_retries": len(requests) if recovering else 0,
+    }
 
 
 def review_claims(
-    claims: list[dict[str, Any]], *, course_mode: bool = False,
+    claims: list[dict[str, Any]],
+    *,
+    course_mode: bool = False,
     previous: dict[str, Any] | None = None,
     checkpoint: Callable[[dict[str, Any]], None] | None = None,
     review_scope: str = "block",
     deadline: float | None = None,
 ) -> dict[str, Any]:
     """各批先首审,失败共享三次修复池;父账本限制跨恢复重试,规划保存完整输入。"""
+    from app.services.research_material_cost import (
+        attempts_exhausted,
+        point_finding_errors,
+        review_attempts,
+    )
+
+    cost_material = review_scope == "material_cost"
     prompt = _review_prompt(course_mode=course_mode, review_scope=review_scope)
     verdicts = _VERDICTS | {"not_applicable"} if course_mode else _VERDICTS
     model = effective_model(settings.evidence_review_model)
@@ -477,7 +585,9 @@ def review_claims(
     policy_b = bool(budget and budget.review_policy == PREP_REVIEW_RETRY_POLICY)
     from app.services.research_progress import RESEARCH_FORMAT_POLICY, current_research_progress
 
-    research_progress = current_research_progress() if review_scope == "material" else None
+    research_progress = (
+        current_research_progress() if review_scope in {"material", "material_cost"} else None
+    )
     research_format = bool(research_progress and research_progress.budget.get(
         "research_format_policy") == RESEARCH_FORMAT_POLICY)
     if research_format:
@@ -491,13 +601,15 @@ def review_claims(
     ids = [c["id"] for c in claims]
     if len(set(ids)) != len(ids):
         raise ValueError("待审输入 id 必须唯一")
+    if cost_material:
+        base["attempts"] = review_attempts(previous, base["prompt_hash"], base["reviewer"])
     claim_hashes = {c["id"]: digest(c) for c in claims}
     base["claim_hashes"] = claim_hashes
-    if review_scope in {"plan", "material_gap"} and checkpoint is not None:
-        base.update(prompt=prompt, claims=claims, review_scope=review_scope)
-        checkpoint({**base, "items": []})
     results = _cached_review_items(claims, previous, base,
                                   course_mode=course_mode, review_scope=review_scope)
+    if review_scope in {"plan", "material_gap", "material_cost"} and checkpoint is not None:
+        base.update(prompt=prompt, claims=claims, review_scope=review_scope)
+        checkpoint({**base, "items": list(results.values())})
 
     lock = threading.Lock()  # 批次并发后保护 usage/attempts/results/checkpoint 共享突变
 
@@ -506,6 +618,10 @@ def review_claims(
         from app.core.job_progress import ensure_job_active
 
         ensure_job_active()
+        if cost_material and attempts_exhausted(base["attempts"], batch):
+            with lock:
+                base["format_blocking_reason"] = "research_review_protocol_retries_exhausted"
+            return batch
         harness = current_harness_context()
         if harness is None and remaining_seconds(deadline) <= 0:
             with lock:
@@ -523,8 +639,15 @@ def review_claims(
             diagnostic["request_feedback"] = json.loads(json.dumps(repair_feedback))
         if research_format:
             diagnostic["request_hash"] = digest(request)
-        if review_scope in {"plan", "material_gap"} and checkpoint is not None:
+        if review_scope in {"plan", "material_gap", "material_cost"} and checkpoint is not None:
             diagnostic.update(request=request, request_hash=digest(request), status="started")
+            if cost_material:
+                diagnostic.update(
+                    claim_hashes={claim["id"]: digest(claim) for claim in batch},
+                    attempt_key=digest(
+                        [base["input_hash"], digest(request), len(base["attempts"])]
+                    ),
+                )
             saved_attempt = dict(diagnostic)
             with lock:
                 base["attempts"].append(saved_attempt)
@@ -534,7 +657,13 @@ def review_claims(
         try:
             if harness is not None:
                 harness.ledger.wait_for_capacity(deadline=deadline)
-            with call_stage(f"review:{review_scope}"):
+            from app.core.cost_runtime import cost_step, current_context, review_step
+
+            with call_stage(f"review:{review_scope}"), cost_step(
+                review_step(review_scope, diagnostic["ids"]) if current_context() else None,
+                evidence={"claim_ids": diagnostic["ids"], "review_scope": review_scope,
+                    "claim_hashes": {claim["id"]: digest(claim) for claim in batch},
+                    "projection_hash": digest(request)}):
                 if policy_b:
                     assert budget is not None
                     logical_id = budget.review_logical(request,
@@ -559,12 +688,23 @@ def review_claims(
                 block_types=[b.type for b in response.content],
                 text_length=len(text),
             )
-            if policy_b or research_format:
+            if policy_b or research_format or cost_material:
                 diagnostic["final_response_text"] = text[:24000] if research_format else text
             parsed = (parse_json_reply(text, diagnostic=format_diagnostic) if research_format
                       else parse_json_reply(text))
             items = parsed.get("items") if parsed else None
             complete = diagnostic["stop_reason"] in {"end_turn", "stop_sequence"}
+            if cost_material:
+                diagnostic.update(complete=complete, request_hash=digest(request))
+                if not complete:
+                    diagnostic["error"] = "response_incomplete"
+                    items = None
+                elif (not isinstance(items, list)
+                        or len(items) != len(batch)
+                        or sorted(item.get("id", "") for item in items if isinstance(item, dict))
+                        != sorted(diagnostic["ids"])):
+                    diagnostic["error"] = "missing_duplicate_or_invalid_items"
+                    items = None
             if research_format:
                 usage_complete = model_usage_complete(response)
                 diagnostic.update(complete=complete and usage_complete,
@@ -596,7 +736,8 @@ def review_claims(
                         issue_errors = (_plan_issue_errors(item, claim)
                                         if review_scope == "plan" else
                                         _material_gap_errors(item, claim)
-                                        if review_scope == "material_gap" else [])
+                                        if review_scope == "material_gap" else
+                                        point_finding_errors(item, claim) if cost_material else [])
                         if issue_errors:
                             diagnostic["error"] = "invalid_plan_issues"
                             repair_feedback[cid] = {"errors": issue_errors,
@@ -617,6 +758,11 @@ def review_claims(
                                 "reason": item["reason"].strip(),
                             }
                             repair_feedback.pop(cid, None)
+                            if cost_material:
+                                results[cid].update(findings=item["findings"], cost_review_proof={
+                                    "complete": True, "stop_reason": diagnostic["stop_reason"],
+                                    "claim_hash": digest(claim), "prompt_hash": digest(prompt),
+                                    "request_hash": digest(request), "response_hash": digest(text)})
                             if review_scope == "plan":
                                 results[cid]["issues"] = item.get("issues", [])
                             if review_scope == "material_gap":
@@ -668,7 +814,7 @@ def review_claims(
             if logical_id is not None:
                 assert budget is not None
                 budget.review_outcome(logical_id, diagnostic["category"])
-        if review_scope in {"plan", "material_gap"}:
+        if review_scope in {"plan", "material_gap", "material_cost"}:
             for claim in batch:
                 if claim["id"] not in results and claim["id"] not in repair_feedback:
                     repair_feedback[claim["id"]] = {"errors": [{
@@ -682,7 +828,7 @@ def review_claims(
         if policy_b:
             diagnostic["repair_feedback"] = json.loads(json.dumps(repair_feedback))
         with lock:
-            if review_scope in {"plan", "material_gap"} and checkpoint is not None:
+            if review_scope in {"plan", "material_gap", "material_cost"} and checkpoint is not None:
                 diagnostic["status"] = "finished"
                 saved_attempt.update(diagnostic)
             else:
@@ -737,7 +883,9 @@ def review_claims(
     # 3~4 路并发把整课审查从 25~50 分钟压到 7~12 分钟;共享突变已由 attempt 内锁保护。
     workers = min(4, len(batches))
     if workers > 1:
-        with ThreadPoolExecutor(max_workers=workers) as pool:
+        from app.core.cost_runtime import suspend_activity
+
+        with suspend_activity(), ThreadPoolExecutor(max_workers=workers) as pool:
             futures = [pool.submit(copy_context().run, run_batch, index)
                        for index in range(len(batches))]
             failures = [future.result() for future in futures]

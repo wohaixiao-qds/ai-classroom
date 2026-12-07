@@ -194,6 +194,11 @@ def _budget_compatibility(
     work: dict[str, Any], revision: dict[str, Any], latest: dict[str, Any], policy: str,
 ) -> dict[str, Any] | None:
     """Verify one explicitly authorized settlement against its immutable old checkpoint."""
+    from app.core import cost_checkpoint
+
+    resource = cost_checkpoint.compatibility(work, revision, latest, policy)
+    if resource is not None:
+        return resource
     path = (harness_store._ARTIFACT_ROOT / work["task_id"] / work["revision_id"]
             / work["work_item_id"] / "plan-budget-settlement.json")
     admission_path = path.with_name("plan-admission-continuation.json")
@@ -327,6 +332,14 @@ def section_resource_continuation(
     work: dict[str, Any], revision: dict[str, Any], latest: dict[str, Any] | None,
 ) -> dict[str, Any] | None:
     """Verify the explicit writing-time grant without rewriting accepted evidence."""
+    from app.core import cost_checkpoint
+
+    resource = cost_checkpoint.compatibility(work, revision, latest, plan_policy_hash())
+    if resource is not None:
+        return resource
+    if revision.get("resource_execution_policy", {}).get("handoff_hash"):
+        # New work created after handoff cannot activate an old standalone grant.
+        return None
     from app.services.section_final_continuation import load_continuation
 
     final_feedback = load_continuation(work, revision, latest)
@@ -633,7 +646,13 @@ def effective_prep_state(
     initial_state: dict[str, Any] | None = None,
 ) -> dict[str, Any] | None:
     """Project only the authorized old budget stop; preserve all drafts and counters."""
+    from app.core import cost_checkpoint
+
     policy = plan_policy_hash()
+    if latest is not None:
+        projected = cost_checkpoint.project_state(latest, revision, work, policy)
+        if projected is not None:
+            return projected
     if work["kind"] == "section":
         compatibility = section_resource_continuation(work, revision, latest)
         original = latest["envelope"]["state"] if latest else initial_state
@@ -700,7 +719,9 @@ def plan_policy_sources() -> dict[str, str]:
                     for name in ("agent/prep.py", "services/publication.py",
                                  "services/evidence.py", "services/evidence_review.py",
                                  "services/harness_plan_checkpoint.py", "core/llm.py",
-                                 "services/harness_section_review.py", "core/call_budget.py",
+                                 "services/harness_section_review.py",
+                                 "services/harness_section_cost.py", "core/cost_business.py",
+                                 "core/call_budget.py",
                                  "core/harness_resources.py",
                                  "services/section_final_continuation.py",
                                  "services/harness_plan_feedback.py",
@@ -841,7 +862,10 @@ def initialize_section_checkpoint(
 def _require_monotonic(
     previous: dict[str, Any], state: dict[str, Any], *, kind: str, restored: bool,
 ) -> None:
+    from app.core import cost_business
+
     old, new = previous["runtime"], state["runtime"]
+    cost_business.validate(new, old)
     for key in ("stage_calls", "write_attempts", "transport_retries", "protocol_retries"):
         if any(new[key].get(name, -1) < count for name, count in old[key].items()):
             raise ValueError(f"{kind.title()} checkpoint counters cannot decrease")
@@ -952,6 +976,9 @@ def _initialize_prep_checkpoint(
             _validate_state(initial_state, context, kind=kind)
             previous = effective_prep_state(
                 None, work=work, revision=revision, initial_state=initial_state)
+        from app.core import cost_checkpoint
+
+        cost_checkpoint.bind(binding, compatibility)
         restored = previous is not None
 
         def commit(state: dict[str, Any]) -> None:
@@ -961,6 +988,7 @@ def _initialize_prep_checkpoint(
                     attempt_id=identity.attempt_id, owner_token=owner_token)
                 if plan_policy_hash() != policy:
                     raise ValueError(f"{label} policy changed during execution")
+                cost_checkpoint.guard(revision, work, binding)
                 if binding.get("budget_compatibility_hash"):
                     if kind == "plan":
                         assert latest is not None
@@ -985,6 +1013,7 @@ def _initialize_prep_checkpoint(
                 def guard() -> None:
                     harness_store.require_attempt_owner(
                         attempt_id=identity.attempt_id, owner_token=owner_token)
+                    cost_checkpoint.guard(revision, work, binding)
 
                 if path.exists():
                     if path.read_bytes() != raw:

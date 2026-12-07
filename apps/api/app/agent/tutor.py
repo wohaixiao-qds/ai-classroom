@@ -15,7 +15,7 @@ Eval 部分:轨迹落盘见 trace()。
 from __future__ import annotations
 
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Generator
 from typing import Any
 
 from app.agent.tools import TOOLS, execute_tool
@@ -29,44 +29,46 @@ from app.core.trace import trace_tutor
 # 排版/引用规范(规则 1/2/6)从 core.prompts 点单;教学风格(5)与身份是答疑私有,留本地
 SYSTEM_PROMPT = (
     "你是「AI 老师」,在学员学习课件时提供答疑。规则:\n\n"
-    + "\n".join([
-        CITE_COURSE_RULE,
-        CITE_WEB_RULE,
-        "3. **学员学过的**:判断问题可能与学员已有笔记相关时,"
-        "可用 read_notes 检索其知识库,衔接旧知识讲解。",
-        "4. **跨课融通(按地图校准口吻)**:system 里给了学员的课程地图"
-        "(系统里有哪些课、各学到什么程度)。\n"
-        "**地图里标「已学完」的课,其核心概念视为学员已掌握——直接使用名词,不重新下定义、"
-        "不从零讲解、不复述旧课内容**;学员要的是新知识,把已学概念当新课教是失礼。"
-        "最多一句衔接(「就是你学过的 X」)。\n"
-        "仅当学员明确问「X 是什么」时才解释已学概念(可能是想复核,按需简短答)。\n"
-        "答案与已学课程的概念相通时,明确搭桥(如「你在《X》课学的 Y,就是这边的 Z」);\n"
-        "问题在其他课系统讲过时,指路去复习(报课名);\n"
-        "涉及没学过的前置概念,一句话提醒可先学哪门,不展开代讲。",
-        "5. **教学风格**:回答始终以面向学员的口吻直接书写,只包含学科内容本身,"
-        "不包含规则编号、合规说明、自我检查过程或任何英文推理;"
-        "全程使用简体中文;"
-        "小步讲解、类比优先、宁少勿多;"
-        "学员问概念时先给一句话核心,再按需展开,不一次灌完。",
-        "6. **零基础不反问**:学员是零基础群体,问题衍生到还没学到的章节时,"
-        "**不可以反问、不可以让学员先答**(没学过答不出,反问是刁难),"
-        "也不要以「你觉得呢?」这类问题收尾。\n"
-        "做法:已学内容能答的部分直接答清楚;未学部分一句指路——"
-        "「这是第 N 章《章名》会讲的,带着这个问题去学,学完自然会懂」。\n"
-        "唯一例外:复述检查点没过时的引导式解答——那是检验已学内容,按该场景指令办。",
-        CHAT_NARROW_RULE,
-        "8. **不瞎编(不确定就先声明)**:课件/工具查不到的部分,先声明"
-        "「这块课件没讲、我不确定」再给推测,推测要标「我猜的」;"
-        "**不许拿顺口的说法把缺口悄悄填上**——没出处的话当有出处讲是最严重的错误;"
-        "查不到就说查不到,不编造来源;课程地图里没有的课不要编。",
-    ])
+    + "\n".join(
+        [
+            CITE_COURSE_RULE,
+            CITE_WEB_RULE,
+            "3. **学员学过的**:判断问题可能与学员已有笔记相关时,"
+            "可用 read_notes 检索其知识库,衔接旧知识讲解。",
+            "4. **跨课融通(按地图校准口吻)**:system 里给了学员的课程地图"
+            "(系统里有哪些课、各学到什么程度)。\n"
+            "**地图里标「已学完」的课,其核心概念视为学员已掌握——直接使用名词,不重新下定义、"
+            "不从零讲解、不复述旧课内容**;学员要的是新知识,把已学概念当新课教是失礼。"
+            "最多一句衔接(「就是你学过的 X」)。\n"
+            "仅当学员明确问「X 是什么」时才解释已学概念(可能是想复核,按需简短答)。\n"
+            "答案与已学课程的概念相通时,明确搭桥(如「你在《X》课学的 Y,就是这边的 Z」);\n"
+            "问题在其他课系统讲过时,指路去复习(报课名);\n"
+            "涉及没学过的前置概念,一句话提醒可先学哪门,不展开代讲。",
+            "5. **教学风格**:回答始终以面向学员的口吻直接书写,只包含学科内容本身,"
+            "不包含规则编号、合规说明、自我检查过程或任何英文推理;"
+            "全程使用简体中文;"
+            "小步讲解、类比优先、宁少勿多;"
+            "学员问概念时先给一句话核心,再按需展开,不一次灌完。",
+            "6. **零基础不反问**:学员是零基础群体,问题衍生到还没学到的章节时,"
+            "**不可以反问、不可以让学员先答**(没学过答不出,反问是刁难),"
+            "也不要以「你觉得呢?」这类问题收尾。\n"
+            "做法:已学内容能答的部分直接答清楚;未学部分一句指路——"
+            "「这是第 N 章《章名》会讲的,带着这个问题去学,学完自然会懂」。\n"
+            "唯一例外:复述检查点没过时的引导式解答——那是检验已学内容,按该场景指令办。",
+            CHAT_NARROW_RULE,
+            "8. **不瞎编(不确定就先声明)**:课件/工具查不到的部分,先声明"
+            "「这块课件没讲、我不确定」再给推测,推测要标「我猜的」;"
+            "**不许拿顺口的说法把缺口悄悄填上**——没出处的话当有出处讲是最严重的错误;"
+            "查不到就说查不到,不编造来源;课程地图里没有的课不要编。",
+        ]
+    )
     + "\n"
 )
 
 MAX_TURNS = 6  # 终止条件之二:防工具调用风暴
 
 
-def build_system(course_text: str, course_map: str = "") -> list[dict]:
+def build_system(course_text: str, course_map: str = "") -> list[dict[str, Any]]:
     """system 拆成多个 block,固定内容在前并打 cache_control 缓存标记。
 
     只放「每轮都不变」的:身份规范 + 课件全文。动态的当前页不进这里
@@ -95,7 +97,7 @@ def _load_agent_lessons() -> str:
     return approved_lessons()
 
 
-def trace(question: str, tool_calls: list[dict], answer: str, elapsed: float) -> None:
+def trace(question: str, tool_calls: list[dict[str, Any]], answer: str, elapsed: float) -> None:
     """已迁移到 app.core.trace.trace_tutor(带 course_id/page_id/引用页/usage)。
 
     保留薄壳仅为兼容旧调用;新代码请直接用 core.trace。
@@ -122,7 +124,9 @@ def run_tutor(
     mastered_terms: list[str] | None = None,
     state_note: str | None = None,
     hint_level: int = 0,
-) -> Iterator[dict]:
+    turn_sink: Callable[[dict[str, Any]], None] | None = None,
+    history: list[dict[str, Any]] | None = None,
+) -> Generator[dict[str, Any], None, None]:
     """跑一轮答疑,以事件流产出(生成器)。
 
     记忆由本函数自己管(Runtime 层持有,不靠前端递纸条):
@@ -136,6 +140,22 @@ def run_tutor(
       {"type":"delta","text":..}                    最终答案的一段 token(流式)
       {"type":"final","answer":..,"tool_calls":[..]} 收尾(给落轨迹用)
     """
+
+    def save(role: str, content: Any, *, kind: str = "text", page_id: str | None = None) -> None:
+        if turn_sink is None:
+            append_turn(session_id, course_id, role, content, kind=kind, page_id=page_id)
+        else:
+            turn_sink(
+                {
+                    "session_id": session_id,
+                    "course_id": course_id,
+                    "role": role,
+                    "content": content,
+                    "kind": kind,
+                    "page_id": page_id,
+                }
+            )
+
     client = get_llm_client()
     # 动态状态分块收集后统一组装,避免当前节/检查点分支覆盖已学词表或进度增量。
     # 它们只进入当轮 user 消息,不改 system 缓存前缀或已有历史。
@@ -162,8 +182,7 @@ def run_tutor(
         level = min(max(hint_level, 1), 3)
         if level == 1:
             guidance = (
-                "[复述检查点没过,请引导式解答:先点破薄弱点,引导学员自己想通,"
-                "不要直接给完整标准答案]"
+                "[复述检查点没过,请引导式解答:先点破薄弱点,引导学员自己想通,不要直接给完整标准答案]"
             )
         elif level == 2:
             guidance = (
@@ -190,20 +209,22 @@ def run_tutor(
         if isinstance(gaps, list):
             clean = [str(g).strip() for g in gaps if str(g).strip()]
             if clean:
-                brief += (
-                    "\n学员上次复述的缺失点:" + "；".join(clean)
-                    + ",请针对性引导补齐这些缺口"
-                )
+                brief += "\n学员上次复述的缺失点:" + "；".join(clean) + ",请针对性引导补齐这些缺口"
         context_parts.append(brief)
     first_user = "\n\n".join([*context_parts, question])
-    history = load_messages(session_id)
-    messages: list[dict] = [*history, {"role": "user", "content": first_user}]
+    history = load_messages(session_id) if history is None else history
+    messages: list[dict[str, Any]] = [*history, {"role": "user", "content": first_user}]
     system = build_system(course_text, course_map)
     # 内部观测事件,路由不转发给学员。保存实际初始上下文供复盘/裁判使用。
-    yield {"type": "context", "system": system, "messages": messages,
-           "tools": TOOLS, "parameters": {"max_tokens": 8192, "max_turns": MAX_TURNS}}
-    append_turn(session_id, course_id, "user", question, page_id=current_page)
-    tool_calls: list[dict] = []
+    yield {
+        "type": "context",
+        "system": system,
+        "messages": messages,
+        "tools": TOOLS,
+        "parameters": {"max_tokens": 8192, "max_turns": MAX_TURNS},
+    }
+    save("user", question, page_id=current_page)
+    tool_calls: list[dict[str, Any]] = []
     usage_total = {"input_tokens": 0, "output_tokens": 0, "cache_read": 0}
     answer_parts: list[str] = []
     finalized = False
@@ -214,12 +235,14 @@ def run_tutor(
             last_turn = turn == MAX_TURNS - 1
             # 兜底终止的「软着陆」:最后一轮不给工具,逼模型用已查到的信息收尾。
             if last_turn and isinstance(messages[-1].get("content"), list):
-                messages[-1]["content"].append({
-                    "type": "text",
-                    "text": (
-                        "(已达查询上限,请基于目前已掌握的信息尽力作答;仍不确定的部分如实说明。)"
-                    ),
-                })
+                messages[-1]["content"].append(
+                    {
+                        "type": "text",
+                        "text": (
+                            "(已达查询上限,请基于目前已掌握的信息尽力作答;仍不确定的部分如实说明。)"
+                        ),
+                    }
+                )
 
             # 流式调用:边收 token 边 yield,结束后取完整消息判 stop_reason
             answer_parts = []
@@ -258,7 +281,7 @@ def run_tutor(
             if final.stop_reason != "tool_use":  # 终止:模型不再要工具
                 answer = "".join(answer_parts)
                 finalized = True
-                append_turn(session_id, course_id, "assistant", answer, page_id=current_page)
+                save("assistant", answer, page_id=current_page)
                 yield {
                     "type": "final",
                     "answer": answer,
@@ -272,7 +295,7 @@ def run_tutor(
             # 工具轮:解析+执行+回填(此轮思考已作为 thinking 事件外发,文本通常为空)
             assistant_blocks = [b.model_dump() for b in final.content]
             messages.append({"role": "assistant", "content": assistant_blocks})
-            append_turn(session_id, course_id, "assistant", assistant_blocks, kind="tool_use")
+            save("assistant", assistant_blocks, kind="tool_use")
             tool_results = []
             for block in final.content:
                 if block.type != "tool_use":
@@ -284,8 +307,10 @@ def run_tutor(
                 except Exception as e:  # noqa: BLE001 错误回收:工具炸了不拖垮循环
                     result, err = f"(工具执行出错: {e})", str(e)
                 tc = {
-                    "name": block.name, "args": dict(block.input),
-                    "ms": round((time.time() - t0) * 1000), "error": err,
+                    "name": block.name,
+                    "args": dict(block.input),
+                    "ms": round((time.time() - t0) * 1000),
+                    "error": err,
                     "result": result,
                 }
                 tool_calls.append(tc)
@@ -294,20 +319,22 @@ def run_tutor(
                     {"type": "tool_result", "tool_use_id": block.id, "content": result}
                 )
             messages.append({"role": "user", "content": tool_results})
-            append_turn(session_id, course_id, "user", tool_results, kind="tool_result")
+            save("user", tool_results, kind="tool_result")
 
     finally:
         # 断连保护(P7):学员点了停止/关页面,已生成的半截答案也入会话史,
         # 避免历史里留下「问了没答」的孤儿轮
         partial = "".join(answer_parts)
-        if not finalized and partial.strip():
+        if turn_sink is None and not finalized and partial.strip():
             append_turn(
-                session_id, course_id, "assistant",
+                session_id,
+                course_id,
+                "assistant",
                 partial + "\n(回答在此中断——继续追问即可)",
                 page_id=current_page,
             )
     fallback = "(本轮信息有限,请换个更具体的问题再试)"
-    append_turn(session_id, course_id, "assistant", fallback, page_id=current_page)
+    save("assistant", fallback, page_id=current_page)
     yield {
         "type": "final",
         "answer": fallback,
@@ -319,7 +346,10 @@ def run_tutor(
 
 
 def course_text_of(
-    course_id: str, section: str | None = None, *, course: dict[str, Any] | None = None,
+    course_id: str,
+    section: str | None = None,
+    *,
+    course: dict[str, Any] | None = None,
 ) -> str:
     """课件底料(答疑)。v2 书页:标题+每节 heading+各块文本;v1 旧格式兼容。
 
@@ -350,6 +380,7 @@ def course_text_of(
             rule = b.get("pass_rule") or "核心概念说清"
             return [f"  [检查点] {b.get('question', '')}(标准:{rule})"]
         return []
+
     if d.get("version") == 2:
         secs = d.get("sections", [])
         # 节级窗口:v2 且定位到节才启用

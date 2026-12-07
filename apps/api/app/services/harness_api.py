@@ -13,7 +13,11 @@ from typing import Any
 from app.core import harness_store as store
 from app.core.config import settings
 from app.core.harness_policy import task_policy
-from app.core.harness_resources import HY4_AUTONOMY, OUTLINE_MODEL_POLICY
+from app.core.harness_resources import (
+    COST_CONTROL,
+    OUTLINE_MODEL_POLICY,
+    select_policy,
+)
 from app.core.harness_sources import FixedSourcesError
 from app.core.trace import digest
 from app.schemas.harness import (
@@ -56,9 +60,20 @@ class HarnessAPIError(ValueError):
         self.code = code
 
 
-def review_contract(contract: LearningContract) -> dict[str, Any]:
+def review_contract(contract: LearningContract, policy_version: str = "legacy-default",
+                    ) -> dict[str, Any]:
     draft = contract.model_copy(update={"approval": None})
-    return {"contract": draft, "contract_hash": contract_digest(draft)}
+    # Preview only: the exact cost hash is checked again when creating the Task.
+    policy = (dict(COST_CONTROL)
+              if policy_version == "cost-control-v1" else select_policy(policy_version))
+    return {"contract": draft, "contract_hash": contract_digest(draft),
+            "resource_policy": policy, "resource_policy_hash": digest(policy)}
+
+
+def _policy_options() -> list[dict[str, Any]]:
+    from app.core.harness_resources import selectable_policies
+
+    return selectable_policies()
 
 
 def _confirmed_contract(request: HarnessConfirmation) -> LearningContract:
@@ -118,23 +133,27 @@ def _outline_contract(intent: OutlineIntent) -> LearningContract:
     )
 
 
-def preview_outline_intent(intent: OutlineIntent) -> dict[str, Any]:
+def preview_outline_intent(intent: OutlineIntent, policy_version: str = "hy4-autonomy-v1",
+                           ) -> dict[str, Any]:
     _outline_contract(intent)
     audience = intent.audience_background.strip() or "尚未限定的起点"
     outcome = intent.outcomes[0].action
     versions = "、".join(intent.technical_versions) or "由调研标记实际版本差异"
     suggestion = (f"建议定位：面向{audience}，围绕“{intent.topic}”达到“{outcome}”；"
                   f"版本范围{versions}。这是可编辑建议，确认目标后才创建系统课程任务。")
+    policy = next(row for row in _policy_options() if row["version"] == policy_version)
     return OutlineIntentPreview(
         intent=intent,
         intent_hash=digest(intent.model_dump(mode="json")),
         suggested_positioning=suggestion,
-        resource_policy=HY4_AUTONOMY,
+        resource_policy=policy["policy"], resource_policy_hash=policy["policy_hash"],
         model_policy=OutlineModelPolicy(),
     ).model_dump(mode="json")
 
 
 def create_outline_task(request: OutlineTaskCreate) -> dict[str, Any]:
+    resources = select_policy(request.resource_policy_version,
+                              request.expected_resource_policy_hash)
     intent = request.intent
     intent_hash = digest(intent.model_dump(mode="json"))
     if intent_hash != request.expected_intent_hash:
@@ -157,7 +176,7 @@ def create_outline_task(request: OutlineTaskCreate) -> dict[str, Any]:
             artifact_type="system_outline",
             outline_intent=intent.model_dump(mode="json"),
             model_policy=OUTLINE_MODEL_POLICY,
-            resource_policy_override=HY4_AUTONOMY,
+            resource_policy_override=resources,
         )
     except FixedSourcesError as error:
         raise HarnessAPIError(str(error), "任务输入校验失败，未创建任务。") from error
@@ -295,7 +314,9 @@ def create_task(request: HarnessTaskCreate) -> dict[str, Any]:
             contract=_confirmed_contract(request), authorized_by=request.confirmed_by,
             authorization_reason=request.reason, idempotency_key=request.idempotency_key,
             execution_policy=(request.execution_policy.model_dump(mode="json")
-                              if request.execution_policy else None))
+                              if request.execution_policy else None),
+            resource_policy_override=select_policy(request.resource_policy_version,
+                                                    request.expected_resource_policy_hash))
     except FixedSourcesError as error:
         raise HarnessAPIError(str(error), "冻结原文不可读或哈希不符，未创建任务。") from error
     return _result(result["task_id"], result, "已保存完整契约并创建任务；可明确开始执行。")
@@ -402,7 +423,10 @@ def detail_task(task_id: str) -> dict[str, Any]:
     artifact_type = str(snapshot["revision"]["manifest"].get("artifact_type", "course"))
     if (plan["status"] == "ready_to_continue" and plan["next_action"] == "continue"):
         capabilities.append("continue")
-    if plan["status"] == "budget_exhausted":
+    from app.core import cost_store
+    from app.core.cost_runtime import controlled
+
+    if plan["status"] == "budget_exhausted" and not controlled():
         capabilities.append("new_budget")
     delivered = (task["status"] == "delivered"
                  and task["active_revision_id"] == task["current_revision_id"])
@@ -529,6 +553,8 @@ def detail_task(task_id: str) -> dict[str, Any]:
     return {"task": task_view,
         "contract": task["contract"], "plan": plan, "work_items": work_views,
         "resources": _resources(task, plan), "capabilities": capabilities,
+        "cost_view": (cost_store.scope_view("task:" + task_id).model_dump(mode="json")
+            if cost_store.scope_exists("task:" + task_id) else None),
         "stop_code": stop_code, "next_step": next_step, "preview": preview,
         "reconcile_attempt": reconcile, "research": (None if artifact_type == "system_outline"
             else _research_view(snapshot["work_items"])),
@@ -547,11 +573,13 @@ def detail_task(task_id: str) -> dict[str, Any]:
         "outline_intent": manifest.get("outline_intent")}
 
 
+@task_policy
 def outline_research_view(task_id: str) -> dict[str, Any] | None:
     from app.services.harness_outline_research import view
     return view(task_id)
 
 
+@task_policy
 def outline_snapshot(task_id: str, url: str, offset: int, length: int) -> dict[str, Any]:
     from app.services.evidence import snapshot_window
     from app.services.harness_outline_research import current_state
@@ -574,7 +602,9 @@ def outline_snapshot(task_id: str, url: str, offset: int, length: int) -> dict[s
 def _plan(task_id: str, request: HarnessPlanRequest | HarnessRevisionRequest) -> dict[str, Any]:
     if request.plan.task_id != task_id:
         raise HarnessAPIError("task_plan_mismatch", "恢复计划属于其他任务。")
-    return request.plan.model_dump(mode="json")
+    # Preserve field presence: absent legacy fields are not null additions to
+    # the content-addressed recovery plan; explicitly submitted cost=None stays.
+    return request.plan.model_dump(mode="json", exclude_unset=True)
 
 
 @task_policy

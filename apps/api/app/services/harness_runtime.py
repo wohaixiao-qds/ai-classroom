@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
-from app.core import harness_store
+from app.core import cost_runtime, cost_store, harness_store
 from app.core.artifacts import artifact_lock, file_hash
 from app.core.call_budget import (
     PREP_REVIEW_RETRY_POLICY,
@@ -32,8 +32,13 @@ from app.core.call_budget import (
     prep_local_budget_path,
 )
 from app.core.config import settings
-from app.core.harness_policy import task_policy
-from app.core.harness_resources import resource_policy, shared_capacity
+from app.core.harness_policy import manifest_policy, resource_binding, task_policy
+from app.core.harness_resources import (
+    COST_CONTROL,
+    cost_control_enabled,
+    resource_policy,
+    shared_capacity,
+)
 from app.core.harness_sources import FixedSourcesError, source_access, validate_execution_policy
 from app.core.llm import effective_model
 from app.core.trace import digest
@@ -93,6 +98,12 @@ class HarnessStep:
     work_item: dict[str, Any]
     plan_hash: str
     result: WorkItemResult | ExistingAttempt
+
+
+def _execution_ledger_root(revision: dict[str, Any], requested: Path | None = None) -> Path:
+    handoff = revision.get("resource_execution_policy", {}).get("handoff_hash")
+    return (settings.data_dir / "harness-cost-audit" / handoff if handoff
+            else requested or (settings.data_dir / "harness-ledgers"))
 
 
 def _safe_ledger_path(root: Path, task_id: str, budget_run_id: str) -> Path:
@@ -393,16 +404,18 @@ def start_approved_harness_task(
             raise RecoveryPlanError("system outline model is outside its approved execution policy")
         model_policy = model.model_dump(mode="json")
         outline_intent = intent.model_dump(mode="json")
-        if resources is None or resources.get("version") != "hy4-autonomy-v1":
+        from app.core.harness_resources import HY4_AUTONOMY
+
+        if resources not in (HY4_AUTONOMY, COST_CONTROL):
             raise RecoveryPlanError(
-                "system outline requires the explicitly authorized Hy4 autonomy policy"
+                "system outline requires an explicitly selected supported resource policy"
             )
     elif artifact_type != "course" or outline_intent is not None:
         raise RecoveryPlanError("unsupported Task artifact type")
     elif outline_course_handoff is not None:
         from app.core.harness_resources import HY4_AUTONOMY, OUTLINE_MODEL_POLICY
 
-        if resources != HY4_AUTONOMY or model_policy != OUTLINE_MODEL_POLICY:
+        if resources not in (HY4_AUTONOMY, COST_CONTROL) or model_policy != OUTLINE_MODEL_POLICY:
             raise RecoveryPlanError("outline course requires its explicit single-Hy4 policy")
     elif model_policy is not None:
         raise RecoveryPlanError("course model policy requires an outline handoff")
@@ -418,8 +431,11 @@ def start_approved_harness_task(
         authorization_reason=authorization_reason,
         idempotency_key=idempotency_key,
         legacy_refs=legacy_refs,
-        initial_work_items=_initial_work_items(contract, artifact_type=artifact_type,
-            outline_intent_hash=(digest(outline_intent) if outline_intent is not None else None)),
+        initial_work_items=_initial_work_items(
+            contract,
+            artifact_type=artifact_type,
+            outline_intent_hash=(digest(outline_intent) if outline_intent is not None else None),
+        ),
         research_format_policy=research_format_policy,
         resource_policy=resources,
         execution_policy=controls.model_dump(mode="json") if controls else None,
@@ -427,7 +443,11 @@ def start_approved_harness_task(
         outline_intent=outline_intent,
         model_policy=model_policy,
         outline_course_handoff=outline_course_handoff,
-        active_time_limit_seconds=int(resources["active_seconds"]) if resources else 2700,
+        active_time_limit_seconds=(
+            1 if resources == COST_CONTROL else int(resources["active_seconds"])
+        )
+        if resources
+        else 2700,
     )
     snapshot = harness_store.get_runtime_snapshot(str(task["task_id"]))
     return {
@@ -840,6 +860,7 @@ def _existing_research_admission(material: dict[str, Any]) -> dict[str, Any]:
         build_research_admission_report,
         verify_stage_admission_report,
     )
+    from app.services.research_material_cost import marked
 
     context = material.get("research_context")
     try:
@@ -852,7 +873,7 @@ def _existing_research_admission(material: dict[str, Any]) -> dict[str, Any]:
             coverage_binding=research._coverage_review_binding(
                 material, context if isinstance(context, dict) else {},
             ),
-            evidence_review_binding=material_review_policy_binding(),
+            evidence_review_binding=material_review_policy_binding(cost_control=marked(material)),
         )
         if not verify_stage_admission_report(
             report, stage="research", candidate_hash=report["candidate_hash"],
@@ -1013,6 +1034,8 @@ def run_section_work_item(
         raise RecoveryPlanError("Section adapter requires one fresh section Attempt")
     if execution.work_plan["decision"] not in {"revise", "review_only"}:
         raise RecoveryPlanError("Section decision is not executable")
+    from app.services.harness_section_cost import prepare_review_checkpoint
+
     inputs = _prep_inputs(execution)
     identity = execution.identity
     sid = inputs["planned"]["id"]
@@ -1045,8 +1068,8 @@ def run_section_work_item(
                 if item["work_item_id"] == identity.work_item_id)
     local_remaining = (saved["runtime"].get("prep_seconds", MAX_PREP_SECONDS)
                        - FINALIZE_RESERVE_SECONDS - saved["runtime"]["elapsed_s"])
-    deadline = time.perf_counter() + max(
-        0.0, min(float(budget["seconds"]) - spent, local_remaining))
+    deadline = (None if cost_control_enabled() else time.perf_counter() + max(
+        0.0, min(float(budget["seconds"]) - spent, local_remaining)))
     execution._section_started = True
     if execution.work_plan["decision"] == "revise":
         restored, commit = initialize_section_checkpoint(
@@ -1062,7 +1085,8 @@ def run_section_work_item(
             code = result["stop_code"] or "section_budget_exhausted"
             return WorkItemResult(result, outcome="blocked", terminal={
                 "reason_code": code, "stage_code": "writing"})
-        deadline = min(deadline, float(result["deadline"]))
+        if deadline is not None and result["deadline"] is not None:
+            deadline = min(deadline, float(result["deadline"]))
         candidate = result["candidate_section"]
         ref = _attempt_artifact_ref(identity)
         path = _safe_artifact_path(harness_store._ARTIFACT_ROOT, ref)
@@ -1116,7 +1140,8 @@ def run_section_work_item(
             harness_store.require_section_revision(
                 attempt_id=identity.attempt_id, owner_token=owner_token,
                 candidate_hash=candidate_hash, gate_report_hash=report["report_hash"],
-                review_report_hash=report["semantic_review"]["record_hash"])
+                review_report_hash=report["semantic_review"]["record_hash"],
+                **prepare_review_checkpoint(inputs, work, candidate, candidate_hash, checked))
             reason = "section_content_rejected"
         elif checked.get("failure_type") == "section_gate_failed":
             _gates, errors, _claims, _planned = _gate_inputs(
@@ -1138,7 +1163,8 @@ def run_section_work_item(
         gate_passed=True, gate_report_hash=report["report_hash"],
         gate_candidate_hash=candidate_hash, semantic_verdict="supported",
         review_report_hash=report["semantic_review"]["record_hash"],
-        reviewed_candidate_hash=candidate_hash)
+        reviewed_candidate_hash=candidate_hash,
+        **prepare_review_checkpoint(inputs, work, candidate, candidate_hash, checked))
     return WorkItemResult({"work_item": accepted, "report": report,
                            "candidate_hash": candidate_hash})
 
@@ -1146,7 +1172,7 @@ def run_section_work_item(
 @budgeted(material_index=1, final=True)
 def _accepted_course(
     execution: HarnessExecution, material: dict[str, Any], inputs: dict[str, Any],
-    *, deadline: float,
+    *, deadline: float | None,
 ) -> dict[str, Any]:
     """Rebuild only accepted sections, replaying their actual admission receipts."""
     from app.services.harness_section_review import verify_section_candidate_receipt
@@ -1180,10 +1206,15 @@ def _accepted_course(
     return course
 
 
-def _final_inputs(execution: HarnessExecution) -> tuple[dict[str, Any], dict[str, Any], float]:
+def _final_inputs(
+    execution: HarnessExecution,
+) -> tuple[dict[str, Any], dict[str, Any], float | None]:
     from app.agent.prep import _prep_seconds
 
     inputs = _prep_inputs(execution)
+    if cost_control_enabled():
+        course = _accepted_course(execution, inputs["material"], inputs, deadline=None)
+        return inputs, course, None
     prep_work_ids = {item["work_item_id"] for item in inputs["snapshot"]["work_items"]
                      if item["kind"] in {"plan", "section", "final_review"}}
     spent = sum(float(item.get("active_time_seconds") or 0)
@@ -1325,6 +1356,13 @@ def _return_final_section(
 
     if previous is None or previous.get("input_hash") != digest(_final_claims(inputs, course)):
         return None
+    from app.services.harness_section_cost import build_final_proof
+
+    cost_proof = build_final_proof(inputs, course, previous)
+    if cost_control_enabled(inputs["snapshot"]["revision"]["manifest"]) and cost_proof is None:
+        return None
+    if cost_proof is not None:
+        previous = {**previous, "items": cost_proof["report"]["items"]}
     # A frozen question belongs to Plan. A section author must not silently
     # change it to satisfy a later final-review counterexample.
     for section in course["sections"]:
@@ -1355,10 +1393,18 @@ def _return_final_section(
             continue
         key = f"prep:section:{digest({'section_id': section['id']})[:24]}"
         work = inputs["by_key"][key]
-        receipt = {"candidate_hash": work["accepted_hash"], "section_hash": digest(section),
-                   "context_hash": digest({**inputs["context"], "section_id": section["id"]}),
-                   "policy": section_review_policy_binding(), "issues": issues,
-                   "final_review_hash": digest(previous)}
+        receipt = {
+            "candidate_hash": work["accepted_hash"],
+            "section_hash": digest(section),
+            "context_hash": digest({**inputs["context"], "section_id": section["id"]}),
+            "policy": section_review_policy_binding(),
+            "issues": issues,
+            "final_review_hash": digest(
+                cost_proof["review"] if cost_proof is not None else previous
+            ),
+        }
+        if cost_proof is not None:
+            receipt["cost_final_proof"] = cost_proof
         receipt_hash = digest(receipt)
         path = (harness_store._ARTIFACT_ROOT / work["task_id"] / work["revision_id"]
                 / work["work_item_id"] / "reviews" / f"final-{receipt_hash}.json")
@@ -1774,12 +1820,13 @@ def _contract_is_valid(task: dict[str, Any], revision: dict[str, Any]) -> bool:
         if not isinstance(manifest, dict):
             return False
         validate_execution_policy(manifest.get("execution_policy"))
+        from app.core.harness_resources import HY4_AUTONOMY, HY4_CALIBRATION
         artifact_type = manifest.get("artifact_type", "course")
         if artifact_type == "system_outline":
             from app.core.harness_resources import HY4_AUTONOMY, OUTLINE_MODEL_POLICY
             from app.schemas.outline_harness import OutlineIntent, OutlineModelPolicy
 
-            if (manifest.get("resource_policy") != HY4_AUTONOMY
+            if (manifest.get("resource_policy") not in (HY4_AUTONOMY, COST_CONTROL)
                     or manifest.get("model_policy") != OUTLINE_MODEL_POLICY):
                 return False
             OutlineIntent.model_validate(manifest.get("outline_intent"))
@@ -1788,7 +1835,7 @@ def _contract_is_valid(task: dict[str, Any], revision: dict[str, Any]) -> bool:
             return False
         elif manifest.get("outline_course_handoff"):
             from app.core.harness_resources import HY4_AUTONOMY, OUTLINE_MODEL_POLICY
-            if (manifest.get("resource_policy") != HY4_AUTONOMY
+            if (manifest.get("resource_policy") not in (HY4_AUTONOMY, COST_CONTROL)
                     or manifest.get("model_policy") != OUTLINE_MODEL_POLICY):
                 return False
         elif manifest.get("model_policy") is not None:
@@ -1803,7 +1850,9 @@ def _contract_is_valid(task: dict[str, Any], revision: dict[str, Any]) -> bool:
             and manifest.get("research_format_policy") in (None, RESEARCH_FORMAT_POLICY)
             and (artifact_type == "system_outline"
                  or manifest.get("resource_policy") is None
-                 or manifest["resource_policy"] == resource_policy())
+                 or manifest["resource_policy"] in (
+                     HY4_CALIBRATION, HY4_AUTONOMY,
+                     COST_CONTROL))
             and manifest.get("contract_id") == contract.contract_id
             and manifest.get("contract_version") == contract.version
             and manifest.get("contract_hash") == contract_hash
@@ -1829,6 +1878,8 @@ def _local_prep_requirements(
 
     empty = {key: 0 for key in ("logical_calls", "attempts", "token_units", "review_retries")}
     kind, status = work["kind"], work["status"]
+    if cost_control_enabled(snapshot["revision"]["manifest"]):
+        return empty, None
     if kind not in {"plan", "section", "final_review"} or status == "accepted":
         return empty, None
     # Plan/final saved candidates are verified offline, never regenerated or re-reviewed.
@@ -2001,6 +2052,9 @@ def _local_prep_resources(snapshot: dict[str, Any]) -> dict[str, Any]:
     """Read the existing Revision budget; do not create a budget, charge, or change policy."""
     scope = (snapshot["task"]["task_id"], snapshot["revision"]["revision_id"])
     path = prep_local_budget_path(scope)
+    if cost_control_enabled(snapshot["revision"]["manifest"]):
+        return {"fingerprint": file_hash(path), "scope": {"task_id": scope[0],
+                "revision_id": scope[1]}, "disabled": True, "authority": "sqlite"}
     policy = snapshot["revision"]["manifest"].get("prep_review_retry_policy")
     try:
         budget = CallBudget(path, harness_scope=scope, review_policy=policy)
@@ -2174,6 +2228,14 @@ def _work_item_decisions(
     return results
 
 
+def _plan_digest(payload: dict[str, Any]) -> str:
+    stable = copy.deepcopy({key: value for key, value in payload.items() if key != "plan_hash"})
+    cost = stable.get("cost")
+    if isinstance(cost, dict) and isinstance(cost.get("decision"), dict):
+        cost["decision"].pop("evaluated_at", None)
+    return digest(stable)
+
+
 def build_recovery_plan(
     snapshot: dict[str, Any],
     *,
@@ -2253,11 +2315,19 @@ def build_recovery_plan(
     elif not valid_db_used or not math.isfinite(db_used_value) or db_used_value < 0:
         ledger_reason = ledger_reason or "budget_usage_invalid"
 
-    if ledger_reason is None and ledger is None:
+    is_cost = cost_control_enabled(revision.get("manifest", {}))
+    legacy_cost_handoff = not is_cost and cost_store.control_active()
+    cost_view: dict[str, Any] | None = None
+    if is_cost:
+        ledger_reason = None if ledger_reason == ledger_error else ledger_reason
+        cost_view = cost_store.evaluate_scope("task:" + task_id, task_binding={
+            "revision_id": revision_id, "owner_epoch": epoch, "budget_run_id": budget_id,
+            **resource_binding()})
+    if not is_cost and ledger_reason is None and ledger is None:
         prior_worker_attempts = int(budget_used.get("worker_attempts", 0))
         if prior_worker_attempts or db_used_value > 0:
             ledger_reason = "budget_ledger_missing_after_execution"
-    if ledger_reason is None and ledger is not None:
+    if not is_cost and ledger_reason is None and ledger is not None:
         identity = ledger.get("identity")
         if (
             ledger.get("schema_version") != 1
@@ -2337,6 +2407,13 @@ def build_recovery_plan(
             {**item, "decision": "blocked", "reason_code": "task_terminal"}
             for item in work_decisions
         ]
+    elif legacy_cost_handoff and task_status not in {"ready_to_preview", "awaiting_user"}:
+        status, next_action, reason = "inspect_required", "inspect", "cost_handoff_required"
+        work_decisions = [
+            {**item, "decision": "blocked", "reason_code": "cost_handoff_required"}
+            if item["decision"] in {"revise", "review_only"} else item
+            for item in work_decisions
+        ]
     elif ledger_reason is not None:
         status, next_action, reason = "inspect_required", "inspect", ledger_reason
     elif (artifact_type == "system_outline" and isinstance(outline_decision, dict)
@@ -2350,7 +2427,9 @@ def build_recovery_plan(
         # The final-review graph is complete. The remaining outline preview
         # is a human-only decision boundary, never a generic continuation.
         status, next_action, reason = "awaiting_user", "await_user_confirmation", None
-    elif remaining <= 0:
+    elif cost_view and cost_view["decision"]["decision"] in {"wait", "deny"}:
+        status, next_action, reason = "blocked", "inspect", "cost_permission_required"
+    elif not is_cost and remaining <= 0:
         status, next_action, reason = "budget_exhausted", "new_budget_required", "budget_exhausted"
         work_decisions = [
             {**item, "decision": "blocked", "reason_code": "budget_exhausted"}
@@ -2371,6 +2450,8 @@ def build_recovery_plan(
 
     payload = {
         "schema_version": 1,
+        **(resource_binding() if is_cost else {}),
+        "cost": cost_view,
         "task_id": task_id,
         "task_status": task_status,
         "revision_id": revision_id,
@@ -2414,6 +2495,7 @@ def build_recovery_plan(
             "revision": {
                 "revision_id": revision_id,
                 "manifest_hash": revision.get("manifest_hash"),
+                "resource_execution_policy": revision.get("resource_execution_policy"),
                 "status": revision.get("status"),
             },
             "active_revision_id": task.get("active_revision_id"),
@@ -2426,7 +2508,7 @@ def build_recovery_plan(
             ),
             "budget_limit": budget_limit,
             "budget_used": db_used,
-            "ledger_hash": digest(ledger) if ledger else None,
+            "ledger_hash": digest(ledger) if ledger and not is_cost else None,
             "local_budget": snapshot.get("local_budget"),
             "ledger_error": ledger_reason,
             "legacy_action_ids": action_ids,
@@ -2444,7 +2526,7 @@ def build_recovery_plan(
             ],
         }),
     }
-    return {**payload, "plan_hash": digest(payload)}
+    return {**payload, "plan_hash": _plan_digest(payload)}
 
 
 @task_policy
@@ -2462,7 +2544,7 @@ def preview_recovery_plan(
     budget = snapshot["task"].get("active_budget_run")
     ledger: dict[str, Any] | None = None
     ledger_error: str | None = None
-    if isinstance(budget, dict):
+    if isinstance(budget, dict) and not cost_control_enabled(snapshot["revision"]["manifest"]):
         limit = budget.get("active_time_limit_seconds")
         if type(limit) is int:
             root = ledger_root or (settings.data_dir / "harness-ledgers")
@@ -2524,8 +2606,14 @@ class HarnessExecution:
             revision = harness_store.get_current_revision(self.identity.task_id)
             if revision["revision_id"] != self.identity.revision_id:
                 raise RecoveryPlanError("Prep review policy Revision changed after claim")
+            from app.core import cost_legacy
+
+            cost_legacy.require_binding(revision, self.identity.safe_record())
+            self._stack.enter_context(manifest_policy(
+                revision["manifest"], revision.get("resource_execution_policy")))
             policy = revision["manifest"].get("prep_review_retry_policy")
             if (revision["manifest"].get("artifact_type") != "system_outline"
+                    and not cost_control_enabled(revision["manifest"])
                     and self.attempt.get("work_item_kind") in {"plan", "section", "final_review"}
                     and (self._work_plan.get("local_resources") or {}).get("retry_policy")
                     != policy):
@@ -2545,10 +2633,12 @@ class HarnessExecution:
             self._stack.close()
             self._stack = None
             outcome = "blocked" if type(error).__name__ in {
-                "BudgetExceeded", "DeadlineExceeded", "CheckpointCommitError",
+                "BudgetExceeded", "DeadlineExceeded", "CheckpointCommitError", "CostControlStop",
             } else "failed"
             self._settled = self._settle(
-                outcome, {"error_type": type(error).__name__}
+                outcome, {"error_type": type(error).__name__, **(
+                    {"cost_decision": error.decision.model_dump(mode="json")}
+                    if isinstance(error, cost_runtime.CostControlStop) else {})}
             )
             raise
         return self
@@ -2564,7 +2654,12 @@ class HarnessExecution:
             raise RuntimeError("Harness Attempt is not active")
         if outcome not in {"succeeded", "failed", "blocked", "cancelled"}:
             raise ValueError("unsupported Harness worker outcome")
-        safe_terminal = terminal or {}
+        safe_terminal = dict(terminal or {})
+        decision = safe_terminal.pop("cost_decision", None)
+        if decision is not None:
+            from app.schemas.cost import CostDecision
+
+            decision = CostDecision.model_validate(decision).model_dump(mode="json")
         allowed = {"reason_code", "stage_code", "error_type", "stop_code"}
         if set(safe_terminal) - allowed or any(
             not isinstance(value, str) or len(value) > 120
@@ -2572,7 +2667,7 @@ class HarnessExecution:
         ):
             raise ValueError("terminal metadata contains unsupported or unsafe fields")
         self._requested_outcome = outcome
-        self._terminal = safe_terminal
+        self._terminal = safe_terminal | ({"cost_decision": decision} if decision else {})
 
     def __exit__(
         self, exc_type: Any, exc: BaseException | None, tb: Any,
@@ -2588,9 +2683,11 @@ class HarnessExecution:
         terminal: dict[str, Any] | None
         if raised is not None:
             outcome = "blocked" if type(raised).__name__ in {
-                "BudgetExceeded", "DeadlineExceeded", "CheckpointCommitError",
+                "BudgetExceeded", "DeadlineExceeded", "CheckpointCommitError", "CostControlStop",
             } else "failed"
-            terminal = {"error_type": type(raised).__name__}
+            terminal = {"error_type": type(raised).__name__, **(
+                {"cost_decision": raised.decision.model_dump(mode="json")}
+                if isinstance(raised, cost_runtime.CostControlStop) else {})}
         else:
             outcome = self._requested_outcome or "interrupted"
             terminal = self._terminal or (
@@ -2637,6 +2734,11 @@ class HarnessExecution:
             0.0,
             float(snapshot.get("active_time_seconds", 0)) - self._active_time_before,
         )
+        revision = harness_store.get_current_revision(self.identity.task_id)
+        if cost_control_enabled(revision["manifest"]):
+            measured = cost_store.attempt_usage(self.identity.safe_record())
+            active_seconds, usage, usage_complete = (measured["active_time_seconds"],
+                measured["usage"], measured["usage_complete"])
         work = harness_store.get_work_item(self.identity.work_item_id)
         local_revision = (
             outcome == "blocked" and terminal is not None
@@ -2666,7 +2768,8 @@ class HarnessExecution:
         outline_handback = (outcome == "blocked" and terminal is not None
             and terminal.get("reason_code") == "outline_named_revision_required"
             and work["work_key"] == "outline_review")
-        if (snapshot.get("resource_policy", {}).get("version") == "hy4-autonomy-v1"
+        if (not cost_control_enabled(revision["manifest"])
+                and snapshot.get("resource_policy", {}).get("version") == "hy4-autonomy-v1"
                 and (local_revision or final_handback or plan_handback)):
             pending = enrich_plan_snapshot(enrich_research_snapshot(
                 harness_store.get_runtime_snapshot(self.identity.task_id)))
@@ -2741,6 +2844,9 @@ def start_planned_attempt(
             raise harness_store.HarnessConflict(
                 "Attempt idempotency key was reused with different recovery input"
             )
+        from app.core import cost_legacy
+
+        cost_legacy.require_replay_binding(prior["attempt_id"], plan)
         return ExistingAttempt(prior)
 
     fresh = preview_recovery_plan(task_id, ledger_root=ledger_root)
@@ -2760,7 +2866,7 @@ def start_planned_attempt(
     budget = task["active_budget_run"]
     item = next(item for item in snapshot["work_items"] if item["work_item_id"] == work_item_id)
     assert isinstance(budget, dict)
-    root = ledger_root or (settings.data_dir / "harness-ledgers")
+    root = _execution_ledger_root(snapshot["revision"], ledger_root)
     path = _safe_ledger_path(root, task_id, str(budget["budget_run_id"]))
     ledger = HarnessLedger(
         path,
@@ -2794,6 +2900,8 @@ def start_planned_attempt(
             trace_run_id=trace_run_id,
             pid=None if defer_pid_registration else (pid if pid is not None else os.getpid()),
             allow_blocked=task.get("status") == "blocked",
+            resource_policy_hash=fresh.get("resource_policy_hash"),
+            cost_policy_handoff_hash=fresh.get("cost_policy_handoff_hash"),
         )
     if not attempt.get("created"):
         return ExistingAttempt(attempt)
@@ -2811,6 +2919,8 @@ def start_planned_attempt(
         ),
         trace_run_id=trace_run_id,
         recovery_plan_hash=str(fresh["plan_hash"]),
+        resource_policy_hash=fresh.get("resource_policy_hash"),
+        cost_policy_handoff_hash=fresh.get("cost_policy_handoff_hash"),
     )
     ledger_attempt = attempt
     ledger_attempt["work_item_kind"] = item["kind"]
@@ -2824,6 +2934,7 @@ def start_planned_attempt(
     )
 
 
+@task_policy
 def attach_harness_execution(
     payload: dict[str, Any], *, pid: int, ledger_root: Path,
 ) -> HarnessExecution:
@@ -2834,12 +2945,16 @@ def attach_harness_execution(
         raise RecoveryPlanError("Unsupported Harness handoff payload")
     plan = payload["plan"]
     if (not isinstance(plan, dict) or plan.get("plan_hash")
-            != digest({key: value for key, value in plan.items() if key != "plan_hash"})):
+            != _plan_digest(plan)):
         raise RecoveryPlanError("Handoff recovery plan fingerprint changed")
     attempt = harness_store.require_attached_attempt(
         attempt_id=payload["attempt_id"], owner_token=payload["owner_token"], pid=pid)
     snapshot = enrich_plan_snapshot(enrich_research_snapshot(
         harness_store.get_runtime_snapshot(attempt["task_id"])))
+    from app.core import cost_legacy
+
+    cost_legacy.require_binding(snapshot["revision"], plan)
+    cost_legacy.require_replay_binding(attempt["attempt_id"], plan)
     task = snapshot["task"]
     budget = task["active_budget_run"]
     if (not _contract_is_valid(task, snapshot["revision"])
@@ -2874,20 +2989,28 @@ def attach_harness_execution(
     if work_plan is None or work_plan["decision"] not in {"revise", "review_only"}:
         raise RecoveryPlanError("Handoff WorkItem was not authorized for execution")
     ledger = HarnessLedger(
-        _safe_ledger_path(ledger_root, attempt["task_id"], attempt["budget_run_id"]),
+        _safe_ledger_path(_execution_ledger_root(snapshot["revision"], ledger_root),
+                          attempt["task_id"], attempt["budget_run_id"]),
         task_id=attempt["task_id"], budget_run_id=attempt["budget_run_id"],
         revision_id=attempt["revision_id"], work_item_id=attempt["work_item_id"],
         active_time_limit_seconds=budget["active_time_limit_seconds"])
-    if (ledger.data["active_time_seconds"] != plan["budget_time_used_seconds"]
-            or any(item.get("status") == "started" for collection in
-                   (ledger.data["attempts"], ledger.data["tool_actions"]) for item in collection)):
+    if not cost_control_enabled(snapshot["revision"]["manifest"]) and (
+        ledger.data["active_time_seconds"] != plan["budget_time_used_seconds"]
+        or any(
+            item.get("status") == "started"
+            for collection in (ledger.data["attempts"], ledger.data["tool_actions"])
+            for item in collection
+        )
+    ):
         raise RecoveryPlanError("Handoff shared ledger has unresolved or changed usage")
     identity = HarnessExecutionIdentity(
         task_id=attempt["task_id"], revision_id=attempt["revision_id"],
         work_item_id=attempt["work_item_id"], budget_run_id=attempt["budget_run_id"],
         attempt_id=attempt["attempt_id"], owner_epoch=attempt["owner_epoch"],
         action_id=attempt["action_id"], trace_run_id=attempt["trace_run_id"],
-        recovery_plan_hash=plan["plan_hash"])
+        recovery_plan_hash=plan["plan_hash"],
+        resource_policy_hash=plan.get("resource_policy_hash"),
+        cost_policy_handoff_hash=plan.get("cost_policy_handoff_hash"))
     attempt["work_item_kind"] = work_plan["kind"]
     return HarnessExecution(attempt=attempt, owner_token=payload["owner_token"], ledger=ledger,
         identity=identity, active_time_before=float(ledger.data["active_time_seconds"]),
@@ -3085,6 +3208,24 @@ def reconcile_interrupted_harness_attempt(
             or type(attempt["pid"]) is not int):
         raise harness_store.HarnessOwnerLost("Interrupted worker no longer owns this Task")
     require_worker_dead()
+    if snapshot["revision"]["resource_execution_policy"]["resource_policy"] == COST_CONTROL:
+        binding = {key: attempt[key] for key in (
+            "task_id", "revision_id", "work_item_id", "budget_run_id", "owner_epoch")}
+        binding["worker_attempt_id"] = attempt_id
+        from app.core import cost_legacy
+
+        binding.update(cost_legacy.policy_binding(snapshot["revision"]))
+        with cost_store.transaction("recover_task_attempt") as db:
+            cost_store.recover_requests(
+                "task:" + task_id, binding=binding, expected_pid=attempt["pid"],
+                require_stopped=require_worker_dead, connection=db)
+            measured = cost_store.attempt_usage(binding, connection=db)
+            return harness_store.settle_interrupted_attempt(
+                task_id=task_id, attempt_id=attempt_id,
+                expected_owner_epoch=expected_owner_epoch, expected_pid=attempt["pid"],
+                active_time_seconds=measured["active_time_seconds"], usage=measured["usage"],
+                usage_complete=measured["usage_complete"], source_hash=measured["source_hash"],
+                before_commit=require_worker_dead, connection=db)
     root = ledger_root or settings.data_dir / "harness-ledgers"
     path = _safe_ledger_path(root, task_id, attempt["budget_run_id"])
     with artifact_lock(path):
@@ -3440,7 +3581,7 @@ def authorize_new_budget_from_plan(
     task_id = str(plan.get("task_id", ""))
     if not task_id:
         raise RecoveryPlanError("recovery plan has no Task identity")
-    if plan.get("plan_hash") != digest({k: v for k, v in plan.items() if k != "plan_hash"}):
+    if plan.get("plan_hash") != _plan_digest(plan):
         raise RecoveryPlanError("recovery plan fingerprint changed")
     prior = harness_store.get_budget_run_by_idempotency_key(task_id, idempotency_key)
     if prior is not None:
@@ -3486,7 +3627,7 @@ def create_new_revision_from_plan(
     task_id = str(plan.get("task_id", ""))
     if not task_id:
         raise RecoveryPlanError("recovery plan has no Task identity")
-    if plan.get("plan_hash") != digest({k: v for k, v in plan.items() if k != "plan_hash"}):
+    if plan.get("plan_hash") != _plan_digest(plan):
         raise RecoveryPlanError("recovery plan fingerprint changed")
     try:
         require_approved_contract(contract)

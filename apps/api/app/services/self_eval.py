@@ -68,6 +68,19 @@ def _judge(question: str, answer: str, materials: str) -> dict[str, Any]:
     }
 
 
+def selection_for(
+    question: str, answer: str, tool_calls: list[dict[str, Any]], materials: str, *,
+    guard_violations: list[str] | None = None, context: str = "", status: str = "succeeded",
+) -> str | None:
+    """Pure decision, shared by the foreground obligation and background judge."""
+    if status != "succeeded" or not answer.strip():
+        return None
+    if guard_violations or any(t.get("error") for t in tool_calls) or len(answer) > 200:
+        return "risk"
+    return ("sample" if int(digest([question, answer, materials, context])[:8], 16) % 5 == 0
+            else None)
+
+
 def evaluate_answer(
     question: str,
     answer: str,
@@ -91,19 +104,11 @@ def evaluate_answer(
             "skip_reason": "incomplete_execution",
             "reason": "执行未完成或没有答案",
         }
-    # 不能让假引用、失败工具或一行免责声明绕过裁判。
-    high_risk = bool(
-        guard_violations or any(t.get("error") for t in tool_calls) or len(answer) > 200
-    )
-    sample = int(digest([question, answer, materials, context])[:8], 16) % 5 == 0
-    selection = "risk" if high_risk else "sample"
-    if not high_risk and not sample:
-        return {
-            **base,
-            "verdict": "skipped",
-            "skip_reason": "not_sampled",
-            "reason": "非高风险,未命中固定 20% 抽样",
-        }
+    selection = selection_for(question, answer, tool_calls, materials,
+                              guard_violations=guard_violations, context=context, status=status)
+    if selection is None:
+        return {**base, "verdict": "skipped", "skip_reason": "not_sampled",
+                "reason": "非高风险,未命中固定 20% 抽样"}
     # 仅把实际返回且未报错的资料作为工具证据,不能把「调了工具」当作有据。
     evidence = [materials, context]
     evidence.extend(

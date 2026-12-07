@@ -186,6 +186,9 @@ def _apply_outline_contract(course: dict[str, Any], framework: dict[str, Any],
 def _on_cancel(signum: int, _frame: Any) -> None:
     """SIGTERM → 保留任务绑定的恢复产物并置 cancelled。"""
     target = sys.argv[2]
+    from app.services.cost_legacy_jobs import cancel as cancel_cost_job
+
+    cancel_cost_job(sys.argv[1], target, _action_id())
     # 保留绑定骨架与规划,取消不再按全库同名课删除产物。
     set_status(target, "cancelled", "手动取消", action_id=_action_id())
     print("CANCELLED: 手动取消")
@@ -193,8 +196,11 @@ def _on_cancel(signum: int, _frame: Any) -> None:
 
 
 def _run() -> str:
+    from app.services.cost_legacy_jobs import block_if_required
+
     token = set_job_context(sys.argv[1], sys.argv[2], _action_id())
     try:
+        block_if_required(sys.argv[1], sys.argv[2], _action_id())
         return _run_task()
     finally:
         reset_job_context(token)
@@ -422,6 +428,8 @@ def _run_task() -> str:
 
 
 def _main() -> int:
+    from app.core.cost_runtime import CostControlStop
+
     if _HARNESS_PAYLOAD is not None:
         replay_context = None
         replay_path = os.environ.get("H8_SOURCE_REPLAY_PATH")
@@ -458,6 +466,10 @@ def _main() -> int:
                 return 0 if task["status"] == "ready_to_preview" or paused else 1
             print("HARNESS_STEP: " + str(settled["status"]))
             return 0 if settled["status"] == "succeeded" else 1
+        except CostControlStop as error:
+            print("HARNESS_COST_STOP: " + json.dumps(
+                error.decision.model_dump(mode="json"), ensure_ascii=False, sort_keys=True))
+            return 1
         except Exception as error:  # noqa: BLE001 worker diagnostics must omit pipe capabilities
             print("HARNESS_STEP_FAILED: " + type(error).__name__)
             import traceback
@@ -472,6 +484,19 @@ def _main() -> int:
     try:
         try:
             detail = _run()
+        except CostControlStop as error:
+            from app.core.job_events import events_for, record_event
+
+            detail = json.dumps({"cost_decision": error.decision.model_dump(mode="json")},
+                                ensure_ascii=False, sort_keys=True)
+            events = events_for(sys.argv[1], sys.argv[2])
+            current = next((event for event in reversed(events)
+                            if event["action_id"] == action_id), None)
+            record_event(sys.argv[1], sys.argv[2], current["stage"] if current else "cost",
+                         "blocked", detail, action_id=action_id)
+            set_status(sys.argv[2], "blocked", "成本控制暂停；查看费用决定", action_id=action_id)
+            print("COST_STOP: " + detail)
+            return 1
         except Exception as e:  # noqa: BLE001 后台任务异常必须落状态
             from app.core.job_events import events_for, record_event
             from app.core.llm import describe_call_error

@@ -12,9 +12,10 @@ from typing import Any
 from app.core import harness_store as store
 from app.core.artifacts import atomic_json, file_hash
 from app.core.call_budget import HarnessExecutionIdentity
-from app.core.harness_resources import review_progress
+from app.core.harness_resources import cost_control_enabled, review_progress
 from app.core.trace import digest
 from app.schemas.outline_harness import OutlineReviewItem, SystemOutline
+from app.services import research_cost
 from app.services.harness_outline_research import requirements
 
 VERSION = "outline-independent-review-v1"
@@ -42,6 +43,7 @@ def policy_hash() -> str:
                     "core/harness_outline_store.py",
                     "core/react.py",
                     "services/curriculum_learning.py",
+                    "services/research_cost.py", "core/cost_business.py",
                 )
             },
         }
@@ -338,10 +340,13 @@ def verify_checkpoint(
         or context["inputs"]["intent_hash"] != digest(revision["manifest"]["outline_intent"])
         or not store._is_sha256(binding.get("policy_hash"))
         or type(state.get("turns")) is not int
-        or not 0 <= state["turns"] <= state["turn_limit"]
+        or state["turns"] < 0
+        or (not cost_control_enabled(revision["manifest"])
+            and state["turns"] > state["turn_limit"])
         or state.get("outline_hash") != (digest(state["outline"]) if state.get("outline") else None)
     ):
         raise store.HarnessValidationError("outline checkpoint identity/state changed")
+    research_cost.bind(state, revision["manifest"], restored=True)
     if state.get("outline"):
         validate_outline(state["outline"], context["inputs"])
 
@@ -352,6 +357,11 @@ def feedback_handoff(
     """Admit only a real user's exact rejection root or its attributable descendants."""
     if latest is None:
         return None
+    from app.core import cost_checkpoint
+
+    resource = cost_checkpoint.compatibility(work, snapshot["revision"], latest, policy_hash())
+    if resource is not None:
+        return {"resource_handoff": "explicit", **resource["marker"]}
     from app.services.outline_provenance import handoff
 
     provenance_marker = handoff(snapshot, work, latest)
@@ -393,7 +403,9 @@ def feedback_handoff(
         state, prior = latest["envelope"]["state"], original["state"]
         if (binding["policy_hash"] != target_policy or marker != expected_marker
                 or state["turn_limit"] != prior["turn_limit"]
-                or not prior["turns"] <= state["turns"] <= state["turn_limit"]):
+                or state["turns"] < prior["turns"]
+                or (not cost_control_enabled(snapshot["revision"]["manifest"])
+                    and state["turns"] > state["turn_limit"])):
             raise ValueError("outline user feedback descendant changed policy or counters")
     return expected_marker
 
@@ -427,6 +439,12 @@ def stage_state(
             "stagnant_turns": 0,
         }
     )
+    from app.core import cost_checkpoint
+
+    if latest is not None:
+        projected = cost_checkpoint.project_state(latest, snapshot["revision"], work, policy_hash())
+        if projected is not None:
+            state = projected
     from app.services.outline_provenance import boundary
 
     input_boundary = boundary(snapshot["task"]["task_id"], work["work_item_id"])
@@ -434,12 +452,56 @@ def stage_state(
         state["provenance_input_boundary"] = input_boundary
         state["input_stagnant_turns"] = 0
     state["user_feedback"] = store.read_system_outline_feedback(snapshot["task"]["task_id"])
+    manifest = snapshot["revision"]["manifest"]
+    research_cost.bind(state, manifest, restored=bool(latest))
     if work["work_key"] == "outline_compose":
         reviewer = next(w for w in snapshot["work_items"] if w["work_key"] == "outline_review")
         prior = store.read_latest_checkpoint(reviewer["work_item_id"])
         if prior and prior["envelope"]["state"].get("findings"):
             state["findings"] = prior["envelope"]["state"]["findings"]
             state["issues"] = [f["field"] + ":" + f["repair_action"] for f in state["findings"]]
+        if cost_control_enabled(manifest) and prior:
+            reviewer_state = prior["envelope"]["state"]
+            candidate_ref = reviewer.get("review_report_ref")
+            candidate_hash = reviewer.get("review_report_hash")
+            report = (
+                json.loads(store._verify_artifact(candidate_ref, candidate_hash))
+                if candidate_ref and candidate_hash
+                else reviewer_state.get("cost_review_report")
+            )
+            if report:
+                producer_hash = report["candidate_hash"]
+                producer_ref = reviewer_state.get("cost_review_candidate_ref")
+                # Durable report includes an exact candidate artifact reference.
+                if not producer_ref:
+                    producer_ref = report.get("cost_candidate_ref")
+                if not producer_ref:
+                    raise ValueError("complete outline review candidate reference required")
+                artifact = json.loads(store._verify_artifact(producer_ref, producer_hash))
+                if digest(artifact["outline"]) == state.get("outline_hash"):
+                    research_cost.outline_record(
+                        state,
+                        {
+                            "task_id": snapshot["task"]["task_id"],
+                            "revision_id": snapshot["revision"]["revision_id"],
+                        },
+                        {"inputs": artifact["inputs"]},
+                        report,
+                        artifact,
+                        producer_hash,
+                        {
+                            "kind": "outline-independent-review",
+                            "checkpoint": {
+                                k: prior[k]
+                                for k in ("checkpoint_id", "artifact_ref", "artifact_hash")
+                            },
+                        },
+                    )
+    if cost_control_enabled(manifest):
+        research_cost.outline_user_feedback(state,
+            {"task_id": snapshot["task"]["task_id"],
+             "revision_id": snapshot["revision"]["revision_id"]},
+            {"inputs": accepted_inputs(snapshot["task"]["task_id"])})
     state["recalled_lessons"] = recall(agent=work["work_key"])
     return state
 
@@ -455,6 +517,12 @@ def request_projection(snapshot: dict[str, Any], work: dict[str, Any]) -> dict[s
         return {"mode": "waiting_for_research", "request_hash": None}
     state = stage_state(snapshot, work, store.read_latest_checkpoint(work["work_item_id"]))
     if work["work_key"] == "outline_compose":
+        if cost_control_enabled(snapshot["revision"]["manifest"]):
+            admission = research_cost.outline_decision(state)
+            if not admission["allowed"]:
+                return {"mode": "business_wait", "request_hash": None,
+                        "blocking_reason": admission["reason_code"],
+                        "continuation": admission}
         state["turns"] += 1
         request = author_request(state, accepted_inputs(snapshot["task"]["task_id"]))
     else:
@@ -490,6 +558,8 @@ class OutlineCheckpoint:
         self.request_verified = False
         self.policy = policy_hash()
         revision = store.get_current_revision(identity.task_id)
+        self.manifest = revision["manifest"]
+        self.cost_enabled = cost_control_enabled(self.manifest)
         work = store.get_work_item(identity.work_item_id)
         self.role = work["work_key"]
         self.inputs = accepted_inputs(identity.task_id)
@@ -514,9 +584,14 @@ class OutlineCheckpoint:
         snapshot = store.get_runtime_snapshot(identity.task_id)
         marker = feedback_handoff(snapshot, work, latest)
         if marker:
-            self.binding["provenance_handoff" if "correction_id" in marker
-                         else "user_feedback_handoff"] = marker
+            if marker.get("resource_handoff") == "explicit":
+                self.binding["resource_policy_handoff"] = {
+                    key: value for key, value in marker.items() if key != "resource_handoff"}
+            else:
+                self.binding["provenance_handoff" if "correction_id" in marker
+                             else "user_feedback_handoff"] = marker
         self.state = stage_state(snapshot, work, latest)
+        self._cost_previous = copy.deepcopy(self.state)
         if latest and latest["envelope"]["context"] != self.context:
             self.state.setdefault("input_history", []).append(latest["envelope"]["context"])
 
@@ -526,6 +601,10 @@ class OutlineCheckpoint:
         )
         if policy_hash() != self.policy:
             raise ValueError("outline source changed during execution")
+        from app.core import cost_checkpoint
+
+        cost_checkpoint.guard(store.get_current_revision(self.identity.task_id),
+                              store.get_work_item(self.identity.work_item_id), self.binding)
         if self.binding.get("provenance_handoff"):
             from app.services.outline_provenance import handoff
             snapshot = store.get_runtime_snapshot(self.identity.task_id)
@@ -552,6 +631,7 @@ class OutlineCheckpoint:
     def persist(self) -> None:
         self.guard()
         work = store.get_work_item(self.identity.work_item_id)
+        research_cost.validate(self.state, self._cost_previous)
         envelope = {
             "schema_version": 1,
             "kind": work["kind"],
@@ -574,6 +654,7 @@ class OutlineCheckpoint:
             expected_latest_checkpoint_id=self.latest_id,
         )
         self.latest_id = saved["checkpoint_id"]
+        self._cost_previous = copy.deepcopy(self.state)
 
 
 def enrich(snapshot: dict[str, Any]) -> dict[str, Any]:
@@ -591,10 +672,13 @@ def enrich(snapshot: dict[str, Any]) -> dict[str, Any]:
             projection = {"mode": "invalid_checkpoint", "request_hash": None}
             work["checkpoint_reason"] = "outline_checkpoint_invalid"
         budget = snapshot["task"]["active_budget_run"]
-        if projection.get("mode") == "model" and (
+        if (not cost_control_enabled(snapshot["revision"]["manifest"])
+                and projection.get("mode") == "model") and (
             budget["active_time_limit_seconds"] - budget["used"].get("active_time_seconds", 0) < 300
         ):
             projection["blocking_reason"] = "outline_next_request_time_insufficient"
+        if projection.get("blocking_reason"):
+            work["checkpoint_reason"] = projection["blocking_reason"]
         work["local_resources"] = projection
         work["outline_request_hash"] = projection["request_hash"]
         if work.get("checkpoint"):
@@ -608,7 +692,8 @@ def enrich(snapshot: dict[str, Any]) -> dict[str, Any]:
                 if checkpoint and work["work_key"] == "outline_compose":
                     from app.services.outline_provenance import no_progress
                     state = stage_state(snapshot, work, checkpoint)
-                    if state["turns"] >= state["turn_limit"]:
+                    if (not cost_control_enabled(snapshot["revision"]["manifest"])
+                            and state["turns"] >= state["turn_limit"]):
                         work["checkpoint_reason"] = "outline_author_turns_exhausted"
                     if no_progress(state) >= 2:
                         work["checkpoint_reason"] = "outline_no_progress"

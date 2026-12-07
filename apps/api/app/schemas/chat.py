@@ -13,6 +13,7 @@ class ChatMessage(BaseModel):
 
 
 class ChatRequest(BaseModel):
+    request_id: str | None = Field(default=None, min_length=1, max_length=200)
     course_id: str  # 课件 id,如 "harness-01"
     current_page: str | None = None  # 学员当前页 id,回答可贴着进度
     question: str = Field(min_length=1, max_length=2000)
@@ -22,6 +23,7 @@ class ChatRequest(BaseModel):
 
 
 class GradeRequest(BaseModel):
+    request_id: str | None = Field(default=None, min_length=1, max_length=200)
     course_id: str
     page_id: str
     answer: str = Field(min_length=1, max_length=2000)
@@ -71,6 +73,7 @@ class SessionListResponse(BaseModel):
 
 class SessionDetailResponse(BaseModel):
     turns: list[SessionTurn]
+    cost_scope_key: str | None = None
 
 
 class SessionCreateResponse(BaseModel):

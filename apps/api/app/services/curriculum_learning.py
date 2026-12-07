@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import time
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Any
 
@@ -13,6 +14,8 @@ from app.core import harness_store as store
 from app.core.artifacts import atomic_json, file_hash
 from app.core.call_budget import call_stage, current_harness_context, model_usage_complete
 from app.core.config import settings
+from app.core.cost_runtime import cost_step, work_key
+from app.core.harness_resources import cost_control_enabled
 from app.core.lessons import list_lessons, propose_lesson
 from app.core.llm import get_llm_client
 from app.core.trace import digest
@@ -111,7 +114,7 @@ def _write_once(path: Path, value: dict[str, Any], guard: Any) -> str:
 
 def finish(cp: Any, *, outcome: str, failure_code: str | None,
            admission: dict[str, Any], allow_model: bool = True) -> None:
-    """Call before owner settlement; reflection never changes the original business result."""
+    """Archive before settlement; authoritative cost stops propagate to the caller."""
     if outcome == "succeeded":
         # Acceptance closes the writable WorkItem. Archive its sealed facts after settlement.
         return
@@ -156,17 +159,30 @@ def finish(cp: Any, *, outcome: str, failure_code: str | None,
             "applies_when": f"{agent}停止码为{failure_code}",
             "not_applicable_when": "取消、资源或上游故障不直接证明研究能力不足"}
         reflection["status"] = "facts_only"
-        remaining = context.remaining_seconds()
-        used = sum(row.get("kind") == "model" for row in context.ledger.data["attempts"])
-        policy = context.ledger.data.get("resource_policy", {})
-        limit = policy.get("model_attempts", policy.get("max_model_attempts", 360))
-        safe = (allow_model and remaining > 20 and used < limit
-                and failure_code not in {"shared_resource_exhausted", "upstream_unavailable",
-                                         "cancelled", "unknown"})
+        excluded = {"shared_resource_exhausted", "upstream_unavailable", "cancelled", "unknown"}
+        if cost_control_enabled():
+            # The file ledger is an audit trail; SQLite admits this actual request.
+            remaining = 60.0
+            safe = allow_model and failure_code not in excluded
+        else:
+            remaining = context.remaining_seconds()
+            used = sum(row.get("kind") == "model" for row in context.ledger.data["attempts"])
+            policy = context.ledger.data.get("resource_policy", {})
+            limit = policy.get("model_attempts", policy.get("max_model_attempts", 360))
+            safe = (allow_model and remaining > 20 and used < limit
+                    and failure_code not in excluded)
         if safe:
+            if cost_control_enabled():
+                state["cost_reflection"] = {"status": "pending", "episode_hash": episode_hash,
+                                            "attempt_id": cp.identity.attempt_id}
+                cp.persist()
             try:
                 timeout = min(45.0, remaining - 15)
-                with call_stage(agent + "_reflection"):
+                with (
+                    call_stage(agent + "_reflection"),
+                    cost_step(work_key() + ":reflection", evidence={"episode_hash": episode_hash})
+                    if cost_control_enabled() else nullcontext(),
+                ):
                     response = get_llm_client(primary_only=True).with_options(
                         max_retries=0, timeout=timeout).messages.create(
                             model="workbuddy/hy4flash-free", max_tokens=4096,
@@ -188,6 +204,8 @@ def finish(cp: Any, *, outcome: str, failure_code: str | None,
                 reflection.update(status="generated", response_hash=digest(raw))
             except Exception as exc:
                 reflection.update(status="facts_only", diagnostic=type(exc).__name__)
+            if cost_control_enabled():
+                state["cost_reflection"]["status"] = "done"
         else:
             reflection["diagnostic"] = "resource_or_execution_boundary_no_model"
         correction = validate_outline_next_action(

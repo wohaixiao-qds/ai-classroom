@@ -156,6 +156,12 @@ def section_revision_checkpoint(
     content_failed = work.get("semantic_verdict") in {"partial", "unsupported", "uncertain"}
     if not gate_failed and not content_failed:
         return checkpoint
+    from app.core.harness_resources import cost_control_enabled
+
+    if cost_control_enabled(inputs["snapshot"]["revision"]["manifest"]):
+        from app.services.harness_section_cost import project_revision_checkpoint
+
+        return project_revision_checkpoint(checkpoint, inputs, work)
     state = copy.deepcopy(checkpoint)
     rejected = state.get("candidate_section")
     if rejected is None:
@@ -205,12 +211,20 @@ def _section_autonomy(state: dict[str, Any], inputs: dict[str, Any],
     from app.core.call_budget import CallBudget, current_harness_context, prep_local_budget_path
     from app.core.harness_resources import (
         continuation_decision,
+        cost_control_enabled,
         downstream_reserve,
         shared_capacity,
     )
     from app.core.prep_state import stop
     from app.services.harness_runtime import _load_ledger_snapshot
 
+    if cost_control_enabled(inputs["snapshot"]["revision"]["manifest"]):
+        from app.agent.prep import _cost_prep_decision
+
+        sid = inputs["planned"]["id"]
+        state["runtime"]["cost_decision"] = _cost_prep_decision(
+            state["runtime"], f"section:{sid}")
+        return state
     runtime = state["runtime"]
     autonomy = runtime.get("autonomy")
     if not autonomy:

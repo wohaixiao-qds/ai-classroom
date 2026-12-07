@@ -12,14 +12,21 @@
 from __future__ import annotations
 
 import json
+import os
 import re
+import tempfile
+from collections.abc import Generator
+from contextlib import closing
 from pathlib import Path
 from typing import Any
 
 from app.core.config import settings
+from app.core.cost_runtime import CostControlStop, controlled, suspend_activity
 from app.core.learning_store import grade_history
 from app.core.llm import get_llm_client
 from app.core.memory import list_sessions, session_history
+from app.core.trace import digest
+from app.services.cost_execution import Operation, begin, known_operation
 from app.services.course_reader import load_course
 
 # ---------- 收集:三源会话事实 ----------
@@ -211,17 +218,9 @@ _APPEND_PROMPT = """你是笔记整理员。学员已有笔记《{title}》,今�
 """
 
 
-def draft_events(course_id: str, feedback: str = ""):
-    """沉淀草稿生成器:collect→distill→done 三阶段;异常翻转为 error 事件。
-    feedback=学员对上一版草稿的修改要求(重蒸时带,注入蒸馏 prompt)。"""
-    try:
-        yield {"stage": "collect"}
-        yield from _draft_events_inner(course_id, feedback)
-    except Exception as e:  # noqa: BLE001
-        yield {"stage": "error", "message": str(e)[:200]}
-
-
-def _draft_events_inner(course_id: str, feedback: str = ""):
+def _draft_events_inner(
+    course_id: str, feedback: str = ""
+) -> Generator[dict[str, Any], None, None]:
     """build_draft 的流式生成器版:yield 进度事件,末尾 yield 草稿(dict)。"""
     import time
 
@@ -234,6 +233,7 @@ def _draft_events_inner(course_id: str, feedback: str = ""):
     today = time.strftime("%Y-%m-%d")
 
     existing = _existing_note(title)
+    existing_text = existing.read_text(encoding="utf-8") if existing else None
     course_txt = _render_course(course)
     dialogs = _render_dialogs(course_id)
     grades = _render_grades(course_id)
@@ -242,7 +242,7 @@ def _draft_events_inner(course_id: str, feedback: str = ""):
     if existing:
         prompt = _APPEND_PROMPT.format(
             title=title,
-            existing=existing.read_text(encoding="utf-8")[:4000],
+            existing=(existing_text or "")[:4000],
             course=course_txt[:8000],
             dialogs=dialogs[:3000],
             grades=grades[:1500],
@@ -265,6 +265,9 @@ def _draft_events_inner(course_id: str, feedback: str = ""):
         )
         note_path = d / f"{title}.md"
         mode = "new" if found else "new-root"
+
+    todo = _todo_edit(course["title"])
+    basis = _apply_basis(note_path, existing_text, todo)
 
     # 重蒸反馈(2026-11-19):学员看过上一版草稿后的修改要求,非空时注入——
     # 「重新生成」不再是纯重掷骰子,意见直达蒸馏 prompt
@@ -303,12 +306,13 @@ def _draft_events_inner(course_id: str, feedback: str = ""):
             "title": title,
             "note_path": str(note_path),
             "content": content,
-            "todo_edit": _todo_edit(course["title"]),
+            "todo_edit": todo,
+            "_basis_targets": basis,
         },
     }
 
 
-def build_draft(course_id: str) -> dict[str, Any]:
+def _build_draft_inner(course_id: str) -> dict[str, Any]:
     """生成写回草稿(不落盘)。返回 {mode, note_path, content, todo_edit}。"""
     import time
 
@@ -322,6 +326,7 @@ def build_draft(course_id: str) -> dict[str, Any]:
     today = time.strftime("%Y-%m-%d")
 
     existing = _existing_note(title)
+    existing_text = existing.read_text(encoding="utf-8") if existing else None
     course_txt = _render_course(course)
     dialogs = _render_dialogs(course_id)
     grades = _render_grades(course_id)
@@ -332,7 +337,7 @@ def build_draft(course_id: str) -> dict[str, Any]:
     if existing:
         prompt = _APPEND_PROMPT.format(
             title=title,
-            existing=existing.read_text(encoding="utf-8")[:4000],
+            existing=(existing_text or "")[:4000],
             course=course_txt[:8000],
             dialogs=dialogs[:3000],
             grades=grades[:1500],
@@ -356,6 +361,9 @@ def build_draft(course_id: str) -> dict[str, Any]:
         note_path = d / f"{title}.md"
         mode = "new" if found else "new-root"
 
+    todo = _todo_edit(course["title"])
+    basis = _apply_basis(note_path, existing_text, todo)
+
     resp = client.messages.create(
         model=settings.llm_model,
         max_tokens=32768,  # 5.3 思考马拉松:16384 曾被全烧光零文本(官方上限 128K)
@@ -376,7 +384,8 @@ def build_draft(course_id: str) -> dict[str, Any]:
         "title": title,
         "note_path": str(note_path),
         "content": content,
-        "todo_edit": _todo_edit(course["title"]),
+        "todo_edit": todo,
+        "_basis_targets": basis,
     }
 
 
@@ -400,12 +409,13 @@ _RECHECK_PROMPT = """你是笔记审校员。学员有一篇已学的笔记,现�
 """
 
 
-def build_recheck(note_rel: str, material_path: str) -> dict[str, Any]:
+def _build_recheck_inner(note_rel: str, material_path: str) -> dict[str, Any]:
     """外证增补:已有笔记 + 最新调研材料 → 末尾日期块草稿(不落盘,确认闸后追加)。"""
     import time
 
     note_path = settings.kb_dir / note_rel
     note_text = note_path.read_text(encoding="utf-8")
+    basis = _apply_basis(note_path, note_text, None)
     material = json.loads(Path(material_path).read_text(encoding="utf-8"))
 
     src_lines = "\n".join(
@@ -441,10 +451,11 @@ def build_recheck(note_rel: str, material_path: str) -> dict[str, Any]:
         )
     if content.startswith("```"):
         content = content.strip("`").removeprefix("markdown").strip()
-    return {"mode": "append", "note_path": str(note_path), "content": content, "todo_edit": None}
+    return {"mode": "append", "note_path": str(note_path), "content": content,
+            "todo_edit": None, "_basis_targets": basis}
 
 
-def apply_draft(draft: dict[str, Any]) -> None:
+def _legacy_apply_draft(draft: dict[str, Any]) -> None:
     """确认后执行写回:新笔记 / 追加块 / 待探勾选。只这三种动作,别的不碰。"""
     p = Path(draft["note_path"])
     if draft["mode"] == "append":
@@ -460,6 +471,223 @@ def apply_draft(draft: dict[str, Any]) -> None:
         )
 
 
+
+def known_draft(course_id: str, request_id: str | None,
+                *, feedback: str = "") -> Operation | None:
+    """Read the original receipt before evaluating the course's current ready Gate."""
+    return known_operation(
+        kind="job", identity="notes:" + course_id, name="note_draft",
+        request_id=request_id, client_inputs={"course_id": course_id, "feedback": feedback},
+    )
+
+
+def prepare_draft(course_id: str, request_id: str | None,
+                  *, feedback: str = "") -> Operation:
+    inputs = {"course_id": course_id, "feedback": feedback}
+    return begin(kind="job", identity="notes:" + course_id, name="note_draft",
+                 request_id=request_id, inputs=inputs,
+                 input_ref={"course_id": course_id}, client_inputs=inputs)
+
+
+def _source_hash(course_id: str) -> str:
+    return digest({"course": _course_of(course_id), "dialogs": _render_dialogs(course_id),
+                   "grades": _render_grades(course_id)})
+
+
+def _target(path: Path) -> Path:
+    path = path.resolve()
+    if not path.is_relative_to(settings.kb_dir.resolve()):
+        raise ValueError("笔记目标必须位于知识库内")
+    return path
+
+
+def _apply_basis(note: Path, before: str | None,
+                 todo: tuple[Path, str, str] | None) -> dict[str, str | None]:
+    """Capture the exact files used by the prompt before dispatching the model."""
+    target = _target(note)
+    actual = target.read_text(encoding="utf-8") if target.exists() else None
+    if actual != before:
+        raise ValueError("目标笔记已变更，请重新生成草稿")
+    basis = {str(target): before}
+    if todo:
+        path, old, _new = todo
+        path = _target(path)
+        if path == target:
+            raise ValueError("笔记和待探条目不能指向同一文件")
+        text = path.read_text(encoding="utf-8")
+        if old not in text:
+            raise ValueError("待探条目已变更，请重新生成草稿")
+        basis[str(path)] = text
+    return basis
+
+
+def _saved_draft(draft: dict[str, Any], operation: Operation) -> dict[str, Any]:
+    """Persist the exact preview plus deterministic, optimistic file changes."""
+    value = dict(draft)
+    target = _target(Path(value["note_path"]))
+    basis = value.pop("_basis_targets")
+    for filename, expected in basis.items():
+        path = _target(Path(filename))
+        actual = path.read_text(encoding="utf-8") if path.exists() else None
+        if actual != expected:
+            raise ValueError("笔记或待探条目已变更，请重新生成草稿")
+    before = basis[str(target)]
+    after = ((before or "") + "\n\n" + value["content"] + "\n"
+             if value["mode"] == "append" else value["content"] + "\n")
+    changes = [{"path": str(target), "before_hash": digest(before), "after": after}]
+    todo = value.get("todo_edit")
+    if todo:
+        todo_path, old, new = todo
+        todo_path = _target(Path(todo_path))
+        todo_before = basis[str(todo_path)]
+        if not isinstance(todo_before, str):
+            raise ValueError("待探文件已不存在，请重新预览")
+        if old not in todo_before:
+            raise ValueError("待探条目已变更，请重新预览")
+        changes.append({"path": str(todo_path), "before_hash": digest(todo_before),
+                        "after": todo_before.replace(old, new, 1)})
+        value["todo_edit"] = [str(todo_path), old, new]
+    value["draft_hash"] = digest({key: value.get(key) for key in
+                                  ("mode", "title", "note_path", "content", "todo_edit")})
+    value["draft_id"] = operation.binding["operation_id"] if operation.binding else None
+    value["cost_scope_key"] = operation.binding["scope_key"] if operation.binding else None
+    value["_apply_targets"] = changes
+    return value
+
+
+def draft_events(course_id: str, feedback: str = "", *, request_id: str | None = None,
+                 operation: Operation | None = None) -> Generator[dict[str, Any], None, None]:
+    op = operation or prepare_draft(course_id, request_id, feedback=feedback)
+    try:
+        if op.replay:
+            yield {"stage": "done", "draft": op.cached()}
+            return
+        with op.execution():
+            before = _source_hash(course_id)
+            draft: dict[str, Any] | None = None
+            with closing(_draft_events_inner(course_id, feedback)) as events:
+                with suspend_activity():
+                    yield {"stage": "collect", "cost_scope_key": (
+                        op.binding["scope_key"] if op.binding else None)}
+                for event in events:
+                    if event.get("stage") == "done":
+                        draft = event["draft"]
+                        break
+                    with suspend_activity():
+                        yield event
+            if draft is None:
+                raise RuntimeError("笔记生成结束但没有草稿")
+            if _source_hash(course_id) != before:
+                raise ValueError("学习材料已有更新，请重新生成草稿")
+            saved = _saved_draft(draft, op)
+        op.finish(saved)
+        yield {"stage": "done", "draft": saved}
+    except CostControlStop as error:
+        op.failed(error)
+        raise
+    except GeneratorExit:
+        op.cancel()
+        raise
+    except Exception as error:
+        op.failed(error)
+        yield {"stage": "error", "message": str(error)[:200]}
+
+
+def build_draft(course_id: str, *, request_id: str | None = None) -> dict[str, Any]:
+    operation = prepare_draft(course_id, request_id)
+    if operation.replay:
+        return operation.cached()
+    try:
+        with operation.execution():
+            before = _source_hash(course_id)
+            draft = _build_draft_inner(course_id)
+            if _source_hash(course_id) != before:
+                raise ValueError("学习材料已有更新，请重新生成草稿")
+            saved = _saved_draft(draft, operation)
+        return operation.finish(saved)
+    except BaseException as error:
+        operation.failed(error)
+        raise
+
+
+def build_recheck(note_rel: str, material_path: str,
+                  *, request_id: str | None = None) -> dict[str, Any]:
+    target = _target(settings.kb_dir / note_rel)
+    material = Path(material_path).resolve()
+    operation = begin(kind="job", identity="note-recheck:" + digest(str(target)),
+                      name="note_recheck", request_id=request_id,
+                      inputs={"note": str(target), "material": str(material)},
+                      input_ref={"note_hash": digest(str(target))})
+    if operation.replay:
+        return operation.cached()
+    try:
+        with operation.execution():
+            before = digest([target.read_bytes().hex(), material.read_bytes().hex()])
+            draft = _build_recheck_inner(note_rel, material_path)
+            if digest([target.read_bytes().hex(), material.read_bytes().hex()]) != before:
+                raise ValueError("外证输入已变更，请重新生成草稿")
+            saved = _saved_draft(draft, operation)
+        return operation.finish(saved)
+    except BaseException as error:
+        operation.failed(error)
+        raise
+
+
+def read_saved_draft(course_id: str, draft_id: str, draft_hash: str) -> dict[str, Any]:
+    from app.core import harness_store
+    from app.core.harness_store import HarnessConflict
+
+    with harness_store._read_connection() as db:
+        row = db.execute(
+            "SELECT result_json,input_ref_json,status,operation FROM cost_operations "
+            "WHERE operation_id=? AND scope_key=?",
+            (draft_id, "job:notes:" + course_id),
+        ).fetchone()
+        if not row or row["status"] != "succeeded" or row["operation"] != "note_draft":
+            raise HarnessConflict("草稿尚未成功保存，请重新打开预览")
+        value: dict[str, Any] = json.loads(row["result_json"])
+        if value.get("draft_id") != draft_id or value.get("draft_hash") != draft_hash:
+            raise HarnessConflict("确认的草稿版本已不匹配，请刷新预览")
+        return value
+
+
+def apply_draft(draft: dict[str, Any]) -> None:
+    """Apply a confirmed preview exactly once by comparing before/after file hashes."""
+    import fcntl
+
+    changes = draft.get("_apply_targets")
+    if not changes:
+        if controlled():
+            raise ValueError("统一成本政策需要已保存的草稿版本，请重新打开预览")
+        _legacy_apply_draft(draft)
+        return
+    lock_path = settings.data_dir / "note-apply.lock"
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    with lock_path.open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        pending: list[tuple[Path, str]] = []
+        for change in changes:
+            path = _target(Path(change["path"]))
+            actual = path.read_text(encoding="utf-8") if path.exists() else None
+            if digest(actual) == digest(change["after"]):
+                continue  # Includes recovery after file commit but before HTTP receipt.
+            if digest(actual) != change["before_hash"]:
+                raise ValueError("目标笔记已变更，请重新打开预览；未覆盖原编辑")
+            pending.append((path, change["after"]))
+        for path, text in pending:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent,
+                                             delete=False) as output:
+                temporary = Path(output.name)
+                try:
+                    output.write(text)
+                    output.flush()
+                    os.fsync(output.fileno())
+                    os.replace(temporary, path)
+                finally:
+                    if temporary.exists():
+                        temporary.unlink()
+
 if __name__ == "__main__":
     import argparse
 
@@ -468,21 +696,22 @@ if __name__ == "__main__":
     ap.add_argument("--recheck", metavar="NOTE", help="外证增补模式:vault 笔记相对路径")
     ap.add_argument("--material", help="外证材料 JSON 路径(--recheck 时必填)")
     ap.add_argument("--dry", action="store_true", help="只看草稿,不询问不落盘")
+    ap.add_argument("--request-id", help="同一生成请求重试时保留原编号")
     a = ap.parse_args()
 
     if a.recheck:
         if not a.material:
             ap.error("--recheck 需要同时给 --material <调研材料.json>")
-        d = build_recheck(a.recheck, a.material)
+        d = build_recheck(a.recheck, a.material, request_id=a.request_id)
     elif a.course_id:
-        d = build_draft(a.course_id)
+        d = build_draft(a.course_id, request_id=a.request_id)
     else:
         ap.error("给 course_id,或 --recheck NOTE --material MAT")
     print(f"模式:{'追加到已有笔记' if d['mode'] == 'append' else '新建笔记'}")
     print(f"落点:{d['note_path']}")
     if d["todo_edit"]:
         md, old, new = d["todo_edit"]
-        print(f"待探勾选({md.name}):\n  - {old.strip()}\n  + {new.strip()}")
+        print(f"待探勾选({Path(md).name}):\n  - {old.strip()}\n  + {new.strip()}")
     print("\n----- 草稿 -----\n")
     print(d["content"])
     print("\n----- 草稿结束 -----")

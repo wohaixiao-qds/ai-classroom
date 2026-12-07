@@ -23,6 +23,7 @@ from app.core.config import settings
 from app.core.harness_resources import resource_policy
 from app.core.llm import effective_model
 from app.core.trace import digest
+from app.services import research_cost, research_material_cost
 from app.services.evidence_review import material_review_policy_binding
 from app.services.research_progress import CheckpointCommitError, MaterialProgress
 
@@ -34,12 +35,15 @@ _POLICY_SOURCES = (
     "agent/research.py", "agent/tools.py", "services/research_progress.py",
     "services/evidence.py", "services/evidence_review.py", "core/llm.py",
     "core/prompts.py", "services/harness_research_checkpoint.py",
-    "core/harness_sources.py",
+    "core/harness_sources.py", "core/cost_business.py", "services/research_cost.py",
+    "services/research_material_cost.py", "schemas/harness_reports.py",
 )
 
 
-def research_policy_hash() -> str:
+def research_policy_hash(manifest: dict[str, Any] | None = None) -> str:
     """Bind actual source bytes and request/model policy, never patched callable identities."""
+    from app.core.harness_resources import COST_CONTROL, cost_control_enabled
+    cost_control = cost_control_enabled(manifest)
     root = Path(__file__).resolve().parents[1]
     url = urlsplit(settings.llm_base_url)
     host = url.hostname or ""
@@ -55,13 +59,13 @@ def research_policy_hash() -> str:
         "model": effective_model(),
         "review_model": effective_model(settings.evidence_review_model),
         "endpoint_hash": digest(endpoint),
-        "material_review": material_review_policy_binding(),
+        "material_review": material_review_policy_binding(cost_control=cost_control),
         "request_policy": {
             "client_timeout": 300, "client_retries": 0, "author_tokens": 32768,
             "ordinary_timeout": 110, "force_save_retry_timeout": 300,
             "review_timeout": 240, "review_retries": 0, "review_tokens": 16384,
         },
-        "resource_policy": resource_policy(),
+        "resource_policy": dict(COST_CONTROL) if cost_control else resource_policy(),
     })
 
 
@@ -227,6 +231,11 @@ def record_research_author_continuation(
 def _format_compatibility(
     work: dict[str, Any], revision: dict[str, Any], latest: dict[str, Any], policy: str,
 ) -> dict[str, Any] | None:
+    from app.core import cost_checkpoint
+
+    resource = cost_checkpoint.compatibility(work, revision, latest, policy)
+    if resource is not None:
+        return resource
     path = _format_compatibility_path(work)
     author_path = path.with_name("research-author-continuation.json")
     if author_path.exists():
@@ -271,7 +280,14 @@ def _format_compatibility(
 def _research_checkpoint_state(
     latest: dict[str, Any], policy: str, compatibility: dict[str, Any] | None,
 ) -> dict[str, Any]:
+    from app.core import cost_checkpoint
+
     envelope = latest["envelope"]
+    if compatibility and compatibility.get("kind") == cost_checkpoint.MARKER:
+        revision = harness_store.get_current_revision(envelope["binding"]["task_id"])
+        work = harness_store.get_work_item(envelope["binding"]["work_item_id"])
+        projected, _ = cost_checkpoint.projected(latest, revision, work, policy)
+        return _validated_state(projected["envelope"], policy_hash=policy)
     if envelope["binding"]["policy_hash"] == policy:
         return _validated_state(envelope, policy_hash=policy)
     if compatibility is None:
@@ -295,10 +311,13 @@ def _validated_state(
         raise ValueError("Research checkpoint policy changed")
     clean = {key: copy.deepcopy(state[key]) for key in _STATE_KEYS}
     for key in ("source_candidates", "review_failure", "material_review_receipt",
-                "coverage_format_repair", "save_failures", "save_errors"):
+                "coverage_format_repair", "save_failures", "save_errors", "cost_policy_hash",
+                "cost_continuation", "cost_action_progress", "coverage_review_receipt"):
         if key in state:
             clean[key] = copy.deepcopy(state[key])
-    MaterialProgress(None, binding["topic"], binding["subtopic"], context, restored_state=clean)
+    manifest = research_cost.manifest_for(envelope)
+    MaterialProgress(None, binding["topic"], binding["subtopic"], context,
+                     restored_state=clean, manifest=manifest)
     return clean
 
 
@@ -308,7 +327,7 @@ def enrich_research_snapshot(snapshot: dict[str, Any]) -> dict[str, Any]:
         from app.services.harness_outline_research import enrich
         return enrich(snapshot)
     snapshot = copy.deepcopy(snapshot)
-    policy = research_policy_hash()
+    policy = research_policy_hash(snapshot["revision"]["manifest"])
     format_policy = snapshot["revision"]["manifest"].get("research_format_policy")
     for item in snapshot["work_items"]:
         if item.get("kind") != "research":
@@ -339,7 +358,19 @@ def enrich_research_snapshot(snapshot: dict[str, Any]) -> dict[str, Any]:
                     digest(compatibility) if compatibility else None)
                 if state["budget"].get("research_format_policy") != effective_policy:
                     raise ValueError("Research format policy does not match Revision")
-                if effective_policy == RESEARCH_FORMAT_POLICY:
+                if research_cost.enabled(state, snapshot["revision"]["manifest"]):
+                    binding, context = latest["envelope"]["binding"], latest["envelope"]["context"]
+                    progress = MaterialProgress(
+                        None,
+                        binding["topic"],
+                        binding["subtopic"],
+                        context,
+                        restored_state=state,
+                        manifest=snapshot["revision"]["manifest"],
+                    )
+                    item["local_resources"] = {"retry_policy": "cost-control-v1",
+                        "blocking_reason": research_material_cost.review_recovery_reason(progress)}
+                elif effective_policy == RESEARCH_FORMAT_POLICY:
                     item["local_resources"] = {
                         "retry_policy": effective_policy,
                         "blocking_reason": research_format_recovery_reason(
@@ -368,7 +399,7 @@ def research_format_recovery_reason(
 
     binding, context = envelope["binding"], envelope["context"]
     progress = MaterialProgress(None, binding["topic"], binding["subtopic"], context,
-                                restored_state=state)
+                                restored_state=state, manifest=research_cost.manifest_for(envelope))
     material = progress.material()
     failure = state.get("review_failure", {})
     if (failure.get("scope") == "coverage" and failure.get("category") == "format"
@@ -381,11 +412,13 @@ def research_format_recovery_reason(
         if errors:
             return "research_review_inputs_invalid"
         claims = material_review_claims(material)
-        base = {"reviewer": material_review_policy_binding()["reviewer"],
-                "prompt_hash": digest(_review_prompt(course_mode=False, review_scope="material")),
+        cost_control = research_material_cost.marked(material)
+        scope = "material_cost" if cost_control else "material"
+        base = {"reviewer": material_review_policy_binding(cost_control=cost_control)["reviewer"],
+                "prompt_hash": digest(_review_prompt(course_mode=False, review_scope=scope)),
                 "input_hash": digest(claims)}
         cached = _cached_review_items(claims, previous, base, course_mode=False,
-                                      review_scope="material")
+                                      review_scope=scope)
         for batch in _review_batches(claims, cached):
             prior = material_review_previous_attempt(previous, batch)
             if prior:
@@ -413,6 +446,9 @@ def _safe_path(root: Path, relative: str) -> Path:
 
 
 def _monotonic(previous: dict[str, Any], state: dict[str, Any]) -> None:
+    research_cost.validate(state, previous)
+    if state.get("cost_policy_hash"):
+        research_material_cost.validate_review_history(state, previous)
     old, new = previous["budget"], state["budget"]
     if new.get("research_author_round_limit") != old.get("research_author_round_limit"):
         raise ValueError("Research author round authorization cannot change during execution")
@@ -446,7 +482,8 @@ def initialize_research_checkpoint(
         context = copy.deepcopy(context)
         if work_plan.get("decision") != "revise":
             raise ValueError("Research author loop requires a revise decision")
-        policy = research_policy_hash()
+        revision = harness_store.get_current_revision(identity.task_id)
+        policy = research_policy_hash(revision["manifest"])
         if work_plan["source_hashes"].get("research_policy") != policy:
             raise ValueError("Research policy changed after planning")
         work = harness_store.get_work_item(identity.work_item_id)
@@ -484,6 +521,9 @@ def initialize_research_checkpoint(
         latest_id = latest["checkpoint_id"] if latest else None
         compatibility = (_format_compatibility({**work, "task_id": identity.task_id},
             revision, latest, policy) if latest is not None else None)
+        from app.core import cost_checkpoint
+
+        cost_checkpoint.bind(binding, compatibility)
         if compatibility:
             format_policy = compatibility["policy"]
             binding["format_compatibility_hash"] = digest(compatibility)
@@ -503,10 +543,15 @@ def initialize_research_checkpoint(
             previous = _research_checkpoint_state(latest, policy, compatibility)
             if previous["budget"].get("research_format_policy") != format_policy:
                 raise ValueError("Research format authorization does not match checkpoint")
-        elif format_policy == RESEARCH_FORMAT_POLICY:
-            previous = MaterialProgress(None, topic, subtopic, context).state
-            previous["budget"].update(research_format_policy=RESEARCH_FORMAT_POLICY,
-                                      research_format_repairs=0)
+        elif (
+            research_cost.enabled({}, revision["manifest"])
+            or format_policy == RESEARCH_FORMAT_POLICY
+        ):
+            previous = MaterialProgress(None, topic, subtopic, context,
+                                        manifest=revision["manifest"]).state
+            if format_policy == RESEARCH_FORMAT_POLICY:
+                previous["budget"].update(research_format_policy=RESEARCH_FORMAT_POLICY,
+                                          research_format_repairs=0)
 
         root = settings.data_dir / "research"
         filename = material_filename(topic, subtopic, attempt_id=identity.attempt_id)
@@ -522,8 +567,9 @@ def initialize_research_checkpoint(
         def guard() -> None:
             harness_store.require_attempt_owner(
                 attempt_id=identity.attempt_id, owner_token=owner_token)
-            if research_policy_hash() != policy:
+            if research_policy_hash(revision["manifest"]) != policy:
                 raise ValueError("Research policy changed during execution")
+            cost_checkpoint.guard(revision, work, binding)
             if compatibility is not None:
                 current = harness_store.read_latest_checkpoint(identity.work_item_id)
                 if current is None or _format_compatibility(

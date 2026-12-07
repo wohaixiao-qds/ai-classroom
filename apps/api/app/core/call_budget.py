@@ -20,6 +20,7 @@ from uuid import uuid4
 
 from app.core.artifacts import atomic_json, course_path, file_hash
 from app.core.config import settings
+from app.core.harness_resources import COST_CONTROL, cost_control_enabled
 from app.core.trace import digest, update_run
 
 
@@ -179,7 +180,12 @@ class HarnessLedger:
             raise ValueError("统一 Harness 账本身份或归属损坏")
 
     def save(self) -> None:
-        atomic_json(self.path, self.data, expected_hash=self.fingerprint)
+        from app.core import cost_legacy
+
+        atomic_json(self.path, self.data, expected_hash=self.fingerprint,
+                    before_commit=lambda: cost_legacy.assert_legacy_ledger_writable(
+                        self.path, self.data["identity"]["task_id"],
+                        self.data["identity"]["budget_run_id"]))
         self.fingerprint = file_hash(self.path)
         update_run(
             harness_task_id=self.data["identity"]["task_id"],
@@ -191,6 +197,8 @@ class HarnessLedger:
         )
 
     def remaining_seconds(self) -> float:
+        if cost_control_enabled():
+            return float(COST_CONTROL["single_action_seconds"])
         with self.lock:
             pending_reservations = sum(
                 float(item.get("reserved_active_seconds") or 0)
@@ -210,7 +218,7 @@ class HarnessLedger:
     def _refresh_status(self) -> None:
         if self.data["status"] != "closed":
             self.data["status"] = (
-                "exhausted" if self.data["active_time_seconds"]
+                "exhausted" if not cost_control_enabled() and self.data["active_time_seconds"]
                 >= self.data["active_time_limit_seconds"] else "active"
             )
 
@@ -219,6 +227,11 @@ class HarnessLedger:
         from app.core.deadline import DeadlineExceeded
         from app.core.job_progress import ensure_job_active
 
+        if cost_control_enabled():
+            ensure_job_active()
+            if self.data["status"] == "closed":
+                raise BudgetExceeded("统一 Harness 账本已关闭")
+            return
         with self._settled:
             active = _ACTIVE_ATTEMPT.get()
             if active is not None and active[0] is self:
@@ -299,7 +312,7 @@ class HarnessLedger:
             if not any(item.get("id") == logical_id for item in self.data["logical_calls"]):
                 raise ValueError("unknown unified logical call")
             resources = self.data.get("resource_policy")
-            if (kind == "model" and resources is not None
+            if (not cost_control_enabled() and kind == "model" and resources is not None
                     and sum(row.get("kind") == "model" for row in self.data["attempts"])
                     >= resources["model_attempts"]):
                 raise BudgetExceeded("统一 Harness 模型请求次数已到资源政策上限")
@@ -565,6 +578,8 @@ class HarnessExecutionIdentity:
     action_id: int | None = None
     trace_run_id: str | None = None
     recovery_plan_hash: str | None = None
+    resource_policy_hash: str | None = None
+    cost_policy_handoff_hash: str | None = None
 
     def __post_init__(self) -> None:
         for value, label in (
@@ -585,6 +600,10 @@ class HarnessExecutionIdentity:
         ):
             raise ValueError("Harness recovery_plan_hash must be a lowercase SHA-256 digest")
 
+        for binding_hash in (self.resource_policy_hash, self.cost_policy_handoff_hash):
+            if binding_hash is not None and not re.fullmatch(r"[0-9a-f]{64}", binding_hash):
+                raise ValueError("resource policy binding requires SHA-256 digests")
+
     def safe_record(self) -> dict[str, Any]:
         return {
             "task_id": self.task_id,
@@ -596,6 +615,8 @@ class HarnessExecutionIdentity:
             "action_id": self.action_id,
             "trace_run_id": self.trace_run_id,
             "recovery_plan_hash": self.recovery_plan_hash,
+            "resource_policy_hash": self.resource_policy_hash,
+            "cost_policy_handoff_hash": self.cost_policy_handoff_hash,
         }
 
 
@@ -625,6 +646,12 @@ def harness_budget_context(
 @contextmanager
 def active_span(*, stage: str = "runtime", operation: str = "phase") -> Iterator[None]:
     """Charge phase time not already accounted by nested model/tool attempts."""
+    if cost_control_enabled():
+        from app.core.cost_runtime import active_work
+
+        with active_work(operation=stage + ":" + operation):
+            yield
+        return
     context = current_harness_context()
     if context is None:
         yield
@@ -671,6 +698,12 @@ def observed_tool(
     request: dict[str, Any] | None = None,
 ) -> Iterator[None]:
     """Give a synchronous tool one logical call and one request attempt."""
+    if cost_control_enabled():
+        from app.core.cost_runtime import active_work
+
+        with active_work(operation=stage + ":" + name):
+            yield
+        return
     context = current_harness_context()
     if context is None:
         yield
@@ -735,10 +768,20 @@ def run_tool_attempt[Result](
     reserved_active_seconds: float | None = None,
 ) -> Result:
     """Run one concrete tool request against the shared cumulative deadline."""
+    from app.core.cost_runtime import controlled, provider_call
+    from app.core.deadline import call_before_deadline
+
+    def dispatch() -> Result:
+        return provider_call(function, kind="tool", request=request or {},
+            route={"provider": "tool", **(request or {})})
+
+    perform = dispatch if controlled() else function
     context = current_harness_context()
     logical_id = _TOOL_LOGICAL.get()
+    if cost_control_enabled() or (controlled() and (context is None or logical_id is None)):
+        return call_before_deadline(perform, None)
     if context is None or logical_id is None:
-        return function()
+        return perform()
     attempt_id = context.ledger.attempt(
         logical_id,
         request or {},
@@ -750,14 +793,12 @@ def run_tool_attempt[Result](
     )
     _TOOL_ATTEMPTS.set(_TOOL_ATTEMPTS.get() + 1)
     started = time.perf_counter()
-    from app.core.deadline import call_before_deadline
-
     reservation = context.ledger.attempt_reservation(attempt_id)
     active_token = _ACTIVE_ATTEMPT.set(
         (context.ledger, time.perf_counter() + float(reservation))
     )
     try:
-        result = call_before_deadline(function, context.deadline)
+        result = call_before_deadline(perform, context.deadline)
     except BaseException as error:
         context.ledger.finish(
             attempt_id, error=error,
@@ -780,6 +821,15 @@ def run_tool_action[Result](
     stage: str,
 ) -> Result:
     """Execute a local tool action under the shared deadline without inventing HTTP usage."""
+    if cost_control_enabled():
+        from app.core.cost_runtime import active_work
+        from app.core.deadline import call_before_deadline
+
+        def execute() -> Result:
+            with active_work(operation=stage + ":" + name):
+                return function()
+
+        return call_before_deadline(execute, None)
     context = current_harness_context()
     if context is None:
         return function()
@@ -869,11 +919,12 @@ class CallBudget:
             resources = resource_policy()
             if resources is not None:
                 self.data["resource_policy"] = resources
-                self.data["limits"].update(
-                    logical_calls=resources["prep_logical_calls"],
-                    attempts=resources["prep_attempts"],
-                    token_units=resources["prep_token_units"],
-                )
+                if not cost_control_enabled():
+                    self.data["limits"].update(
+                        logical_calls=resources["prep_logical_calls"],
+                        attempts=resources["prep_attempts"],
+                        token_units=resources["prep_token_units"],
+                    )
         if review_policy is not None:
             if review_policy != PREP_REVIEW_RETRY_POLICY:
                 raise ValueError("未知Prep审查补试政策")
@@ -973,7 +1024,7 @@ class CallBudget:
             ceiling = self.data["limits"]["logical_calls"] - (
                 0 if _FINAL.get() else self.data["limits"]["final_calls"]
                 + (_RESERVE.get() or {}).get("logical_calls", 0))
-            if len(self.data["logical_calls"]) >= ceiling:
+            if not cost_control_enabled() and len(self.data["logical_calls"]) >= ceiling:
                 raise BudgetExceeded("父级模型调用额度耗尽,保留草稿与未执行缺口")
             identity = uuid4().hex
             self.data["logical_calls"].append({"id": identity, "stage": _STAGE.get()})
@@ -1091,7 +1142,9 @@ class CallBudget:
             if decision["blocking_reason"]:
                 raise BudgetExceeded(decision["blocking_reason"])
             remaining = self.remaining(final=_FINAL.get())
-            for key in ("logical_calls", "attempts", "token_units"):
+            for key in (
+                () if cost_control_enabled() else ("logical_calls", "attempts", "token_units")
+            ):
                 if decision[key] > remaining[key] - (_RESERVE.get() or {}).get(key, 0):
                     raise BudgetExceeded(f"local_{key}_exhausted")
             if decision["logical_id"]:
@@ -1126,11 +1179,22 @@ class CallBudget:
             units = model_request_units(request)
             used = sum(item["reserved_units"] for item in attempts
                        if item.get("dispatched") is not False)
-            if (len(attempts) >= limits["attempts"] - (0 if final else limits["final_attempts"]
-                                                     + (_RESERVE.get() or {}).get("attempts", 0))
-                    or used + units > limits["token_units"]
-                    - (0 if final else limits["final_token_units"]
-                       + (_RESERVE.get() or {}).get("token_units", 0))):
+            if not cost_control_enabled() and (
+                len(attempts)
+                >= limits["attempts"]
+                - (
+                    0
+                    if final
+                    else limits["final_attempts"] + (_RESERVE.get() or {}).get("attempts", 0)
+                )
+                or used + units
+                > limits["token_units"]
+                - (
+                    0
+                    if final
+                    else limits["final_token_units"] + (_RESERVE.get() or {}).get("token_units", 0)
+                )
+            ):
                 raise BudgetExceeded("父级传输或token预占额度耗尽,停止新增模型请求")
             identity = uuid4().hex
             attempts.append({"id": identity, "logical_call_id": logical_id,

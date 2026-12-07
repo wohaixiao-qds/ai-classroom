@@ -12,6 +12,7 @@ import time
 from typing import Any
 
 from app.core.config import settings
+from app.core.cost_runtime import suspend_activity
 from app.core.learning_store import record_result
 from app.core.llm import get_llm_client
 from app.core.prompts import GRADE_OUTPUT_SPEC, parse_json_reply
@@ -88,6 +89,7 @@ def grade_recitation(
     *,
     tutored: bool = False,
     source: str = "user",
+    persist_result: bool = True,
 ) -> dict[str, Any]:
     """批改一次复述,返回 {score, verdict, comment, precise}。
 
@@ -136,7 +138,8 @@ def grade_recitation(
             break
         except Exception as e:  # noqa: BLE001
             last_err = e
-            time.sleep(1.5 * (attempt + 1))
+            with suspend_activity():
+                time.sleep(1.5 * (attempt + 1))
     if resp is None:
         msg = f"批改 LLM 三次均失败: {last_err}"
         raise RuntimeError(msg)
@@ -166,8 +169,9 @@ def grade_recitation(
     result["tutored"] = tutored
     run = current_run()
     # Runtime 先保存结果;观测或裁判失败不能抹掉已交付的学习状态。
-    record_result(course_id, page_id, answer, result, source=source,
-                  run_id=run.id if run else None)
+    if persist_result:
+        record_result(course_id, page_id, answer, result, source=source,
+                      run_id=run.id if run else None)
     trace_grade(
         course_id=course_id,
         page_id=page_id,

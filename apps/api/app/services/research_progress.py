@@ -16,6 +16,7 @@ from uuid import uuid4
 
 from app.core.call_budget import RESEARCH_FORMAT_POLICY as RESEARCH_FORMAT_POLICY
 from app.core.trace import digest
+from app.services import research_cost, research_material_cost
 from app.services.evidence import (
     fetch_error,
     locate_material,
@@ -103,7 +104,15 @@ class MaterialProgress:
     def __init__(self, path: Path | None, topic: str, subtopic: str,
                  context: dict[str, Any] | None, *,
                  on_checkpoint: Callable[[Path], None] | None = None,
-                 restored_state: dict[str, Any] | None = None) -> None:
+                 restored_state: dict[str, Any] | None = None,
+                 manifest: dict[str, Any] | None = None) -> None:
+        from app.core.harness_policy import current_manifest
+        from app.core.harness_resources import cost_control_enabled
+
+        self._manifest = copy.deepcopy(
+            manifest if manifest is not None else current_manifest() or {}
+        )
+        self.cost_control = cost_control_enabled(self._manifest)
         self.path = path
         self._on_checkpoint = on_checkpoint
         self.topic = topic
@@ -125,7 +134,7 @@ class MaterialProgress:
             if not isinstance(loaded, dict) or not isinstance(loaded.get("pages"), dict):
                 raise ValueError("调研检查点格式损坏,保留原文件并停止恢复")
             if strict_restore:
-                self._validate_restored_state(loaded)
+                self._validate_restored_state(loaded, cost_control=self.cost_control)
             expected = loaded.get("research_context_hash")
             if expected is not None and expected != digest(context):
                 raise ValueError("调研检查点的课程目标或范围已变化,请审阅旧材料后重新调研")
@@ -137,6 +146,7 @@ class MaterialProgress:
                         or text_hash(page["body"]) != page.get("sha256")):
                     raise ValueError("调研快照哈希不匹配,保留原文件并停止恢复")
             self.state.update(loaded)
+        research_cost.bind(self.state, self._manifest, restored=bool(loaded))
         self.state.update(version=3, research_context_hash=digest(context))
         defaults: dict[str, Any] = {
             "web_search": 0, "fetch_page": 0, "read_snapshot": 0, "repair_reads": 0,
@@ -147,7 +157,9 @@ class MaterialProgress:
         from app.core.harness_resources import resource_policy
 
         resources = resource_policy()
-        if resources is not None and not loaded:
+        if self.cost_control and not loaded:
+            defaults["research_author_round_limit"] = 20
+        elif resources is not None and not loaded:
             defaults["research_author_round_limit"] = resources["research_author_turns"]
         stored = self.state.get("budget", {})
         if not isinstance(stored, dict):
@@ -208,6 +220,7 @@ class MaterialProgress:
             if (len(identifiers) > 96 or sum(len(point["text"]) + len(point["quote"])
                                            for point in self.state["points"]) > 80_000):
                 raise ValueError("调研检查点的要点超过上限")
+        self._cost_previous = copy.deepcopy(self.state)
         candidate = self.material()
         if self.state["points"]:
             _, errors = locate_material(candidate, self.pages)
@@ -215,7 +228,7 @@ class MaterialProgress:
                 raise ValueError("恢复要点引文校验失败: " + ";".join(errors[:3]))
 
     @staticmethod
-    def _validate_restored_state(state: dict[str, Any]) -> None:
+    def _validate_restored_state(state: dict[str, Any], *, cost_control: bool = False) -> None:
         required = {"version", "pages", "points", "coverage_gaps", "excerpts",
                     "validation_errors", "phase", "research_context_hash", "budget"}
         if (not required <= state.keys() or type(state["version"]) is not int
@@ -239,7 +252,11 @@ class MaterialProgress:
         if not isinstance(budget, dict) or not budget_keys <= budget.keys():
             raise ValueError("Harness调研检查点预算字段缺失")
         for key, limit in counters.items():
-            if type(budget[key]) is not int or not 0 <= budget[key] <= limit:
+            if (
+                type(budget[key]) is not int
+                or budget[key] < 0
+                or (not cost_control and budget[key] > limit)
+            ):
                 raise ValueError("Harness调研检查点预算计数越界")
         if (budget["historical_usage_unknown"] is not False
                 or type(budget["no_progress_turns"]) is not int
@@ -253,10 +270,12 @@ class MaterialProgress:
             limits = {"main": author_limit, "gap1": GAP_TURN_LIMIT, "gap2": GAP_TURN_LIMIT}
             if (not isinstance(values, dict) or not values.keys() <= limits.keys()
                     or any(type(count) is not int
-                           or not (1 if key == "round_limits" else 0) <= count <= limits[name]
+                           or count < (1 if key == "round_limits" else 0)
+                           or (not cost_control and count > limits[name])
                            for name, count in values.items())):
                 raise ValueError("Harness调研检查点轮次越界")
-        if any(name not in budget["round_limits"] or count > budget["round_limits"][name]
+        if any(name not in budget["round_limits"] or (
+                not cost_control and count > budget["round_limits"][name])
                for name, count in budget["rounds"].items()):
             raise ValueError("Harness调研检查点轮次超过已保存阶段上限")
         reads = budget["snapshot_reads"]
@@ -322,10 +341,13 @@ class MaterialProgress:
 
     @property
     def can_research(self) -> bool:
-        return bool(self.budget["web_search"] < SEARCH_LIMIT
+        return self.cost_control or bool(self.budget["web_search"] < SEARCH_LIMIT
                     or self.budget["fetch_page"] < FETCH_LIMIT)
 
     def persist(self) -> None:
+        research_cost.validate(self.state, self._cost_previous)
+        if self.cost_control:
+            research_material_cost.validate_review_history(self.state, self._cost_previous)
         self.state.update(fetched_count=len(self.pages),
                           updated_at=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
                           candidate=self.material())
@@ -340,6 +362,7 @@ class MaterialProgress:
                 if self._on_checkpoint is None:
                     raise
                 raise CheckpointCommitError("Harness调研检查点保存或登记失败") from error
+        self._cost_previous = copy.deepcopy(self.state)
 
     def add_page(self, url: str, body: str, *, capture: dict[str, Any] | None = None) -> None:
         if fetch_error(body):
@@ -357,15 +380,17 @@ class MaterialProgress:
         if stage == "main" and self.budget.get("research_author_round_limit") == 20:
             limit = 20
         limits.setdefault(stage, limit)
-        return min(limit, limits[stage])
+        return limits[stage] if self.cost_control else min(limit, limits[stage])
 
     def begin_turn(self, stage: str, turn: int) -> None:
-        if stage != "main" and turn == 1:
+        if not self.cost_control and stage != "main" and turn == 1:
             self.budget["no_progress_turns"] = 0
         self.budget["rounds"][stage] = turn
         self.persist()
 
     def saving_only(self, stage: str, limit: int) -> bool:
+        if self.cost_control:
+            return False
         turn = self.budget["rounds"].get(stage, 0)
         return bool(turn >= max(1, limit - 2))
 
@@ -394,6 +419,8 @@ class MaterialProgress:
         self.persist()
 
     def progress_fingerprint(self) -> str:
+        if self.cost_control:
+            return research_cost.fingerprint(self.state)
         targets = set(re.findall(r"point-[0-9a-f]{20}",
                                  " ".join(self.state.get("validation_errors", []))))
         if targets:
@@ -402,6 +429,8 @@ class MaterialProgress:
         return digest(self.material())
 
     def tool_names(self, stage: str, limit: int) -> set[str]:
+        if self.cost_control:
+            return {"web_search", "fetch_page", "read_snapshot", "save_material_points"}
         names = {"save_material_points"}
         if not self.saving_only(stage, limit):
             search_limit = (MAIN_SEARCH_LIMIT if stage == "main" else
@@ -421,6 +450,30 @@ class MaterialProgress:
 
     def claim_tool(self, name: str, args: dict[str, Any], *, saving_only: bool,
                    stage: str = "main") -> str | None:
+        if self.cost_control:
+            if name in {"web_search", "fetch_page"}:
+                if name == "fetch_page" and args.get("url") in self.pages:
+                    return self.claim_tool("read_snapshot", {"url": args["url"], "length": 8000},
+                                           saving_only=saving_only, stage=stage)
+                self.budget[name] += 1
+            elif name == "read_snapshot":
+                url = str(args.get("url", ""))
+                offset, end, _ = snapshot_window(
+                    normalized_body(self.pages.get(url, "")),
+                    int(args.get("offset") or 0),
+                    int(args.get("length") or 4000),
+                    args.get("query"),
+                )
+                key = digest([url, offset, end])
+                repeated = self.budget["snapshot_reads"].get(key, 0)
+                if repeated >= 2:
+                    return "该快照范围已读取两次;复用实际excerpt_id或选择其它范围/来源"
+                self.budget["read_snapshot"] += 1
+                self.budget["snapshot_reads"][key] = repeated + 1
+            else:
+                return None
+            self.persist()
+            return None
         if name in ("web_search", "fetch_page"):
             if name == "fetch_page" and args.get("url") in self.pages:
                 return None
@@ -576,6 +629,9 @@ class MaterialProgress:
         return result
 
     def record_turn(self, before: str) -> None:
+        if self.cost_control:
+            research_material_cost.record_turn(self, before)
+            return
         self.budget["no_progress_turns"] = (
             self.budget["no_progress_turns"] + 1 if before == self.progress_fingerprint() else 0
         )
@@ -602,6 +658,7 @@ class MaterialProgress:
                     "topic": self.topic, "subtopic": self.subtopic, "sources": sources,
                     "groups": [{"heading": heading, "points": items}
                                for heading, items in groups.items()]}
+        research_material_cost.decorate(self, material, selected)
         repair = self.state.get("coverage_format_repair")
         key = digest({"groups": material["groups"], "sources": sources,
                       "context_hash": digest(self.context)})
@@ -740,6 +797,9 @@ class MaterialProgress:
         self.persist()
 
     def next_action(self) -> str:
+        if self.cost_control and self.gaps:
+            return ("修正具名coverage_gaps/validation_errors,保留不可删减目标;"
+                    "复用已有有效证据,确需新证据时读取实际来源并保存,随后独立重审")
         if self.state.get("save_failures"):
             return str(self.state["save_failures"][0]["next_action"])
         if any("材料证据不支持:" in error for error in self.state.get("validation_errors", [])):
@@ -767,6 +827,39 @@ class MaterialProgress:
             recent.append({"excerpt_id": identifier, "url": url,
                            "text": normalized_body(self.pages[url])[
                                reference["start"]:reference["end"]]})
+        if self.cost_control:
+            return "程序保存的调研进度(统一成本账户准入,基础份额不是硬上限):\n" + json.dumps(
+                {
+                    "phase": self.state["phase"],
+                    "used_author_turns": sum(self.budget["rounds"].values()),
+                    "soft_base_author_turns": 20,
+                    "counters": self.budget,
+                    "continuation": research_material_cost.author_decision(self),
+                    "delivery_rule": "新增保存实际excerpt_id;修改沿用稳定point-id。"
+                    "保持既定目标;完整独立反馈可首修,同反馈的修订和重审共享原工作;"
+                    "跨软份额按证据进展续行,连续两次动作无有效产物/证据变化停止。"
+                    "单次抓取/回读/保存边界与Gate继续有效,不得用材料数量代替独立审查。",
+                    "next_action": self.next_action(),
+                    "constraints": self.context,
+                    "points": self.state["points"],
+                    "recent_excerpts": recent,
+                    "sources": [
+                        {
+                            "url": url,
+                            "characters": len(normalized_body(body)),
+                            "capture": self.state["pages"][url].get(
+                                "capture", {"status": "unknown"}
+                            ),
+                        }
+                        for url, body in self.pages.items()
+                    ],
+                    "source_candidates": self.state.get("source_candidates", {}),
+                    "coverage_gaps": self.gaps,
+                    "validation_errors": self.state.get("validation_errors", []),
+                    "save_errors": self.state.get("save_errors", []),
+                },
+                ensure_ascii=False,
+            )
         return "程序保存的调研进度(原文命中不等于语义审查通过):\n" + json.dumps({
             "phase": self.state["phase"], "remaining_turns": remaining,
             "budget": {key: value for key, value in self.budget.items()

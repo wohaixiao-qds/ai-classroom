@@ -5,6 +5,7 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.schemas.cost import CostScopeView, ResourcePolicyVersion
 from app.schemas.harness import HarnessExecutionPolicy, LearningContract
 from app.schemas.outline_harness import CurriculumResearchView, OutlineCandidateView, OutlineIntent
 
@@ -119,11 +120,16 @@ class HarnessRecoveryPlan(HarnessHTTPModel):
     attempts: list[HarnessPlanAttempt]
     snapshot_hash: str
     plan_hash: HarnessHash
+    cost: dict[str, Any] | None = None
+    resource_policy_hash: HarnessHash | None = None
+    cost_policy_handoff_hash: HarnessHash | None = None
 
 
 class HarnessContractReview(HarnessHTTPModel):
     contract: LearningContract
     contract_hash: HarnessHash
+    resource_policy: dict[str, Any] | None = None
+    resource_policy_hash: HarnessHash | None = None
 
 
 class HarnessConfirmation(HarnessHTTPModel):
@@ -138,6 +144,8 @@ class HarnessConfirmation(HarnessHTTPModel):
 class HarnessTaskCreate(HarnessConfirmation):
     project_key: HarnessKey
     execution_policy: HarnessExecutionPolicy | None = None
+    resource_policy_version: ResourcePolicyVersion = "legacy-default"
+    expected_resource_policy_hash: HarnessHash | None = None
 
 
 class HarnessPlanRequest(HarnessHTTPModel):
@@ -413,6 +421,7 @@ class HarnessTaskDetail(HarnessHTTPModel):
     plan: HarnessRecoveryPlan
     work_items: list[HarnessWorkView]
     resources: HarnessResources
+    cost_view: CostScopeView | None = None
     capabilities: list[Literal[
         "continue", "new_budget", "new_revision", "cancel", "reconcile", "preview",
         "outline_preview", "outline_decision",

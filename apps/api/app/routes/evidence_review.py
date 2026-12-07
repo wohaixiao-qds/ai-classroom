@@ -6,6 +6,8 @@ from typing import Any
 
 from fastapi import APIRouter, HTTPException, Query
 
+from app.routes.cost import _call as cost_call
+from app.schemas.cost import CostErrorResponse
 from app.schemas.evidence_review import (
     EvidenceReviewCourses,
     EvidenceReviewDetail,
@@ -33,17 +35,19 @@ def review_courses() -> dict[str, Any]:
         raise HTTPException(409, str(exc)) from exc
 
 
-@router.post("/{course_id}/translate", response_model=EvidenceReviewTranslation)
+@router.post("/{course_id}/translate", response_model=EvidenceReviewTranslation,
+             responses={409: {"model": CostErrorResponse}})
 def translate_evidence(
     course_id: str, req: EvidenceReviewTranslate,
 ) -> dict[str, Any]:
     try:
-        return human_evidence_review.translate_evidence(
+        return cost_call(lambda: human_evidence_review.translate_evidence(
             course_id,
             block_id=req.block_id,
             evidence_id=req.evidence_id,
             input_hash=req.input_hash,
-        )
+            request_id=req.request_id,
+        ))
     except CourseNotReviewable as exc:
         raise HTTPException(404, str(exc)) from exc
     except ReviewConflict as exc:

@@ -37,6 +37,7 @@ from uuid import uuid4
 from pydantic import ValidationError
 
 from app.agent.tools import emit_call, read_notes
+from app.core import cost_business
 from app.core.artifacts import artifact_lock, atomic_bytes, atomic_json, course_path
 from app.core.call_budget import (
     BudgetExceeded,
@@ -51,6 +52,7 @@ from app.core.config import settings
 from app.core.deadline import DeadlineExceeded, remaining_seconds
 from app.core.harness_resources import (
     continuation_decision,
+    cost_control_enabled,
     downstream_reserve,
     resource_policy,
     review_progress,
@@ -91,7 +93,7 @@ MAX_PREP_SECONDS = 1800  # Legacy callers; task execution reads its scoped polic
 
 def _prep_seconds() -> int:
     resources = resource_policy()
-    return int(resources["prep_seconds"]) if resources else MAX_PREP_SECONDS
+    return int(resources.get("prep_seconds", MAX_PREP_SECONDS)) if resources else MAX_PREP_SECONDS
 MAX_CALL_FAILURES = 2
 MAX_TRANSPORT_RETRIES = 1
 MAX_PLAN_LOOKUPS = 2
@@ -105,15 +107,46 @@ _CHECKS_SCHEMA: dict[str, Any] = {
         "required": ["operation", "question", "pass_rule"],
     },
 }
-_RUNTIME_KEYS = ("plan_revision", "plan_review", "plan_errors", "plan_history", "write_attempts",
-                 "feedback", "last_failures", "halt_reason", "historical_attempts_unknown",
-                 "section_budgets", "section_stops", "stage_calls", "stage_usage", "elapsed_s",
-                 "candidate_plan", "plan_candidates", "plan_review_path", "call_failures",
-                 "rejected_candidates", "planning_draft", "plan_lookups", "transport_retries",
-                 "schema_version", "phase", "stop_code", "resume_policy", "protocol_retries",
-                 "allocation_seconds", "planning_lookup_ids", "reserved_time_s",
-                 "charged_unknown_time_s", "planning_policy", "prep_seconds",
-                 "section_write_grants", "autonomy")
+_RUNTIME_KEYS = (
+    "plan_revision",
+    "plan_review",
+    "plan_errors",
+    "plan_history",
+    "write_attempts",
+    "feedback",
+    "last_failures",
+    "halt_reason",
+    "historical_attempts_unknown",
+    "section_budgets",
+    "section_stops",
+    "stage_calls",
+    "stage_usage",
+    "elapsed_s",
+    "candidate_plan",
+    "plan_candidates",
+    "plan_review_path",
+    "call_failures",
+    "rejected_candidates",
+    "planning_draft",
+    "plan_lookups",
+    "transport_retries",
+    "schema_version",
+    "phase",
+    "stop_code",
+    "resume_policy",
+    "protocol_retries",
+    "allocation_seconds",
+    "planning_lookup_ids",
+    "reserved_time_s",
+    "charged_unknown_time_s",
+    "planning_policy",
+    "prep_seconds",
+    "section_write_grants",
+    "autonomy",
+    "cost_continuation",
+    "cost_action_progress",
+    "cost_decision",
+)
 
 
 def _transport_failure(failure: dict[str, Any]) -> bool:
@@ -499,6 +532,67 @@ def _record_plan_progress(state: dict[str, Any], sections: list[dict[str, Any]],
         stop(state, "quality_rejected", policy["decision"])
 
 
+def _record_cost_plan_review(
+    state: dict[str, Any], sections: list[dict[str, Any]], checked: dict[str, Any],
+    material: dict[str, Any], learning_goal: str, baseline: list[dict[str, Any]] | None,
+) -> None:
+    if not cost_control_enabled():
+        return
+    from app.services.evidence_review import _plan_issues_valid, plan_review_policy_binding
+    from app.services.publication import _normalize_model_review, _planning_claims
+
+    raw = checked.get("review") or {}
+    claims = _planning_claims(sections, material, learning_goal, baseline)
+    normalized, _diagnostics = _normalize_model_review(raw, claims)
+    policy = plan_review_policy_binding()
+    by_id = {claim["id"]: claim for claim in claims}
+    items = raw.get("items")
+    if (not claims or not isinstance(items, list)
+            or len(items) != len(claims)
+            or any(not isinstance(item, dict) or item.get("id") not in by_id for item in items)
+            or len({item["id"] for item in items}) != len(claims)
+            or raw.get("error")
+            or raw.get("input_hash") != digest(claims)
+            or any(raw.get(key) != value for key, value in policy.items())
+            or any(item["verdict"] == "unreviewed" for item in normalized["items"])
+            or any(not _plan_issues_valid(item, by_id[item["id"]]) for item in items)):
+        return
+    ranks = {"partial": 1, "uncertain": 2, "unsupported": 3}
+    issues: dict[str, int] = {}
+    for issue in checked.get("issues", []):
+        for sid in issue.get("section_ids", []):
+            key = json.dumps([sid, issue.get("failure_type"), issue.get("target_field")])
+            issues[key] = max(issues.get(key, 0), ranks.get(issue.get("verdict"), 3))
+    cost_business.record_review(state, key="plan", candidate_hash=digest(sections),
+        input_hash=digest(claims), policy=policy,
+        scope={"material_hash": state["material_hash"], "learning_goal": learning_goal},
+        receipt=raw, issues=issues,
+        source={"audit_path": checked["audit_path"], "review_hash": digest(raw)})
+
+
+def _cost_prep_decision(state: dict[str, Any], stage: str) -> dict[str, Any]:
+    if stage.startswith("section:"):
+        sid = stage.removeprefix("section:")
+        budget = _section_budget(state, sid)
+        used: int | dict[str, int] = {"writes": state["write_attempts"].get(sid, 0),
+                                     "content_calls": _content_calls(state, stage)}
+        base: int | dict[str, int] = {"writes": budget["writes"], "content_calls": budget["turns"]}
+    else:
+        used = _content_calls(state, "plan") + _content_calls(state, "plan_repair")
+        base = MAX_PLAN_TURNS
+    return cost_business.prep_decision(state, stage, used=used, base=base)
+
+
+def _cost_action_hash(state: dict[str, Any], stage: str) -> str:
+    if stage in {"plan", "plan_repair"}:
+        return digest([state.get("plan"), state.get("planning_draft", {}).get("sections"),
+                       state.get("planning_lookup_ids"),
+                       state.get("planning_draft", {}).get("lookup_evidence_ids")])
+    sid = stage.removeprefix("section:")
+    return digest([state.get("candidate_section"), state.get("feedback", {}).get(sid, {}).get(
+        "rejected_section"), state.get("written_sections")])
+
+
 def _planning_body_reserve(sections: list[dict[str, Any]],
                            material: dict[str, Any]) -> tuple[dict[str, int], int]:
     allocations = _allocate_sections(sections)
@@ -522,6 +616,10 @@ def _grant_plan_turn(
     alternative_evidence: str | None = None,
 ) -> bool:
     policy = state["planning_policy"]
+    if cost_control_enabled():
+        result = _cost_prep_decision(state, "plan")
+        policy["decision"] = result["reason_code"]
+        return bool(result["allowed"])
     history, grants = policy["reviews"], policy["grants"]
     draft = state["planning_draft"]
 
@@ -617,7 +715,7 @@ def _grant_plan_turn(
 @contextmanager
 def _planning_resources(state: dict[str, Any], material: dict[str, Any]) -> Iterator[None]:
     grants = state["planning_policy"]["grants"]
-    if not grants:
+    if cost_control_enabled() or not grants:
         yield
         return
     grant = grants[-1]
@@ -654,7 +752,8 @@ def _restore_runtime(state: dict[str, Any], saved: dict[str, Any]) -> None:
         state["autonomy"] = {}
     autonomy = state["autonomy"]
     if autonomy and (autonomy.get("policy") != resource_policy()
-                     or autonomy["policy"].get("version") != "hy4-autonomy-v1"
+                     or (autonomy["policy"].get("version") != "hy4-autonomy-v1"
+                         and not cost_control_enabled())
                      or not isinstance(autonomy.get("section_reviews"), dict)
                      or not isinstance(autonomy.get("section_grants"), dict)):
         raise ValueError("自主政策或进展账本与新任务授权不匹配")
@@ -733,7 +832,8 @@ def _restore_runtime(state: dict[str, Any], saved: dict[str, Any]) -> None:
     state["charged_unknown_time_s"] += state["reserved_time_s"]
     state["reserved_time_s"] = 0.0
     draft = state["planning_draft"]
-    if (not 0 <= state["plan_lookups"] <= MAX_PLAN_LOOKUPS
+    if (state["plan_lookups"] < 0
+            or (not cost_control_enabled() and state["plan_lookups"] > MAX_PLAN_LOOKUPS)
             or (draft and digest(draft.get("sections")) != draft.get("candidate_hash"))):
         raise ValueError("恢复规划的候选指纹或查证额度损坏")
     if any(not isinstance(stage, str) or not isinstance(failures, list)
@@ -785,7 +885,7 @@ def _restore_runtime(state: dict[str, Any], saved: dict[str, Any]) -> None:
     state["plan_revision"] = max(1, state["plan_revision"]) if plan else 0
     for sid, count in state["write_attempts"].items():
         if (count >= _section_budget(state, sid)["writes"] and sid in state["feedback"]
-                and not state["autonomy"]):
+                and not state["autonomy"] and not cost_control_enabled()):
             state["section_stops"][sid] = "本节写入额度已用完"
             if state["halt_reason"].startswith(f"{sid}:"):
                 state["halt_reason"] = ""
@@ -804,7 +904,9 @@ def _restore_runtime(state: dict[str, Any], saved: dict[str, Any]) -> None:
         stop(state, "failed_integrity", "历史恢复记录缺少完整父预算,保留原件,请先盘点迁移")
     if unverified_material_gap(state):
         stop(state, "review_unavailable", "历史局部缺证意见须复核冻结材料,不补发预算")
-    if state["stop_code"] == "review_unavailable" and state["elapsed_s"] < state["prep_seconds"]:
+    cost_business.validate(state)
+    if state["stop_code"] == "review_unavailable" and (cost_control_enabled()
+            or state["elapsed_s"] < state["prep_seconds"]):
         state["resume_review"] = True
         if state["plan"] is None:
             state["phase"] = "planning"
@@ -1184,9 +1286,11 @@ def _plan_repair_context(state: dict[str, Any], material: dict[str, Any]) -> dic
         "evidence": [item for item in material_evidence(material) if item["id"] in refs],
         "candidate_evidence_ids": list(candidates),
         "notice": "候选只是冻结原文检索命中,不代表断言获支持;补证须追加ID并重新通过审查",
-        "remaining_author_calls": max(0, _plan_call_limit(state) - _content_calls(state, "plan")),
-        "planning_budget": {key: state["planning_policy"][key] for key in (
-            "version", "base_calls", "max_extra_calls", "decision")},
+        **({"continuation": _cost_prep_decision(state, "plan_repair")} if cost_control_enabled()
+           else {"remaining_author_calls": max(
+               0, _plan_call_limit(state) - _content_calls(state, "plan")),
+                 "planning_budget": {key: state["planning_policy"][key] for key in (
+                     "version", "base_calls", "max_extra_calls", "decision")}}),
     }
 
 
@@ -1206,27 +1310,61 @@ def _make_tools(
     resources = resource_policy()
     prep_seconds = _prep_seconds()
     state: dict[str, Any] = {
-        "course_id": None, "plan": None, "plan_reviews": 0, "plan_revision": 0,
-        "plan_review": {}, "plan_errors": [], "plan_history": [], "write_attempts": {},
-        "feedback": {}, "last_failures": {}, "halt_reason": "", "written_sections": [],
+        "course_id": None,
+        "plan": None,
+        "plan_reviews": 0,
+        "plan_revision": 0,
+        "plan_review": {},
+        "plan_errors": [],
+        "plan_history": [],
+        "write_attempts": {},
+        "feedback": {},
+        "last_failures": {},
+        "halt_reason": "",
+        "written_sections": [],
         "historical_attempts_unknown": False,
-        "section_budgets": {}, "section_write_grants": {}, "section_stops": {},
-        "stage_calls": {}, "stage_usage": {},
-        "elapsed_s": 0.0, "reserved_time_s": 0.0, "charged_unknown_time_s": 0.0,
-        "material_hash": material_hash(material or {}), "candidate_plan": {}, "plan_candidates": [],
-        "plan_review_path": "", "call_failures": {}, "rejected_candidates": {},
-        "planning_draft": {}, "plan_lookups": 0, "transport_retries": {},
-        "schema_version": 2, "phase": "planning", "stop_code": "",
-        "resume_policy": "continue_checkpoint", "protocol_retries": {},
+        "section_budgets": {},
+        "section_write_grants": {},
+        "section_stops": {},
+        "cost_continuation": {},
+        "cost_action_progress": {},
+        "cost_decision": {},
+        "stage_calls": {},
+        "stage_usage": {},
+        "elapsed_s": 0.0,
+        "reserved_time_s": 0.0,
+        "charged_unknown_time_s": 0.0,
+        "material_hash": material_hash(material or {}),
+        "candidate_plan": {},
+        "plan_candidates": [],
+        "plan_review_path": "",
+        "call_failures": {},
+        "rejected_candidates": {},
+        "planning_draft": {},
+        "plan_lookups": 0,
+        "transport_retries": {},
+        "schema_version": 2,
+        "phase": "planning",
+        "stop_code": "",
+        "resume_policy": "continue_checkpoint",
+        "protocol_retries": {},
         "allocation_seconds": float(prep_seconds * 0.75),
         "prep_seconds": float(prep_seconds),
         "planning_lookup_ids": [],
-        "planning_policy": _planning_policy(version=2 if resources and
-            resources["version"] == "hy4-autonomy-v1" and on_checkpoint is not None else 1),
-        "autonomy": ({"policy": dict(resources), "section_reviews": {},
-                      "section_grants": {}, "decision": {}}
-                     if resources and resources["version"] == "hy4-autonomy-v1"
-                     and on_checkpoint is not None else {}),
+        "planning_policy": _planning_policy(
+            version=2
+            if resources
+            and (resources["version"] == "hy4-autonomy-v1" or cost_control_enabled())
+            and on_checkpoint is not None
+            else 1
+        ),
+        "autonomy": (
+            {"policy": dict(resources), "section_reviews": {}, "section_grants": {}, "decision": {}}
+            if resources
+            and (resources["version"] == "hy4-autonomy-v1" or cost_control_enabled())
+            and on_checkpoint is not None
+            else {}
+        ),
         "frozen_evidence_ids": [item["id"] for item in evidence_items or []],
     }
 
@@ -1306,7 +1444,7 @@ def _make_tools(
             state["section_stops"][sid] = "本节时间额度耗尽,保留候选和缺口"
         elif kind == "review_unavailable":
             stop(state, kind, f"{sid}: {kind};保留候选和完整缺口后停止")
-        elif attempts >= limit or repeats >= 2:
+        elif (not cost_control_enabled() and attempts >= limit) or repeats >= 2:
             state["section_stops"][sid] = f"{kind};保留本节缺口,继续其它节"
         feedback = {
             "ok": False, "section_id": sid, "failure_type": kind,
@@ -1401,9 +1539,12 @@ def _make_tools(
                 return "(作者偏离规划不能修改考核;须有独立审查指出当前考核约定的具体错误)"
             if state.get("revision_section_id") and changed != [state["revision_section_id"]]:
                 return "(修订微任务只能修正指定节的goal_check)"
-            if any(state["write_attempts"].get(sid, 0) >= _section_budget(state, sid)["writes"]
-                   for sid in changed):
+            if not cost_control_enabled() and any(
+                    state["write_attempts"].get(sid, 0) >= _section_budget(state, sid)["writes"]
+                    for sid in changed):
                 return "(该节修订预算已用完,保留缺口后停止;规划修订不恢复额度)"
+        if cost_control_enabled():
+            cost_business.require(_cost_prep_decision(state, "plan_repair" if locked else "plan"))
         state["plan_reviews"] += 1
         problems: list[str] = []
         for proposed in sections:
@@ -1517,6 +1658,7 @@ def _make_tools(
             return json.dumps({"ok": False, "failure_type": "review_unavailable",
                                "error": state["halt_reason"]}, ensure_ascii=False)
         state["plan_review"] = checked["review"]
+        _record_cost_plan_review(state, plan, checked, material or {}, learning_goal, baseline)
         state["candidate_plan"]["review_path"] = checked.get("audit_path")
         if not locked:
             previous_draft = state["planning_draft"]
@@ -1526,6 +1668,7 @@ def _make_tools(
                 "issues": checked.get("issues", []),
                 "lookup_evidence_ids": previous_draft.get("lookup_evidence_ids", []),
             }
+        if not locked or cost_control_enabled():
             _record_plan_progress(state, plan, checked)
         if checked["errors"]:
             state["plan_errors"] = checked["errors"]
@@ -1645,7 +1788,7 @@ def _make_tools(
     def lookup_evidence(query: str, limit: int = 4) -> str:
         if state["plan"] is not None:
             return "仅首次规划接受前可查证冻结材料,未执行"
-        if state["plan_lookups"] >= MAX_PLAN_LOOKUPS:
+        if not cost_control_enabled() and state["plan_lookups"] >= MAX_PLAN_LOOKUPS:
             return "冻结材料查证额度已用完,请用现有原文修订或保留缺口停止"
         if material_hash(material or {}) != state["material_hash"]:
             return "冻结材料指纹变化,不得跨材料补证"
@@ -1655,10 +1798,23 @@ def _make_tools(
                if state["planning_draft"] else state["planning_lookup_ids"])
         ids.extend(item["id"] for item in matches if item["id"] not in ids)
         persist()
-        return json.dumps({"material_hash": state["material_hash"], "evidence": matches,
-                           "remaining_lookups": MAX_PLAN_LOOKUPS - state["plan_lookups"],
-                           "notice": "检索命中不代表事实获支持,补丁须显式追加证据并重新审查"},
-                          ensure_ascii=False)
+        return json.dumps(
+            {
+                "material_hash": state["material_hash"],
+                "evidence": matches,
+                "lookup_observation": {
+                    "used": state["plan_lookups"],
+                    "soft_base": MAX_PLAN_LOOKUPS,
+                },
+                **(
+                    {}
+                    if cost_control_enabled()
+                    else {"remaining_lookups": MAX_PLAN_LOOKUPS - state["plan_lookups"]}
+                ),
+                "notice": "检索命中不代表事实获支持,补丁须显式追加证据并重新审查",
+            },
+            ensure_ascii=False,
+        )
 
     def init_course(  # noqa: A002
         id: str,
@@ -1781,7 +1937,9 @@ def _make_tools(
                                "action": "先submit_plan受控修正错误判分,再写节"},
                               ensure_ascii=False)
         attempts = state["write_attempts"].get(sid, 0)
-        if attempts >= _section_budget(state, sid)["writes"]:
+        if cost_control_enabled():
+            cost_business.require(_cost_prep_decision(state, f"section:{sid}"))
+        elif attempts >= _section_budget(state, sid)["writes"]:
             return failure(sid, "budget_exhausted", ["本节写入额度已用完,保留缺口"], section)
         if section_course is None:
             course_path_value = _course_path(cid)
@@ -1951,7 +2109,7 @@ def _make_tools(
         return str(head + body)
 
     state["retry_plan_review"] = lambda: _submit_plan(state["planning_draft"]["sections"])
-    tools = [
+    tools: list[dict[str, Any]] = [
         {
             "name": "submit_plan",
             "description": "第一步:提交课程规划(节序),人审通过才能动笔。"
@@ -2011,6 +2169,7 @@ def _make_tools(
         {
             "name": "find_material_evidence",
             "description": "仅规划局部修订时在同一冻结材料内查原文,不联网。命中不是支持结论;"
+            "补证后必须通过审查。查证占统一资源并记录进展。" if cost_control_enabled() else
             "补证后必须通过审查。查证也占原有模型轮次,最多两次。",
             "input_schema": {"type": "object", "properties": {
                 "query": {"type": "string", "maxLength": 1000},
@@ -2262,6 +2421,10 @@ def _prep_prompts(
             find_material_evidence(material, learning_goal, 4), ensure_ascii=False)
     planning_prompt = PREP_PROMPT.format(position=position, material=planning_material,
                                         existing=_course_brief(), shared_style=_SHARED_STYLE)
+    if cost_control_enabled():
+        planning_prompt = planning_prompt.replace(
+            "每节初写后有两次基础修订,复杂节可按冻结额度追加",
+            "规划与写数为软份额观察;独立反馈首修可启动,后续依真实复审进展继续")
     return position, planning_prompt
 
 
@@ -2296,7 +2459,10 @@ def _section_author_prompt(
               + json.dumps(example, ensure_ascii=False)
               + "。id/heading/blocks与goal_check_ref均为顶层字段。\n"
               + position + "\n本节约定:" + json.dumps(item, ensure_ascii=False)
-              + "\n本节资源:" + json.dumps(budget, ensure_ascii=False)
+              + "\n本节资源:" + json.dumps(
+                  {"max_tokens": budget["max_tokens"],
+                   "continuation": _cost_prep_decision(state, f"section:{item['id']}")}
+                  if cost_control_enabled() else budget, ensure_ascii=False)
               + "\n本节唯一材料(保留原始证据ID):\n"
               + _render_material(material, evidence_ids=item["evidence_ids"])
               + "\n当前本节:" + json.dumps(existing, ensure_ascii=False)
@@ -2334,10 +2500,11 @@ def _prep_author_request(
     if stage == "plan":
         draft = state["planning_draft"]
         active = {"submit_plan"}
-        if (state["plan_lookups"] < MAX_PLAN_LOOKUPS
+        if ((cost_control_enabled() or state["plan_lookups"] < MAX_PLAN_LOOKUPS)
                 and (draft or learning_goal and any(
                     item.get("quote") for item in material_evidence(material)))
-                and _plan_call_limit(state) - _content_calls(state, stage) > 1):
+                and (cost_control_enabled()
+                     or _plan_call_limit(state) - _content_calls(state, stage) > 1)):
             active.add("find_material_evidence")
         selected = copy.deepcopy([tool for tool in tools if tool["name"] in active])
         selected = [_plan_tool(state, tool) if tool["name"] == "submit_plan" else tool
@@ -2365,6 +2532,12 @@ def _prep_author_request(
         for tool in selected:
             if tool["name"] == "write_section":
                 tool["input_schema"] = _write_section_tool_schema(_goal_check_ref(state, planned))
+    if cost_control_enabled():
+        messages = [{**message, "content": message["content"].replace(
+            "查证单独限次,所有调用仍消耗父预算", "查证保留真实记录,每次消费均经统一账户准入")}
+                    if isinstance(message.get("content"), str) else message for message in messages]
+        messages = messages + [{"role": "user", "content": "阶段软份额与当前业务决定:"
+            + json.dumps(_cost_prep_decision(state, stage), ensure_ascii=False)}]
     failures = state["call_failures"].get(stage, [])
     retry_hint = ([{"role": "user", "content": "上次响应没有完整交付,未执行任何工具。"
                    "减少重复推演和额外说明,直接提交完整且精简的工具JSON;"
@@ -2401,7 +2574,9 @@ def project_harness_author_request(
             raise ValueError("next Prep action is not a determinable Plan author request")
         stage, names = "plan", {"submit_plan", "find_material_evidence"}
         tokens = MAX_PLAN_OUTPUT_TOKENS
-        if _content_calls(state, stage) >= _plan_call_limit(state):
+        if cost_control_enabled():
+            cost_business.require(_cost_prep_decision(state, stage))
+        elif _content_calls(state, stage) >= _plan_call_limit(state):
             # The real loop may grant an existing progress-based extension before
             # its next request. Project that same decision on this private state.
             seconds = max(0.0, state["prep_seconds"] - state["elapsed_s"]
@@ -2425,9 +2600,12 @@ def project_harness_author_request(
         if state["halt_reason"]:
             raise ValueError(state["stop_code"] + ":" + state["halt_reason"])
         if (state.get("candidate_section") or sid in state["section_stops"] or state["halt_reason"]
-                or state["write_attempts"].get(sid, 0) >= section_budget["writes"]
-                or _content_calls(state, stage) >= section_budget["turns"]):
+                or (not cost_control_enabled() and (
+                    state["write_attempts"].get(sid, 0) >= section_budget["writes"]
+                    or _content_calls(state, stage) >= section_budget["turns"]))):
             raise ValueError("next Prep action is not an available section author request")
+        if cost_control_enabled():
+            cost_business.require(_cost_prep_decision(state, stage))
         prompt = _section_author_prompt(material, state, item, section_budget, position, None, "")
     selected = copy.deepcopy([tool for tool in tools if tool["name"] in names])
     selected = [_plan_tool(state, tool) if tool["name"] == "submit_plan" else tool
@@ -2561,15 +2739,17 @@ def run_prep(
         state["require_complexity"] = True
     state["elapsed_before"] = state["elapsed_s"]
     state["clock_started"] = started
-    state["final_deadline"] = started + max(0.0, state["prep_seconds"] - state["elapsed_before"])
-    if deadline is not None:
-        state["final_deadline"] = min(state["final_deadline"], deadline)
-    # A Harness section returns its candidate before the separate final-review
-    # WorkItem. Its caller already supplies the Plan's bounded writing allocation;
-    # reserving finalization again would erase valid small section allocations.
-    state["deadline"] = (state["final_deadline"] if section_context is not None else
-                         max(started, state["final_deadline"] - FINALIZE_RESERVE_SECONDS))
-    state["active_deadline"] = state["deadline"]
+    if cost_control_enabled():
+        state["final_deadline"] = state["deadline"] = state["active_deadline"] = deadline
+    else:
+        state["final_deadline"] = started + max(
+            0.0, state["prep_seconds"] - state["elapsed_before"]
+        )
+        if deadline is not None:
+            state["final_deadline"] = min(state["final_deadline"], deadline)
+        state["deadline"] = (state["final_deadline"] if section_context is not None else
+                             max(started, state["final_deadline"] - FINALIZE_RESERVE_SECONDS))
+        state["active_deadline"] = state["deadline"]
     persist = state["persist"]
     usage = {"input_tokens": 0, "output_tokens": 0}
     tool_calls: list[dict[str, Any]] = []
@@ -2628,8 +2808,8 @@ def run_prep(
                     < MAX_PROTOCOL_RETRIES):
                 state["protocol_retries"][stage] = state["protocol_retries"].get(stage, 0) + 1
             can_retry = (failure["retryable"] and len(failures) < MAX_CALL_FAILURES
-                         and _content_calls(state, stage) < limit
-                         and state["stage_calls"].get(stage, 0) < total_limit
+                         and (cost_control_enabled() or (_content_calls(state, stage) < limit
+                         and state["stage_calls"].get(stage, 0) < total_limit))
                          and remaining_seconds(state["active_deadline"]) > 0)
             if not can_retry:
                 reason = f"{stage}:模型调用失败({failure['kind']}),保留草稿和缺口"
@@ -2651,7 +2831,14 @@ def run_prep(
             persist()
             return
         while not done() and not state["halt_reason"]:
-            if (_content_calls(state, stage) >= limit
+            cost_stage = cost_control_enabled() and (
+                stage in {"plan", "plan_repair"} or stage.startswith("section:"))
+            if cost_stage:
+                result = _cost_prep_decision(state, stage)
+                state["cost_decision"] = result
+                persist()
+                cost_business.require(result)
+            elif (_content_calls(state, stage) >= limit
                     or state["stage_calls"].get(stage, 0) >= total_limit):
                 break
             if (yield_after is not None
@@ -2667,6 +2854,7 @@ def run_prep(
                 from app.core.job_store import ensure_active
 
                 ensure_active(job_binding)
+            action_before = _cost_action_hash(state, stage) if cost_stage else ""
             request, messages = _prep_author_request(
                 state, tools, stage=stage, selected=selected, messages=messages,
                 position=position, material=material, learning_goal=learning_goal,
@@ -2735,6 +2923,13 @@ def run_prep(
                     break
                 continue
             if response.stop_reason != "tool_use":
+                if cost_stage:
+                    try:
+                        cost_business.observe_action(
+                            state, "plan" if stage == "plan_repair" else stage,
+                            action_before, _cost_action_hash(state, stage))
+                    finally:
+                        persist()
                 text_responses += 1
                 messages.extend([{"role": "assistant", "content": "未提交结构化工具调用"},
                                  {"role": "user", "content": "纯文本或伪工具文本未执行。"
@@ -2765,7 +2960,7 @@ def run_prep(
                         emit_call(block.name, dict(block.input))
                         handled = True
                         if block.name in {"submit_plan", "write_section"}:
-                            reserved = remaining_seconds(state["active_deadline"])
+                            reserved = min(120.0, remaining_seconds(state["active_deadline"]))
                             state["reserved_time_s"] = reserved
                             measured["tool_seconds"] += reserved
                             persist()
@@ -2849,6 +3044,12 @@ def run_prep(
                     stop(state, "author_failed", "同类工具参数协议错误在精简纠错后仍重复,"
                          "停止本阶段,不追加作者轮次")
                 persist()
+            if cost_stage:
+                try:
+                    cost_business.observe_action(state, "plan" if stage == "plan_repair" else stage,
+                                                 action_before, _cost_action_hash(state, stage))
+                finally:
+                    persist()
 
     def plan_ready() -> bool:
         return state["plan"] is not None and not state["plan_errors"]
@@ -2895,6 +3096,7 @@ def run_prep(
                               state["plan_review"], baseline, audit_path=review_path,
                               deadline=state["deadline"])
         state["plan_review"], state["plan_errors"] = checked["review"], checked["errors"]
+        _record_cost_plan_review(state, state["plan"], checked, material, learning_goal, baseline)
         if state["plan_errors"]:
             emit_progress("plan", "failed", "恢复规划审查未通过,需受控修正")
             for item in state["plan"]:
@@ -2983,7 +3185,8 @@ def run_prep(
                 _plan_delivery_errors({"sections": [existing]}, [item])
             ):
                 continue
-            if state["write_attempts"].get(sid, 0) >= _section_budget(state, sid)["writes"]:
+            if (not cost_control_enabled() and state["write_attempts"].get(sid, 0)
+                    >= _section_budget(state, sid)["writes"]):
                 state["section_stops"][sid] = "本节写入额度已用完,不启动作者调用"
             if sid in state["section_stops"]:
                 continue
@@ -2991,8 +3194,8 @@ def run_prep(
             measured = state["stage_usage"].get(f"section:{sid}", {})
             spent = sum(measured.get(key, 0.0) for key in
                         ("author_seconds", "tool_seconds", "repair_seconds"))
-            state["active_deadline"] = min(state["deadline"], time.perf_counter()
-                                            + max(0.0, budget["seconds"] - spent))
+            state["active_deadline"] = (state["deadline"] if cost_control_enabled() else
+                min(state["deadline"], time.perf_counter() + max(0.0, budget["seconds"] - spent)))
             while (sid not in state["written_sections"] and not state["halt_reason"]
                    and not state.get("candidate_section")):
                 state["revision_section_id"] = sid

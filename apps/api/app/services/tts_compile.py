@@ -17,6 +17,7 @@ from typing import Any
 
 from app.core.artifacts import artifact_lock, atomic_bytes, atomic_json, confined_path, course_path
 from app.core.config import settings
+from app.core.cost_runtime import controlled, stop
 from app.schemas.csl import Course
 from app.tts.edge import EdgeTTSProvider
 from app.tts.provider import TTSProvider
@@ -59,6 +60,11 @@ def compile_course_audio(course_id: str, provider: TTSProvider | None = None) ->
     if json.loads(path.read_text(encoding="utf-8")).get("version") == 2:
         print(f"↩ {course_id}: v2 书页课件无音频(P6 拍板 TTS 砍留位),跳过编译")
         return (0, 0)
+    if controlled():
+        raise stop(
+            "legacy_tts_handoff_required",
+            "旧音频编译尚未接入统一账务，已暂停；需先补齐稳定 job 归属和必要工作计划",
+        )
     return asyncio.run(_gen(provider or EdgeTTSProvider(), path))
 
 

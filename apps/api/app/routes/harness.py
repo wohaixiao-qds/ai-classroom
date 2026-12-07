@@ -6,6 +6,7 @@ from collections.abc import Callable
 from fastapi import APIRouter, BackgroundTasks, HTTPException, Query, Response
 
 from app.core import harness_store, outline_intent_store
+from app.schemas.cost import ResourcePolicyVersion
 from app.schemas.csl import CourseV2
 from app.schemas.harness import ContractValidationError, LearningContract
 from app.schemas.jobs import (
@@ -67,9 +68,10 @@ def outline_chat_confirm(session_id: str, request: OutlineChatConfirm) -> object
 def outline_chat_send(session_id: str, request: OutlineChatSend,
                       background: BackgroundTasks) -> object:
     def send() -> OutlineChatSession:
-        if outline_intent_store.begin(session_id, request.request_id,
-                                      request.expected_version, request.text):
-            background.add_task(outline_intent.process, session_id, request.request_id)
+        created, binding = outline_intent_store.begin(
+            session_id, request.request_id, request.expected_version, request.text)
+        if created:
+            background.add_task(outline_intent.process, session_id, request.request_id, binding)
         return outline_intent.get_session(session_id)
     return _call(send)
 
@@ -91,8 +93,13 @@ def curriculum_snapshot(task_id: str, url: str = Query(min_length=1, max_length=
 
 
 def _call[T](action: Callable[[], T]) -> T:
+    from app.core.cost_runtime import CostControlStop
+
     try:
         return action()
+    except CostControlStop as error:
+        raise HTTPException(409, {"code": "cost_control_stop", "message": "成本控制暂停",
+            "cost_decision": error.decision.model_dump(mode="json")}) from error
     except service.HarnessAPIError as error:
         raise HTTPException(409, {"code": error.code, "message": str(error)}) from error
     except harness_store.HarnessNotFound as error:
@@ -121,13 +128,14 @@ def _call[T](action: Callable[[], T]) -> T:
 
 
 @router.post("/contracts/preview", response_model=HarnessContractReview)
-def contract_preview(contract: LearningContract) -> object:
-    return service.review_contract(contract)
+def contract_preview(contract: LearningContract,
+                     resource_policy_version: ResourcePolicyVersion = "legacy-default") -> object:
+    return _call(lambda: service.review_contract(contract, resource_policy_version))
 
 
 @router.post("/outlines/intent-preview", response_model=OutlineIntentPreview)
 def outline_intent_preview(request: OutlineIntentPreviewRequest) -> object:
-    return service.preview_outline_intent(request.intent)
+    return service.preview_outline_intent(request.intent, request.resource_policy_version)
 
 
 @router.post("/outlines/tasks", response_model=OutlineTaskCreated)
@@ -220,8 +228,9 @@ def system_outline_preview_decision(
 
 
 @router.get("/tasks/{task_id}/outline-course", response_model=OutlineCourseView)
-def outline_course_read(task_id: str) -> object:
-    return _call(lambda: outline_course.describe(task_id))
+def outline_course_read(task_id: str, resource_policy_version: ResourcePolicyVersion =
+                        "hy4-autonomy-v1") -> object:
+    return _call(lambda: outline_course.describe(task_id, resource_policy_version))
 
 
 @router.post("/tasks/{task_id}/outline-course", response_model=OutlineCourseView)

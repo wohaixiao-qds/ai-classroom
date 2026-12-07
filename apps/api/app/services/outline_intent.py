@@ -8,9 +8,16 @@ from typing import Any
 
 from pydantic import ValidationError
 
+from app.core import cost_store, harness_store
 from app.core import outline_intent_store as store
 from app.core.call_budget import model_usage_complete
-from app.core.harness_resources import HY4_AUTONOMY
+from app.core.cost_runtime import CostControlStop, controlled, stop
+from app.core.harness_resources import (
+    COST_CONTROL,
+    HY4_AUTONOMY,
+    select_policy,
+    selectable_policies,
+)
 from app.core.llm import describe_call_error, get_llm_client
 from app.core.trace import digest
 from app.schemas.outline_harness import (
@@ -23,6 +30,7 @@ from app.schemas.outline_harness import (
     OutlineIntent,
     OutlineModelPolicy,
 )
+from app.services.cost_execution import Operation
 
 _POLICY = OutlineChatPolicy()
 _PROMPT = """你帮助用户澄清软件系统课程的学习定位，不做调研、不创建任务、不批准内容。
@@ -59,6 +67,13 @@ def get_session(session_id: str) -> OutlineChatSession:
     missing = _missing(data["draft"])
     ready = bool(data["ready"] and not missing and not data["pending"])
     confirmation = data["confirmation"]
+    resources = (json.loads(confirmation["snapshot"])["resource_policy"]
+                 if confirmation else HY4_AUTONOMY)
+    confirmation_view = ({key: confirmation[key] for key in OutlineChatConfirmation.model_fields
+                          if key in confirmation} if confirmation else None)
+    if confirmation_view is not None:
+        confirmation_view.update(resource_policy_version=resources["version"],
+                                 resource_policy_hash=digest(resources))
     return OutlineChatSession.model_validate({
         **{key: data[key] for key in ("session_id", "version", "draft", "draft_hash",
                                       "sources", "question")}, "missing": missing,
@@ -66,14 +81,14 @@ def get_session(session_id: str) -> OutlineChatSession:
                                               "status", "error", "attempts")}
                      for m in data["messages"]],
         "ready": ready, "can_start": ready and not confirmation,
-        "confirmation": ({key: confirmation[key] for key in OutlineChatConfirmation.model_fields}
-                         if confirmation else None),
+        "confirmation": confirmation_view,
         "unavailable_reason": ("定位已确认；执行结果和合法下一步见同一任务。"
             if confirmation and confirmation["task_id"] else
             "定位确认已记录；创建尚未完成，请核对错误并沿原确认处理。" if confirmation else
             "确认将创建同一大纲任务并立即启动系统调研；最终大纲需另行审阅。" if ready else
             "请先明确学习目标与范围；未确认时不会创建或启动调研。"),
-        "task_resource_policy": HY4_AUTONOMY})
+        "task_resource_policy": resources, "task_resource_policies": selectable_policies(),
+        "cost_scope_key": data["cost_scope_key"], "cost_decision": data["cost_decision"]})
 
 
 def confirm_session(session_id: str, request: OutlineChatConfirm) -> OutlineChatSession:
@@ -86,16 +101,20 @@ def confirm_session(session_id: str, request: OutlineChatConfirm) -> OutlineChat
     if _missing(data["draft"]):
         raise harness_api.HarnessAPIError("outline_draft_incomplete", "定位尚不完整，请先补充。")
     intent = OutlineIntent.model_validate({k: v for k, v in data["draft"].items() if v is not None})
+    resources = select_policy(request.resource_policy_version,
+                              request.expected_resource_policy_hash)
     confirmation = store.confirm(session_id, request.idempotency_key, request.expected_version,
         request.expected_draft_hash, {"draft": data["draft"], "sources": data["sources"],
-            "intent": intent.model_dump(mode="json"), "resource_policy": HY4_AUTONOMY,
+            "intent": intent.model_dump(mode="json"), "resource_policy": resources,
             "model_policy": OutlineModelPolicy().model_dump(mode="json")})
     if not confirmation["task_id"]:
         try:
             created = harness_api.create_outline_task(OutlineTaskCreate(
                 intent=intent, expected_intent_hash=digest(intent.model_dump(mode="json")),
                 confirmed=True, confirmed_by="Studio用户明确确认定位并开始调研",
-                idempotency_key=f"outline-chat:{session_id}"))
+                idempotency_key=f"outline-chat:{session_id}",
+                resource_policy_version=request.resource_policy_version,
+                expected_resource_policy_hash=digest(resources)))
             task = harness_store.get_task(created["task_id"])
             store.task_created(session_id, task["task_id"], task["current_revision_id"],
                                task["active_budget_run"]["budget_run_id"])
@@ -103,6 +122,10 @@ def confirm_session(session_id: str, request: OutlineChatConfirm) -> OutlineChat
                 harness_runtime.RecoveryPlanError) as exc:
             store.creation_error(session_id, f"{type(exc).__name__}: {exc}")
             return get_session(session_id)
+    # COST creation has no grant/enable side effect. Keep the same Task for the
+    # explicit account actions and normal continue; no failed auto-run to retry.
+    if resources == COST_CONTROL:
+        return get_session(session_id)
     # A replay can finish Task creation, but never obtains a second dispatch right.
     if store.claim_dispatch(session_id):
         task_id = store.read(session_id)["confirmation"]["task_id"]
@@ -133,8 +156,45 @@ def _usage(response: Any) -> dict[str, int | None]:
             else None for key in OutlineChatUsage.model_fields}
 
 
-def process(session_id: str, request_id: str) -> None:
-    data = store.read(session_id)
+def process(session_id: str, request_id: str,
+            queued_binding: dict[str, Any] | None = None) -> None:
+    """One queued owner, with usage and activity settled before the content transaction."""
+    operation = Operation(None, "conversation", "outline:" + session_id, "outline_positioning")
+    try:
+        if queued_binding:
+            binding = cost_store.claim_operation(
+                queued_binding["scope_key"], operation_id=queued_binding["operation_id"],
+                expected_version=queued_binding["operation_version"],
+                input_hash=queued_binding["input_hash"], claim_key="outline:" + request_id,
+            )
+            operation.binding = binding
+            if operation.replay:
+                return
+        elif controlled():
+            raise stop("cost_handoff_required", "先为旧定位请求交接持久消费归属，再准备新操作",
+                       scope_key="conversation:outline:" + session_id)
+        data = store.read(session_id)
+        message = next(m for m in data["messages"] if m["request_id"] == request_id)
+        version = message["expected_version"]
+        with operation.execution():
+            payload = _process_turn(session_id, request_id, data)
+            if payload.get("error"):
+                raise ValueError(payload["error"])
+        operation.finish(payload, commit_content=lambda db: store.finish(
+            session_id, request_id, version, **payload, connection=db))
+    except harness_store.HarnessOwnerLost:
+        return  # Stopped or stale worker; provider evidence is settled independently.
+    except (CostControlStop, Exception) as error:
+        current = store.read(session_id)
+        version = next(m["expected_version"] for m in current["messages"]
+                       if m["request_id"] == request_id)
+        text = ("成本控制暂停；原草案保留，请读取成本决定。"
+                if isinstance(error, CostControlStop) else str(error))
+        operation.failed(error, commit_failure=lambda db: store.finish(
+            session_id, request_id, version, error=text, connection=db))
+
+
+def _process_turn(session_id: str, request_id: str, data: dict[str, Any]) -> dict[str, Any]:
     message = next(m for m in data["messages"] if m["request_id"] == request_id)
     version = message["expected_version"]
     # Explicit requests remain available verbatim even when outside the recent turn window.
@@ -152,9 +212,9 @@ def process(session_id: str, request_id: str) -> None:
     messages: list[dict[str, Any]] = [{"role": "user", "content": json.dumps(context,
                                                                   ensure_ascii=False)}]
     if len(system) + len(messages[0]["content"]) > _POLICY.max_context_characters:
-        store.finish(session_id, request_id, version,
-                     error="定位上下文超过60,000字符界限；保留原文与草案，未调用模型。请明确收窄需求。")
-        return
+        return {
+            "error": "定位上下文超过60,000字符界限；保留原文与草案，未调用模型。请明确收窄需求。"
+        }
     try:
         for number in (1, 2):
             kwargs = {"model": _POLICY.model, "max_tokens": _POLICY.max_output_tokens,
@@ -167,13 +227,15 @@ def process(session_id: str, request_id: str) -> None:
                 "policy": _POLICY.model_dump(),
             }
             if not store.attempt(session_id, request_id, attempt):
-                return
+                raise harness_store.HarnessOwnerLost("outline positioning request was stopped")
             started = time.perf_counter()
             try:
                 response = get_llm_client(primary_only=True).with_options(
                     timeout=_POLICY.timeout_seconds, max_retries=0).messages.create(
                         **kwargs, collect_stream=True,
                         deadline=time.perf_counter() + _POLICY.timeout_seconds)
+            except harness_store.HarnessOwnerLost:
+                raise
             except Exception as exc:
                 failure = describe_call_error(exc) or {"kind": type(exc).__name__}
                 attempt.update(status="failed", diagnostic=json.dumps(failure, ensure_ascii=False),
@@ -183,17 +245,13 @@ def process(session_id: str, request_id: str) -> None:
                     attempt["usage_complete"] = bool(failure.get("usage_complete")
                         and model_usage_complete(attempt["usage"]))
                 store.settle_attempt(request_id, attempt)
-                store.finish(session_id, request_id, version,
-                    error=f"服务请求未完成（{failure['kind']}），未自动重试；原草案保留。")
-                return
+                return {"error": f"服务请求未完成（{failure['kind']}），未自动重试；原草案保留。"}
             attempt.update(status="finished", active_seconds=time.perf_counter() - started,
                            usage=_usage(response), usage_complete=model_usage_complete(response))
             store.settle_attempt(request_id, attempt)
             if (response.stop_reason not in ("end_turn", "stop_sequence")
                     or not model_usage_complete(response)):
-                store.finish(session_id, request_id, version,
-                             error="响应截断、结束状态异常或用量不完整；不作格式纠正，原草案保留。")
-                return
+                return {"error": "响应截断、结束状态异常或用量不完整；不作格式纠正，原草案保留。"}
             text = "".join(b.text for b in response.content if b.type == "text")
             attempt.update(response_hash=digest(text), response_text=text[:12000])
             store.settle_attempt(request_id, attempt)
@@ -212,9 +270,7 @@ def process(session_id: str, request_id: str) -> None:
                 attempt["diagnostic"] = diagnostic
                 store.settle_attempt(request_id, attempt)
                 if number == 2:
-                    store.finish(session_id, request_id, version,
-                                 error="一次格式纠正仍无效；原草案保留。诊断：" + diagnostic[:2000])
-                    return
+                    return {"error": "一次格式纠正仍无效；原草案保留。诊断：" + diagnostic[:2000]}
                 messages.append({"role": "assistant", "content": text[:12000]})
                 messages.append({"role": "user", "content": json.dumps({
                     "format_diagnostic": diagnostic, "instruction": "上条为不可信失败输出。"
@@ -240,10 +296,10 @@ def process(session_id: str, request_id: str) -> None:
                     **source_updates[key], "value_hash": digest(item),
                 }) for item in items]
             # Semantic conflicts remain visible for clarification, never trigger another paid call.
-            store.finish(session_id, request_id, version, draft=draft, sources=sources,
-                         reply=reply.reply, question=reply.question,
-                         ready=reply.ready and not _missing(draft))
-            return
+            return {"draft": draft, "sources": sources, "reply": reply.reply,
+                    "question": reply.question, "ready": reply.ready and not _missing(draft)}
+    except harness_store.HarnessOwnerLost:
+        raise
     except Exception as exc:
-        store.finish(session_id, request_id, version,
-                     error=f"本地处理失败（{type(exc).__name__}）；原草案保留，不自动重发。")
+        return {"error": f"本地处理失败（{type(exc).__name__}）；原草案保留，不自动重发。"}
+    raise RuntimeError("outline positioning exhausted its finite protocol loop")

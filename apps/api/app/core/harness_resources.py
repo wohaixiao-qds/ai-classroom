@@ -4,7 +4,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from app.core.config import settings
-from app.core.harness_policy import current_manifest
+from app.core.harness_policy import current_manifest, effective_resources
 
 HY4_CALIBRATION: dict[str, str | int] = {
     "version": "hy4-calibration-v1",
@@ -47,9 +47,36 @@ COST_CONTROL: dict[str, str | int] = {
 }
 
 
-def cost_control_enabled() -> bool:
-    manifest = current_manifest()
-    return bool(manifest and manifest.get("resource_policy") == COST_CONTROL)
+def selectable_policies() -> list[dict[str, Any]]:
+    from app.core.trace import digest
+
+    return [{"version": policy["version"], "policy": dict(policy),
+             "policy_hash": digest(policy), "grants_on_creation": policy != COST_CONTROL}
+            for policy in (COST_CONTROL, HY4_AUTONOMY)]
+
+
+def select_policy(version: str, expected_hash: str | None = None) -> dict[str, Any] | None:
+    """Accept only server-owned policies; a cost choice confirms its exact preview."""
+    from app.core.harness_store import HarnessConflict, HarnessValidationError
+    from app.core.trace import digest
+
+    if version == "legacy-default":
+        selected = resource_policy()
+    elif version == "hy4-autonomy-v1":
+        selected = dict(HY4_AUTONOMY)
+    elif version == "cost-control-v1":
+        selected = dict(COST_CONTROL)
+    else:
+        raise HarnessValidationError("unknown resource policy")
+    if (selected == COST_CONTROL and expected_hash is None) or (
+        expected_hash is not None and expected_hash != digest(selected)
+    ):
+        raise HarnessConflict("resource policy changed; confirm its exact preview hash")
+    return selected
+
+
+def cost_control_enabled(manifest: dict[str, Any] | None = None) -> bool:
+    return bool(effective_resources(manifest) == COST_CONTROL)
 
 
 OUTLINE_MODEL_POLICY: dict[str, str] = {
@@ -63,7 +90,7 @@ OUTLINE_MODEL_POLICY: dict[str, str] = {
 
 def resource_policy() -> dict[str, str | int] | None:
     manifest = current_manifest()
-    if manifest and manifest.get("resource_policy") == COST_CONTROL:
+    if effective_resources() == COST_CONTROL:
         return dict(COST_CONTROL)
     if (manifest and manifest.get("outline_course_handoff")
             and manifest.get("model_policy") == OUTLINE_MODEL_POLICY
@@ -123,6 +150,18 @@ def continuation_decision(history: list[dict[str, Any]], *,
 
 
 def shared_capacity(ledger: dict[str, Any]) -> dict[str, float]:
+    from app.core import cost_runtime, cost_store
+
+    if cost_control_enabled():
+        view = cost_store.scope_view(cost_runtime.require_context().scope_key)
+        available = {
+            dimension: [float(balance.available) for account in view.accounts
+                        for balance in account.balances
+                        if balance.dimension == dimension and balance.available is not None]
+            for dimension in ("active_microseconds", "model_requests")
+        }
+        return {"seconds": min(available["active_microseconds"], default=0) / 1_000_000,
+                "model_attempts": min(available["model_requests"], default=0)}
     pending = sum(float(row.get("reserved_active_seconds") or 0)
                   for key in ("attempts", "tool_actions") for row in ledger[key]
                   if row.get("status") == "started")

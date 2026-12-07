@@ -8,7 +8,7 @@ from typing import Any
 
 from app.core import harness_store as store
 from app.core.harness_policy import manifest_policy
-from app.core.harness_resources import HY4_AUTONOMY, OUTLINE_MODEL_POLICY
+from app.core.harness_resources import COST_CONTROL, HY4_AUTONOMY, OUTLINE_MODEL_POLICY
 from app.core.trace import digest
 from app.schemas.harness import LearningContract, approve_contract, contract_digest
 from app.schemas.jobs import HarnessPlanRequest, HarnessRecoveryPlan
@@ -25,7 +25,10 @@ def project_key(parent_task_id: str, node_id: str) -> str:
     return "outline-course-" + digest({"parent_task_id": parent_task_id, "node_id": node_id})[:24]
 
 
-def describe(task_id: str) -> dict[str, Any]:
+def describe(task_id: str, policy_version: str = "hy4-autonomy-v1") -> dict[str, Any]:
+    if policy_version not in {"hy4-autonomy-v1", "cost-control-v1"}:
+        raise store.HarnessValidationError("unsupported course resource policy")
+    resources = COST_CONTROL if policy_version == "cost-control-v1" else HY4_AUTONOMY
     preview = store.read_system_outline_preview(task_id)
     if preview["status"] != "confirmed":
         raise store.HarnessConflict("请先确认系统大纲，再核对第一课学习要求")
@@ -61,6 +64,10 @@ def describe(task_id: str) -> dict[str, Any]:
             "SELECT task_id,status FROM harness_tasks WHERE project_key=? ORDER BY created_at",
             (project_key(task_id, node["id"]),),
         ).fetchone()
+        if child:
+            # A policy selector cannot create another child or mutate its frozen handoff.
+            revision = store.get_current_revision(child["task_id"])
+            resources = revision["manifest"]["resource_policy"]
     binding = {key: preview[key] for key in (
         "task_id", "revision_id", "owner_epoch", "preview_hash", "candidate_hash", "outline_hash",
         "review_report_hash", "contract_mapping_hash")}
@@ -70,15 +77,15 @@ def describe(task_id: str) -> dict[str, Any]:
                    effective_provenance_hash=mapping.get("effective_provenance_hash"),
                    mapping_rules_hash=mapping["mapping_rules_hash"],
                    model_policy_hash=digest(OUTLINE_MODEL_POLICY),
-                   resource_policy_hash=digest(HY4_AUTONOMY),
+                   resource_policy_hash=digest(resources),
                    authorized_changes=changes, version="outline-course-handoff-v1")
     return {"parent_task_id": task_id, "node_id": node["id"], "title": node["title"],
             "binding": binding, "handoff_hash": digest(binding),
             "original_contract_hash": mapped["contract_hash"],
             "contract_hash": contract_digest(derived), "contract": derived.model_dump(mode="json"),
             "authorized_changes": changes, "model_policy": OUTLINE_MODEL_POLICY,
-            "model_policy_hash": digest(OUTLINE_MODEL_POLICY), "resource_policy": HY4_AUTONOMY,
-            "resource_policy_hash": digest(HY4_AUTONOMY),
+            "model_policy_hash": digest(OUTLINE_MODEL_POLICY), "resource_policy": resources,
+            "resource_policy_hash": digest(resources),
             "child_task_id": child["task_id"] if child else None,
             "child_status": child["status"] if child else None,
             "created": False, "dispatch": None, "dispatch_error": None}
@@ -94,7 +101,9 @@ def validate_creation(connection: sqlite3.Connection, handoff: dict[str, Any],
             or task["current_revision_id"] != binding["revision_id"]
             or task["owner_epoch"] != binding["owner_epoch"]):
         raise store.HarnessConflict("父级大纲版本或执行权已变化，请刷新")
-    current = describe(binding["task_id"])
+    policy_version = ("cost-control-v1" if binding["resource_policy_hash"] == digest(COST_CONTROL)
+                      else "hy4-autonomy-v1")
+    current = describe(binding["task_id"], policy_version)
     if (current["binding"] != binding or current["handoff_hash"] != handoff["handoff_hash"]
             or contract_hash != current["contract_hash"]
             or key != project_key(binding["task_id"], binding["node_id"])):
@@ -104,9 +113,11 @@ def validate_creation(connection: sqlite3.Connection, handoff: dict[str, Any],
 
 
 def authorize(task_id: str, request: OutlineCourseAuthorization) -> dict[str, Any]:
-    view = describe(task_id)
+    view = describe(task_id, request.resource_policy_version)
     if request.expected_handoff_hash != view["handoff_hash"]:
         raise store.HarnessConflict("单课学习要求或父版本已变化，请刷新核对")
+    if view["child_task_id"] is not None:
+        return view
     handoff = {"binding": view["binding"], "handoff_hash": view["handoff_hash"],
                "authorization": request.model_dump(mode="json")}
     contract = approve_contract(LearningContract.model_validate(view["contract"]),
@@ -115,10 +126,10 @@ def authorize(task_id: str, request: OutlineCourseAuthorization) -> dict[str, An
         project_key=project_key(task_id, view["node_id"]), contract=contract,
         authorized_by=request.confirmed_by, authorization_reason=request.reason,
         idempotency_key="outline-course-first-v1", model_policy=OUTLINE_MODEL_POLICY,
-        resource_policy_override=HY4_AUTONOMY, outline_course_handoff=handoff)
+        resource_policy_override=view["resource_policy"], outline_course_handoff=handoff)
     child_id = str(task["task_id"])
     view.update(child_task_id=child_id, child_status=task["status"], created=task["created"])
-    if task["created"]:
+    if task["created"] and view["resource_policy"] != COST_CONTROL:
         # Explicit creation authorization permits this first dispatch only. Replays only read.
         try:
             manifest = store.get_current_revision(child_id)["manifest"]

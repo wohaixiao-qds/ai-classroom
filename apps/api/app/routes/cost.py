@@ -1,22 +1,75 @@
-"""Local trusted cost operations; sync routes execute SQLite work in FastAPI's pool."""
+"""Trusted local cost API; every write is explicit and versioned, never automatic."""
 
 from __future__ import annotations
 
+import logging
 import sqlite3
 from collections.abc import Callable
-from typing import Any
 
 from fastapi import APIRouter, HTTPException, Query
 
-from app.core import cost_store, harness_store
-from app.schemas.cost import CostAuthorizationRequest, CostScopeView
+from app.core import cost_pricing, cost_store, harness_store
+from app.core.cost_runtime import CostControlStop
+from app.schemas.cost import (
+    CostAuthorizationReceipt,
+    CostAuthorizationRequest,
+    CostConfigureRequest,
+    CostConfigureResult,
+    CostEnableRequest,
+    CostEnableResult,
+    CostErrorDetail,
+    CostErrorResponse,
+    CostEvidenceImportReceipt,
+    CostEvidenceImportRequest,
+    CostFixedFeeReceipt,
+    CostFixedFeeRequest,
+    CostLegacyImportReceipt,
+    CostLegacyImportRequest,
+    CostLegacyPreview,
+    CostLegacyPreviewRequest,
+    CostLegacyReconciliationReceipt,
+    CostLegacyReconciliationRequest,
+    CostLegacySourcePage,
+    CostOperationPage,
+    CostOperationRecoveryRequest,
+    CostOperationRecoveryResult,
+    CostPolicyView,
+    CostPriceReceipt,
+    CostPriceRegistration,
+    CostPriceView,
+    CostReconcileReceipt,
+    CostReconcileRequest,
+    CostRequestView,
+    CostResourceHandoffReceipt,
+    CostResourceHandoffRequest,
+    CostScopeView,
+    CostStatusView,
+    ScopeKind,
+)
 
-router = APIRouter(prefix="/api/v1/cost", tags=["cost"])
+LOGGER = logging.getLogger(__name__)
+router = APIRouter(
+    prefix="/api/v1/cost",
+    tags=["cost"],
+    responses={code: {"model": CostErrorResponse} for code in (404, 409, 422, 503)},
+)
+
+
+def cost_http_error(error: CostControlStop) -> HTTPException:
+    """Catch CostControlStop explicitly at each HTTP boundary (it is BaseException)."""
+    detail = CostErrorDetail(
+        code="cost_control_stop",
+        message="成本控制暂停本次工作",
+        cost_decision=error.decision,
+    )
+    return HTTPException(409, detail.model_dump(mode="json"))
 
 
 def _call[T](action: Callable[[], T]) -> T:
     try:
         return action()
+    except CostControlStop as error:
+        raise cost_http_error(error) from error
     except harness_store.HarnessNotFound as error:
         raise HTTPException(404, {"code": "cost_not_configured", "message": str(error)}) from error
     except harness_store.HarnessConflict as error:
@@ -24,45 +77,198 @@ def _call[T](action: Callable[[], T]) -> T:
     except harness_store.HarnessValidationError as error:
         raise HTTPException(422, {"code": "cost_invalid", "message": str(error)}) from error
     except sqlite3.OperationalError as error:
+        busy = "locked" in str(error).lower() or "busy" in str(error).lower()
+        if not busy:
+            LOGGER.exception("cost ledger unavailable")
         raise HTTPException(
-            503, {"code": "ledger_busy", "message": "成本账暂不可用，请稍后刷新。"}
+            503,
+            {
+                "code": "ledger_busy" if busy else "ledger_unavailable",
+                "message": "成本账忙，请稍后刷新。"
+                if busy
+                else "成本账暂不可读取，请查看服务日志。",
+            },
         ) from error
 
 
-@router.get("/status")
-def status() -> dict[str, Any]:
-    def read() -> dict[str, Any]:
-        with harness_store._read_connection() as db:
-            return {
-                "policy_version": cost_store.POLICY_VERSION,
-                "enabled_scopes": db.execute(
-                    "SELECT COUNT(*) FROM cost_scopes WHERE enabled=1"
-                ).fetchone()[0],
-                "accounts": [dict(row) for row in db.execute("SELECT * FROM cost_accounts")],
-                "cash_status": "费用未知；现金硬控未启用",
-                "coverage": "显式启用范围；不自动为旧任务或会话授予额度",
-            }
+@router.get("/status", response_model=CostStatusView)
+def status(history: bool = False, limit: int = Query(100, ge=1, le=200)) -> CostStatusView:
+    return _call(lambda: cost_store.status_view(history=history, limit=limit))
 
-    return _call(read)
+
+@router.get("/resource-policies", response_model=list[CostPolicyView])
+def resource_policies() -> list[CostPolicyView]:
+    from app.core.harness_resources import selectable_policies
+
+    return [CostPolicyView.model_validate(row) for row in selectable_policies()]
 
 
 @router.get("/scopes/{kind}/{scope_id}", response_model=CostScopeView)
 def scope(
-    kind: str, scope_id: str, history: bool = False, limit: int = Query(100, ge=1, le=200)
+    kind: ScopeKind, scope_id: str, history: bool = False, limit: int = Query(100, ge=1, le=200)
 ) -> CostScopeView:
     return _call(lambda: cost_store.scope_view(f"{kind}:{scope_id}", history=history, limit=limit))
 
 
-@router.post("/accounts/{account_id}/authorizations")
-def authorize(account_id: str, request: CostAuthorizationRequest) -> dict[str, Any]:
-    # This app is local-only. Identity comes from the server, never from request text.
+@router.post("/scopes/{kind}/{scope_id}/configuration", response_model=CostConfigureResult)
+def configure(kind: ScopeKind, scope_id: str, request: CostConfigureRequest) -> CostConfigureResult:
+    # This is explicit zero-authority configuration, not authorization or enable.
     return _call(
-        lambda: cost_store.authorize_increment(
-            account_id=account_id,
-            increments={str(key): value for key, value in request.increments.items()},
-            actor="self",
-            idempotency_key=request.idempotency_key,
-            reason=request.reason,
-            expected_version=request.expected_version,
+        lambda: CostConfigureResult.model_validate(
+            cost_store.configure_scope(
+                kind=kind,
+                scope_id=scope_id,
+                cycle=request.cycle,
+                currency=request.currency,
+            )
+        )
+    )
+
+
+@router.post("/scopes/{kind}/{scope_id}/enable", response_model=CostEnableResult)
+def enable(kind: ScopeKind, scope_id: str, request: CostEnableRequest) -> CostEnableResult:
+    return _call(
+        lambda: CostEnableResult.model_validate(
+            cost_store.enable_scope(
+                f"{kind}:{scope_id}",
+                expected_work_version=request.expected_work_version,
+                reason=request.reason,
+                idempotency_key=request.idempotency_key,
+            )
+        )
+    )
+
+
+@router.post("/accounts/{account_id}/authorizations", response_model=CostAuthorizationReceipt)
+def authorize(account_id: str, request: CostAuthorizationRequest) -> CostAuthorizationReceipt:
+    # The actor comes from the server's trusted local identity, never request text.
+    return _call(lambda: cost_store.authorize_public(account_id, request))
+
+
+@router.get("/requests/{request_id}", response_model=CostRequestView)
+def request_detail(request_id: str) -> CostRequestView:
+    return _call(lambda: cost_store.request_view(request_id))
+
+
+@router.post("/requests/{request_id}/reconciliations", response_model=CostReconcileReceipt)
+def reconcile(request_id: str, request: CostReconcileRequest) -> CostReconcileReceipt:
+    return _call(lambda: cost_store.reconcile_public(request_id, request))
+
+
+@router.post("/requests/{request_id}/evidence-imports", response_model=CostEvidenceImportReceipt)
+def import_evidence(
+    request_id: str, request: CostEvidenceImportRequest
+) -> CostEvidenceImportReceipt:
+    from app.core import cost_evidence
+
+    return _call(lambda: cost_evidence.import_evidence(request_id, request))
+
+
+@router.get("/operations", response_model=CostOperationPage)
+def operations(
+    limit: int = Query(50, ge=1, le=100), after_operation_id: str = Query("", max_length=128)
+) -> CostOperationPage:
+    from app.services import cost_recovery
+
+    return _call(
+        lambda: cost_recovery.operations(limit=limit, after_operation_id=after_operation_id)
+    )
+
+
+@router.post("/operations/{operation_id}/recovery", response_model=CostOperationRecoveryResult)
+def recover_operation(
+    operation_id: str, request: CostOperationRecoveryRequest
+) -> CostOperationRecoveryResult:
+    from app.services import cost_recovery
+
+    return _call(lambda: cost_recovery.recover(operation_id, request))
+
+
+@router.get("/prices", response_model=list[CostPriceView])
+def prices(limit: int = Query(100, ge=1, le=200)) -> list[CostPriceView]:
+    return _call(
+        lambda: [CostPriceView.model_validate(row) for row in cost_pricing.contracts(limit=limit)]
+    )
+
+
+@router.post("/prices", response_model=CostPriceReceipt)
+def register_price(request: CostPriceRegistration) -> CostPriceReceipt:
+    # Source-backed evidence is an explicit trusted local operator assertion.
+    # Registration never enables a cash cap or creates any resource allowance.
+    return _call(lambda: CostPriceReceipt.model_validate(cost_pricing.register(request)))
+
+
+@router.post("/fixed-fees", response_model=CostFixedFeeReceipt)
+def record_fixed_fee(request: CostFixedFeeRequest) -> CostFixedFeeReceipt:
+    from app.core import cost_fixed_fees
+
+    return _call(lambda: CostFixedFeeReceipt.model_validate(cost_fixed_fees.record(request)))
+
+
+
+@router.post("/legacy/{task_id}/preview", response_model=CostLegacyPreview)
+def legacy_preview(task_id: str, request: CostLegacyPreviewRequest) -> CostLegacyPreview:
+    from app.core import cost_legacy
+
+    return _call(lambda: CostLegacyPreview.model_validate(
+        cost_legacy.preview(task_id, cycle=request.cycle)))
+
+
+@router.post("/legacy/{task_id}/import", response_model=CostLegacyImportReceipt)
+def legacy_import(task_id: str, request: CostLegacyImportRequest) -> CostLegacyImportReceipt:
+    from app.core import cost_legacy
+
+    return _call(lambda: CostLegacyImportReceipt.model_validate(
+        cost_legacy.import_known(task_id, **request.model_dump())))
+
+
+@router.post("/legacy/{task_id}/handoff", response_model=CostResourceHandoffReceipt)
+def legacy_handoff(task_id: str, request: CostResourceHandoffRequest) -> CostResourceHandoffReceipt:
+    from app.core import cost_checkpoint, cost_legacy
+
+    # The executed implementation hash is always recomputed on this server.
+    return _call(lambda: CostResourceHandoffReceipt.model_validate(cost_legacy.handoff(
+        task_id, behavior_hash=cost_checkpoint.behavior_hash(), **request.model_dump())))
+@router.get("/legacy/{task_id}/sources", response_model=CostLegacySourcePage)
+def legacy_sources(
+    task_id: str,
+    limit: int = Query(50, ge=1, le=100),
+    after_source_key: str = Query("", max_length=64),
+) -> CostLegacySourcePage:
+    from app.core import cost_legacy_reconcile
+
+    return _call(
+        lambda: CostLegacySourcePage.model_validate(
+            cost_legacy_reconcile.sources(task_id, limit=limit, after_source_key=after_source_key)
+        )
+    )
+
+
+@router.post(
+    "/legacy/{task_id}/sources/{source_key}/reconciliations",
+    response_model=CostLegacyReconciliationReceipt,
+)
+def reconcile_legacy_source(
+    task_id: str, source_key: str, request: CostLegacyReconciliationRequest
+) -> CostLegacyReconciliationReceipt:
+    from app.core import cost_legacy_reconcile
+
+    return _call(
+        lambda: CostLegacyReconciliationReceipt.model_validate(
+            cost_legacy_reconcile.reconcile(task_id, source_key, **request.model_dump())
+        )
+    )
+
+
+@router.get(
+    "/legacy/{task_id}/reconciliations/{reconciliation_id}",
+    response_model=CostLegacyReconciliationReceipt,
+)
+def legacy_reconciliation(task_id: str, reconciliation_id: str) -> CostLegacyReconciliationReceipt:
+    from app.core import cost_legacy_reconcile
+
+    return _call(
+        lambda: CostLegacyReconciliationReceipt.model_validate(
+            cost_legacy_reconcile.receipt(task_id, reconciliation_id)
         )
     )

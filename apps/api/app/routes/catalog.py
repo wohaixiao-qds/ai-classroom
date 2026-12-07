@@ -11,7 +11,9 @@ from fastapi.responses import Response
 
 from app.core.catalog_store import record_action
 from app.core.harness_store import HarnessStoreError
+from app.routes.cost import _call as cost_call
 from app.schemas.catalog import ActionResult, Catalog, CatalogAction
+from app.schemas.cost import CostErrorResponse
 from app.services import job_lifecycle
 from app.services.catalog import build_catalog
 
@@ -40,7 +42,8 @@ def catalog() -> Catalog:
     return build_catalog()
 
 
-@router.post("/catalog/action", response_model=ActionResult)
+@router.post("/catalog/action", response_model=ActionResult,
+             responses={409: {"model": CostErrorResponse}})
 def catalog_action(req: CatalogAction) -> ActionResult:
     """记录课表点击意图。备课/调研类(M5)顺手派后台任务,按钮即刻变真。"""
     if req.kind in ("request_prep", "request_research"):
@@ -48,12 +51,12 @@ def catalog_action(req: CatalogAction) -> ActionResult:
 
         reconcile_job(req.kind, req.target)
         try:
-            job_lifecycle.require_queueable(req.kind, req.target)
+            cost_call(lambda: job_lifecycle.require_queueable(req.kind, req.target))
         except ValueError as exc:
             raise HTTPException(409, str(exc)) from exc
         row = record_action(req.kind, req.target, req.label)
         if row["created"]:
-            log = start_job(req.kind, req.target, action_id=row["id"])
+            log = cost_call(lambda: start_job(req.kind, req.target, action_id=row["id"]))
             row["status"] = "running"
             row["detail"] = f"后台执行中,日志: {log}"
     else:

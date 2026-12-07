@@ -11,6 +11,7 @@ import json
 import sqlite3
 import time
 import uuid
+from contextlib import nullcontext
 from typing import Any
 
 from app.core.config import settings
@@ -138,10 +139,11 @@ def record_result(
     *,
     source: str = "user",
     run_id: str | None = None,
+    connection: sqlite3.Connection | None = None,
 ) -> None:
     if source == "test":
         return
-    with _conn() as c:
+    with nullcontext(connection) if connection is not None else _conn() as c:
         _insert(
             c,
             {

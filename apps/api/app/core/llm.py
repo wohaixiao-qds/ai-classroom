@@ -19,10 +19,12 @@ key 无用,不切。create 与 stream 构造期都兜(stream 的 HTTP 请求在�
 from __future__ import annotations
 
 import json
+import logging
 import re
+import threading
 import time
 import traceback
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from contextlib import nullcontext
 from typing import Any
 
@@ -37,6 +39,7 @@ from app.core.call_budget import (
     current_harness_context,
 )
 from app.core.config import settings
+from app.core.cost_runtime import check_activity, controlled, provider_attempt, provider_call
 from app.core.deadline import DeadlineExceeded, call_before_deadline, remaining_seconds
 from app.core.harness_policy import current_manifest
 from app.core.trace import digest
@@ -46,6 +49,8 @@ _client: Anthropic | None = None
 _primary_client: Anthropic | None = None
 _using_backup = False  # 已切到备用 key(持续性故障,切了就不回头撞主 key)
 _call_no = 0  # 模型调用序号(后台子进程内 = 本任务第几次调用)
+_CLIENT_LOCK = threading.RLock()
+LOGGER = logging.getLogger(__name__)
 
 _KEY_ERRORS = (AuthenticationError, PermissionDeniedError, RateLimitError)
 
@@ -167,6 +172,7 @@ def _collect_message(messages: Any, kwargs: dict[str, Any], deadline: float | No
 
             ensure_job_active()
             for event in stream:
+                check_activity()
                 ensure_job_active()
                 if remaining_seconds(deadline) <= 0:
                     raise DeadlineExceeded("流式响应已超过工作期限")
@@ -257,6 +263,11 @@ def _raw_client() -> Anthropic:
 
 
 def _switch_to_backup(err: Exception) -> bool:
+    with _CLIENT_LOCK:
+        return _switch_locked(err)
+
+
+def _switch_locked(err: Exception) -> bool:
     """主 key 认证/配额失败 → 切备用 key 并重建客户端。返回是否切成功。"""
     global _client, _using_backup
     harness = current_harness_context()
@@ -264,7 +275,7 @@ def _switch_to_backup(err: Exception) -> bool:
             and harness.model_policy.get("application_backup") == "disabled"):
         return False
     backup = settings.zhipu_api_key_backup
-    if not backup:
+    if _using_backup or not backup:
         print(
             f"✗ LLM key 不可用({_mask(settings.llm_api_key or '?')},"
             f"{err.__class__.__name__})且未配置备用 key",
@@ -297,36 +308,139 @@ def _guard(make_call: Callable[[], Any]) -> Any:
 
 
 class _StreamWithFallback:
-    """stream 管理器代理:anthropic 的 stream **构造时不发请求**,HTTP 在
-    __enter__/首迭代才发起——429/认证错抛在那里,构造期守卫(_guard)永远
-    兜不到。此代理把切换判定挪进 __enter__:主 key 失败 → 切备用重入新流。
-    属性/迭代/退出全部代理到已进入的真实流(get_final_message 等)。"""
+    """Own one entered stream and one admission through consumption and close."""
 
-    def __init__(self, make_stream: Callable[[], Any]) -> None:
-        self._make = make_stream
+    def __init__(self, resolve: Callable[[], tuple[Any, dict[str, Any]]],
+                 request: dict[str, Any], *, primary_only: bool) -> None:
+        self._resolve = resolve
+        self._request = request
+        self._primary_only = primary_only
         self._mgr: Any = None
         self._entered: Any = None
+        self._iterator: Any = None
+        self._attempt_context: Any = None
+        self._attempt: Any = None
+        self._closed = False
+        self._deadline: float | None = None
+        self._timer: threading.Timer | None = None
+
+    def _check(self) -> None:
+        if self._deadline is not None and time.perf_counter() >= self._deadline:
+            raise DeadlineExceeded("流式调用已超过单次动作时限")
+        check_activity()
+
+    def _interrupt(self) -> None:
+        # Closing a transport is best effort; retained unknown/late evidence does
+        # not depend on cancellation succeeding.
+        try:
+            if self._entered is not None:
+                self._entered.close()
+        except Exception:
+            LOGGER.exception("stream deadline close failed")
 
     def __enter__(self) -> Any:
-        try:
-            self._mgr = self._make()
-            self._entered = self._mgr.__enter__()
-            return self._entered
-        except _KEY_ERRORS as e:
-            if not _switch_to_backup(e):
+        if self._attempt_context is not None or self._closed:
+            raise RuntimeError("stream already entered or closed")
+        if controlled():
+            from app.core.harness_resources import COST_CONTROL
+
+            self._deadline = time.perf_counter() + int(COST_CONTROL["single_action_seconds"])
+            self._timer = threading.Timer(
+                int(COST_CONTROL["single_action_seconds"]), self._interrupt
+            )
+            self._timer.daemon = True
+            self._timer.start()
+        for index in range(2):
+            attempt_context = None
+            admitted = False
+            try:
+                self._check()
+                messages, route = self._resolve()
+                attempt_context = provider_attempt(kind="model", request=self._request,
+                    route=route, on_stop=self._interrupt)
+                attempt = attempt_context.__enter__()
+                admitted = True
+                attempt.complete = False
+                self._mgr = messages.stream(**self._request)
+                self._check()
+                attempt.before_send()
+                self._entered = self._mgr.__enter__()
+                self._check()
+            except BaseException as error:
+                if admitted and attempt_context is not None:
+                    attempt_context.__exit__(type(error), error, error.__traceback__)
+                if (index == 0 and not self._primary_only and isinstance(error, _KEY_ERRORS)
+                        and _switch_to_backup(error)):
+                    continue
+                if self._timer:
+                    self._timer.cancel()
+                self._interrupt()
                 raise
-            # 递归一次:_switch 已置 backup 态,若备 key 也失败 _switch 返回 False 抛出
-            return _StreamWithFallback(self._make).__enter__()
+            self._attempt_context, self._attempt = attempt_context, attempt
+            self._iterator = iter(self._entered)
+            return self
+        raise RuntimeError("stream entry exhausted")
 
     def __iter__(self) -> Any:
-        return iter(self._entered)
+        return self
+
+    def __next__(self) -> Any:
+        from app.core.job_progress import ensure_job_active
+
+        if self._closed:
+            raise StopIteration
+        self._check()
+        ensure_job_active()
+        try:
+            event = next(self._iterator)
+        except BaseException:
+            self._check()
+            raise
+        self._attempt.response = self._entered.current_message_snapshot
+        if event.type == "message_stop":
+            self._attempt.complete = True
+        self._check()
+        return event
+
+    @property
+    def text_stream(self) -> Any:
+        for event in self:
+            if event.type == "content_block_delta" and event.delta.type == "text_delta":
+                yield event.delta.text
+
+    def until_done(self) -> None:
+        for _event in self:
+            pass
+
+    def get_final_message(self) -> Any:
+        self.until_done()
+        self._attempt.response = self._entered.get_final_message()
+        return self._attempt.response
 
     def __exit__(self, *args: Any) -> Any:
-        if self._entered is not None:
-            return self._entered.__exit__(*args)
-        return None
+        if self._closed:
+            return None
+        self._closed = True
+        if self._timer:
+            self._timer.cancel()
+        try:
+            if self._mgr is not None:
+                self._mgr.__exit__(*args)
+        except BaseException as error:
+            if args and args[0] is not None:
+                LOGGER.exception("stream close failed while preserving original control flow")
+                return self._attempt_context.__exit__(*args) if self._attempt_context else None
+            if self._attempt_context:
+                self._attempt_context.__exit__(type(error), error, error.__traceback__)
+            raise
+        return self._attempt_context.__exit__(*args) if self._attempt_context else None
+
+    def close(self) -> None:
+        self.__exit__(None, None, None)
 
     def __getattr__(self, name: str) -> Any:
+        if controlled() and name not in {"response", "current_message_snapshot"}:
+            raise AttributeError("unsupported controlled stream operation: " + name)
         target = self._entered if self._entered is not None else self._mgr
         return getattr(target, name)
 
@@ -350,14 +464,56 @@ class _ObservedMessages:
                 _primary_client = _build(primary_only=True)
             return _primary_client.with_options(**{**self._options, "max_retries": 0}).messages
         c = _raw_client()
-        if current_budget() is not None or current_harness_context() is not None:
+        if controlled() or current_budget() is not None or current_harness_context() is not None:
             return c.with_options(**{**self._options, "max_retries": 0}).messages
         return c.with_options(**self._options).messages if self._options else c.messages
+
+    def _route(self, request: dict[str, Any], messages: Any) -> dict[str, Any]:
+        harness = current_harness_context()
+        primary = self._primary_only or bool(harness and harness.model_policy)
+        # This is the final with_options client, including backup and overrides.
+        # Only an irreversible credential fingerprint is persisted, never a key.
+        client = messages._client
+        http_client = getattr(client, "_client", None)
+        headers = {str(name).lower(): value
+                   for name, value in getattr(http_client, "headers", {}).items()}
+        headers.update({str(name).lower(): value
+                        for name, value in client.default_headers.items()})
+        extra_headers = request.get("extra_headers")
+        if isinstance(extra_headers, Mapping):
+            for name, value in extra_headers.items():
+                headers[str(name).lower()] = value
+        auth = {name: value for name, value in headers.items()
+                if name in {"x-api-key", "authorization"} and isinstance(value, str) and value}
+        extra_body = request.get("extra_body")
+        model = (extra_body.get("model", request.get("model"))
+                 if isinstance(extra_body, Mapping) else request.get("model"))
+        route = {"provider": "anthropic-compatible", "base_url": str(client.base_url),
+                 "model": model,
+                 "key_role": "backup" if _using_backup and not primary else "primary",
+                 "routing_ref": digest({"headers": {name: value for name, value in headers.items()
+                     if name not in {"x-api-key", "authorization"} and isinstance(value, str)},
+                     "client_query": client.default_query,
+                     "request_query": request.get("extra_query")})}
+        # Dynamic auth/middleware can alter credentials after admission. Without
+        # a trustworthy static route, cash stays unknown instead of guessing.
+        hooks = getattr(http_client, "event_hooks", {}).get("request", [])
+        if (auth and client.custom_auth is None and not client.middleware
+                and not hooks and getattr(http_client, "auth", None) is None):
+            route["credential_ref"] = "sha256:" + digest(auth)
+        return route
+
+    def _resolve(self, request: dict[str, Any]) -> tuple[Any, dict[str, Any]]:
+        with _CLIENT_LOCK:
+            messages = self._messages()
+            return messages, self._route(request, messages)
 
     def create(self, *, collect_stream: bool = False, deadline: float | None = None,
                budget_logical_id: str | None = None,
                **kwargs: Any) -> Any:
         harness = current_harness_context()
+        if controlled() and kwargs.get("stream"):
+            raise ValueError("use messages.stream for controlled streaming")
         if harness and harness.model_policy:
             requested_model = harness.model_policy.get("model")
             if isinstance(requested_model, str) and requested_model:
@@ -433,20 +589,25 @@ class _ObservedMessages:
 
             active_deadline_context = (
                 active_attempt_deadline(harness.ledger, harness_reservation)
-                if harness else nullcontext()
+                if harness and not controlled() else nullcontext()
             )
             with active_deadline_context:
                 effective_deadline = deadline
-                if harness is not None:
+                if harness is not None and not controlled():
                     effective_deadline = (harness.deadline if deadline is None
                                           else min(deadline, harness.deadline))
                 try:
-                    messages = self._messages()
+                    messages, route = self._resolve(kwargs)
+                    def dispatch() -> Any:
+                        return provider_call(lambda: _collect_message(messages, kwargs,
+                            effective_deadline, opened_stream) if collect_stream else
+                            messages.create(**kwargs), kind="model", request=kwargs,
+                            route=route, logical_id=harness_logical_id or local_logical_id or None,
+                            on_stop=close_stream)
+
                     response = call_before_deadline(
-                        lambda: _collect_message(messages, kwargs, effective_deadline,
-                                                 opened_stream)
-                        if collect_stream else messages.create(**kwargs), effective_deadline,
-                        on_timeout=close_stream)
+                        dispatch, effective_deadline, on_timeout=close_stream
+                    )
                 except BaseException as error:
                     if budget:
                         budget.finish(local_attempt_id, error=error)
@@ -509,11 +670,28 @@ class _ObservedMessages:
         return resp
 
     def stream(self, **kwargs: Any) -> Any:
-        if self._primary_only:
-            return self._messages().stream(**kwargs)
-        return _StreamWithFallback(lambda: self._messages().stream(**kwargs))
+        harness = current_harness_context()
+        if harness and harness.model_policy:
+            kwargs["model"] = harness.model_policy["model"]
+        if controlled():
+            from app.core.harness_resources import COST_CONTROL
+
+            bound = float(COST_CONTROL["single_action_seconds"])
+            timeout = kwargs.get("timeout", self._options.get("timeout", 60.0))
+            if isinstance(timeout, httpx.Timeout):
+                kwargs["timeout"] = httpx.Timeout(**{
+                    name: min(bound, value) if value is not None else bound
+                    for name in ("connect", "read", "write", "pool")
+                    for value in [getattr(timeout, name)]
+                })
+            else:
+                kwargs["timeout"] = min(bound, float(timeout)) if timeout is not None else bound
+        return _StreamWithFallback(lambda: self._resolve(kwargs), kwargs,
+            primary_only=self._primary_only)
 
     def __getattr__(self, name: str) -> Any:
+        if controlled():
+            raise AttributeError("unsupported controlled messages operation: " + name)
         return getattr(self._messages(), name)
 
 
@@ -533,6 +711,8 @@ class _ObservedClient:
         return _ObservedClient({**self._options, **kwargs}, self._primary_only)
 
     def __getattr__(self, name: str) -> Any:
+        if controlled():
+            raise AttributeError("unsupported controlled client operation: " + name)
         c = _raw_client()
         return getattr(c.with_options(**self._options) if self._options else c, name)
 

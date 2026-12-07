@@ -17,6 +17,8 @@ from app.agent.research import validate_framework
 from app.core.catalog_store import record_action
 from app.core.config import settings
 from app.core.job_store import get_binding, incomplete_course_ids
+from app.routes.cost import _call as cost_call
+from app.schemas.cost import CostErrorResponse
 from app.schemas.learning import CumulativePaper
 from app.services import job_lifecycle
 from app.services.course_reader import list_courses
@@ -304,18 +306,22 @@ def book_cumulative(topic: str) -> CumulativePaper:
         raise HTTPException(404, str(e)) from None
 
 
-@router.post("/outlines/attribute-all")
-def attribute_all_courses() -> dict[str, Any]:
+class OutlineAttributionReq(BaseModel):
+    request_id: str | None = Field(default=None, min_length=1, max_length=128)
+
+
+@router.post("/outlines/attribute-all", responses={409: {"model": CostErrorResponse}})
+def attribute_all_courses(req: OutlineAttributionReq | None = None) -> dict[str, Any]:
     """课件归位(P7):全局把每门已出课件归入最贴合的大纲课。幂等可重跑。"""
     from app.services.outline_attribution import attribute_all
 
     try:
-        return attribute_all()
+        return cost_call(lambda: attribute_all(request_id=req.request_id if req else None))
     except ValueError as e:
         raise HTTPException(422, str(e)) from None
 
 
-@router.post("/outlines/{topic}/prep")
+@router.post("/outlines/{topic}/prep", responses={409: {"model": CostErrorResponse}})
 def prep_course(topic: str, req: OutlinePrepReq) -> dict[str, Any]:
     d = _load_outline(topic)
     if not any(str(c.get("title")) == req.title for c in d["courses"]):
@@ -336,9 +342,10 @@ def prep_course(topic: str, req: OutlinePrepReq) -> dict[str, Any]:
         raise HTTPException(409, "大纲此处已有挂接课件,请先审阅现有内容")
     reconcile_job("outline_prep", target)
     try:
-        job_lifecycle.require_queueable("outline_prep", target)
+        cost_call(lambda: job_lifecycle.require_queueable("outline_prep", target))
     except ValueError as exc:
         raise HTTPException(409, str(exc)) from exc
     row = record_action("outline_prep", target, req.title)
-    log = (start_job("outline_prep", target, action_id=row["id"]) if row["created"] else "")
+    log = (cost_call(lambda: start_job("outline_prep", target, action_id=row["id"]))
+           if row["created"] else "")
     return {"queued": True, "target": target, "log": log}

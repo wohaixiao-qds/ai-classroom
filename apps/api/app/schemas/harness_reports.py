@@ -131,10 +131,35 @@ class ResearchCoverageResponse(HarnessReportSchema):
     requirements: list[CoverageRequirementDecision] = Field(default_factory=list)
 
 
+class ResearchCostFinding(HarnessReportSchema):
+    """A concrete independent defect tied to a stable point or required goal field."""
+
+    issue_key: str = Field(pattern=r"^[a-z][a-z0-9_-]{2,63}$")
+    target_id: str = Field(min_length=1, max_length=160)
+    target_field: Literal["requirement", "text", "quote", "source.url", "source.title"]
+    original_text: str = Field(min_length=4, max_length=4000)
+    defect: Literal["missing_evidence", "unsupported_claim", "wrong_attribution",
+                    "missing_condition", "goal_mismatch"]
+    repair_action: Literal["add_evidence", "narrow_claim", "correct_source", "cover_requirement"]
+    reason: str = Field(min_length=1, max_length=2000)
+    point_ids: list[str] = Field(default_factory=list, max_length=96)
+
+
+class ResearchCostCoverageResponse(ResearchCoverageResponse):
+    findings: list[ResearchCostFinding] = Field(max_length=96)
+
+
+class ResearchCostCoverageProof(HarnessReportSchema):
+    complete: bool
+    stop_reason: Literal["end_turn", "stop_sequence"]
+    response_hash: str = Field(pattern=_SHA256)
+    findings: list[ResearchCostFinding] = Field(max_length=96)
+
+
 class ResearchCoverageReceipt(HarnessReportSchema):
     """Request-bound coverage receipt; v2 also binds each contract decision."""
 
-    schema_version: Literal[1, 2] = 1
+    schema_version: Literal[1, 2, 3] = 1
     required: bool
     status: Literal["passed", "blocked", "failed", "not_required"]
     context_hash: str = Field(pattern=_SHA256)
@@ -144,22 +169,32 @@ class ResearchCoverageReceipt(HarnessReportSchema):
     request_hash: str = Field(pattern=_SHA256)
     rules_hash: str = Field(pattern=_SHA256)
     model_policy: str = Field(min_length=1)
-    decision_count: int = Field(ge=0, le=8)
+    decision_count: int = Field(ge=0, le=96)
     decisions_hash: str = Field(pattern=_SHA256)
     requirement_ids: list[str] = Field(default_factory=list)
     requirement_decisions: list[CoverageRequirementDecision] = Field(default_factory=list)
+    cost_review: ResearchCostCoverageProof | None = None
 
     @model_validator(mode="after")
     def skipped_review_must_be_explicit(self) -> ResearchCoverageReceipt:
-        if self.schema_version == 2:
+        if self.schema_version < 3 and self.decision_count > 8:
+            raise ValueError("legacy coverage gap count exceeds eight")
+        if self.schema_version in {2, 3}:
             payload = self.model_dump(mode="json", include={
                 "status", "decision_count", "requirement_decisions"})
+            if self.schema_version == 3:
+                payload["cost_review"] = (self.cost_review.model_dump(mode="json")
+                                          if self.cost_review else None)
+                if self.status in {"passed", "blocked"} and (
+                        self.cost_review is None or not self.cost_review.complete
+                        or len(self.cost_review.findings) != self.decision_count):
+                    raise ValueError("cost coverage requires complete concrete feedback")
             expected = hashlib.sha256(json.dumps(
                 payload, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
             if self.decisions_hash != expected:
                 raise ValueError("coverage decisions hash does not match requirement decisions")
         if self.requirement_ids:
-            if self.schema_version != 2 or len(set(self.requirement_ids)) != len(
+            if self.schema_version not in {2, 3} or len(set(self.requirement_ids)) != len(
                 self.requirement_ids
             ):
                 raise ValueError("contract coverage requires a versioned unique requirement list")

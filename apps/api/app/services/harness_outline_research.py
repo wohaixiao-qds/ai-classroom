@@ -11,9 +11,11 @@ from typing import Any
 from app.core import harness_store as store
 from app.core.artifacts import atomic_json, file_hash
 from app.core.call_budget import HarnessExecutionIdentity
+from app.core.harness_resources import cost_control_enabled
 from app.core.trace import digest
 from app.schemas.outline_harness import CurriculumResearchReport, OutlineIntent
 from app.services import curriculum_review as review_policy
+from app.services import research_cost
 from app.services.evidence import text_hash
 
 
@@ -22,7 +24,8 @@ def policy_hash() -> str:
     files = ("agent/curriculum_research.py", "services/harness_outline_research.py",
              "schemas/outline_harness.py", "agent/tools.py", "services/evidence.py", "core/llm.py",
              "core/react.py", "core/lessons.py", "services/curriculum_learning.py",
-             "services/curriculum_review.py")
+             "services/curriculum_review.py", "services/research_cost.py",
+             "core/cost_business.py")
     return digest({"version": "curriculum-research-v1", "files": {
         p: hashlib.sha256((root / p).read_bytes()).hexdigest() for p in files},
         "model": "workbuddy/hy4flash-free", "backup": False, "sdk_retries": 0,
@@ -86,13 +89,19 @@ def validate_report(report: dict[str, Any], state: dict[str, Any],
     return errors
 
 
-def validate_state(envelope: dict[str, Any], *, current_policy: bool = True) -> dict[str, Any]:
+def validate_state(envelope: dict[str, Any], *, current_policy: bool = True,
+                   manifest: dict[str, Any] | None = None) -> dict[str, Any]:
     if current_policy and envelope["binding"]["policy_hash"] != policy_hash():
         raise ValueError("curriculum checkpoint policy changed")
     state = envelope["state"]
+    manifest = manifest if manifest is not None else research_cost.manifest_for(envelope)
+    active = cost_control_enabled(manifest)
+    research_cost.bind(state, manifest, restored=True)
     if (state.get("artifact_type") != "curriculum_research"
             or state["research_context_hash"] != digest(envelope["context"])
-            or type(state["turns"]) is not int or not 0 <= state["turns"] <= state["turn_limit"]):
+            or type(state["turns"]) is not int or state["turns"] < 0
+            or type(state["turn_limit"]) is not int or state["turn_limit"] <= 0
+            or (not active and state["turns"] > state["turn_limit"])):
         raise ValueError("curriculum checkpoint state invalid")
     for page in state["pages"].values():
         if not isinstance(page["body"], str) or text_hash(page["body"]) != page["sha256"]:
@@ -364,6 +373,12 @@ def record_react_correction(*, work_item_id: str, expected_checkpoint_hash: str,
 def _restore_state(latest: dict[str, Any], revision: dict[str, Any]) -> tuple[
         dict[str, Any], dict[str, Any] | None]:
     binding = latest["envelope"]["binding"]
+    from app.core import cost_checkpoint
+
+    work = store.get_work_item(binding["work_item_id"])
+    projected, resource = cost_checkpoint.projected(latest, revision, work, policy_hash())
+    if resource is not None:
+        return validate_state(projected["envelope"]), None
     if binding.get("outline_review_handoff"):
         # The store verified the actual cross-node review and immutable predecessor.
         # This is a new attributable repair identity, not a rewrite of an old policy receipt.
@@ -419,7 +434,10 @@ def _restore_state(latest: dict[str, Any], revision: dict[str, Any]) -> tuple[
 def _execution_policy(binding: dict[str, Any], parent: dict[str, Any] | None,
                       memory: list[dict[str, Any]]) -> str:
     path = _correction_path(binding)
-    return digest({"policy": policy_hash(), "continuation": digest(parent),
+    from app.core.harness_policy import resource_binding
+
+    return digest({"resource": resource_binding(),
+        "policy": policy_hash(), "continuation": digest(parent),
         "correction": file_hash(path), "memory": digest(memory),
         "review_correction": file_hash(_review_correction_path(binding))})
 
@@ -442,9 +460,15 @@ def enrich(snapshot: dict[str, Any]) -> dict[str, Any]:
                     raise ValueError("missing checkpoint")
                 state, receipt = _restore_state(latest, result["revision"])
                 work["research_policy"] = _execution_policy(scope, receipt, recall())
-                if (state["turns"] >= state["turn_limit"]
+                if (not cost_control_enabled(result["revision"]["manifest"])
+                        and state["turns"] >= state["turn_limit"]
                         and state["phase"] not in {"reviewing", "completed"}):
                     work["checkpoint_reason"] = "curriculum_author_turns_exhausted"
+                if cost_control_enabled(result["revision"]["manifest"]):
+                    admission = research_cost.curriculum_decision(state)
+                    work["business_continuation"] = admission
+                    if not admission["allowed"]:
+                        work["checkpoint_reason"] = admission["reason_code"]
                 if (review_policy.no_progress_count(state) >= 2 or state.get("unchanged", 0) >= 2
                         or state.get("stagnant_turns", 0) >= 2
                         and not state.get("react_correction_pending")):
@@ -460,6 +484,8 @@ class CurriculumCheckpoint:
         self.identity, self.owner_token = identity, owner_token
         self.policy = policy_hash()
         revision = store.get_current_revision(identity.task_id)
+        self.manifest = revision["manifest"]
+        self.cost_enabled = cost_control_enabled(self.manifest)
         work = store.get_work_item(identity.work_item_id)
         self.context = copy.deepcopy(context)
         self.binding = {"task_id": identity.task_id, "revision_id": identity.revision_id,
@@ -475,6 +501,10 @@ class CurriculumCheckpoint:
             raise ValueError("curriculum checkpoint changed after planning")
         self.latest_id = latest["checkpoint_id"] if latest else None
         self.continuation: dict[str, Any] | None = None
+        from app.core import cost_checkpoint
+
+        resource = cost_checkpoint.compatibility(work, revision, latest, self.policy)
+        cost_checkpoint.bind(self.binding, resource)
         if latest:
             self.state, self.continuation = _restore_state(latest, revision)
             if latest["envelope"]["binding"].get("outline_review_handoff"):
@@ -488,18 +518,22 @@ class CurriculumCheckpoint:
             "phase": "researching", "report": None, "report_hash": None,
             "review_cache": {}, "issues": [], "history": [], "last_read": None,
             "unchanged": 0}
+        research_cost.bind(self.state, self.manifest, restored=bool(latest))
+        if self.cost_enabled:
+            research_cost.curriculum_external(self.state, self.binding, self.context)
+        self._cost_previous = copy.deepcopy(self.state)
         from app.services.curriculum_learning import recall
 
         memory = recall()
         self.state["recalled_lessons"] = memory
         correction_path = _correction_path(self.binding)
         self.correction = (json.loads(correction_path.read_bytes())
-                           if correction_path.exists() else None)
+                           if correction_path.exists() and resource is None else None)
         if self.correction and not self.binding.get("outline_review_handoff"):
             self.binding["react_correction_hash"] = digest(self.correction)
         review_path = _review_correction_path(self.binding)
         self.review_correction = (json.loads(review_path.read_bytes())
-                                  if review_path.exists() else None)
+                                  if review_path.exists() and resource is None else None)
         if self.review_correction and not self.binding.get("outline_review_handoff"):
             self.binding["review_policy_correction_hash"] = digest(self.review_correction)
         if self.continuation:
@@ -511,7 +545,8 @@ class CurriculumCheckpoint:
             raise ValueError("curriculum context changed")
         if (context.get("outline_intent") != revision["manifest"]["outline_intent"]
                 or self.state["turn_limit"]
-                != (self.state["turn_limit"] if self.binding.get("outline_review_handoff") else
+                != (self.state["turn_limit"] if (self.binding.get("outline_review_handoff")
+                    or self.binding.get(cost_checkpoint.MARKER)) else
                     26 if self.continuation else
                     revision["manifest"]["resource_policy"]["research_author_turns"])):
             raise ValueError("curriculum input or author authorization changed")
@@ -521,6 +556,10 @@ class CurriculumCheckpoint:
                                     owner_token=self.owner_token)
         if policy_hash() != self.policy:
             raise ValueError("curriculum source changed during execution")
+        from app.core import cost_checkpoint
+
+        cost_checkpoint.guard(store.get_current_revision(self.identity.task_id),
+                              store.get_work_item(self.identity.work_item_id), self.binding)
         if self.continuation and digest(json.loads(
                 _continuation_path(self.binding).read_bytes())) != digest(self.continuation):
             raise ValueError("curriculum continuation changed during execution")
@@ -535,7 +574,8 @@ class CurriculumCheckpoint:
         self.guard()
         envelope = {"schema_version": 1, "kind": "research", "binding": self.binding,
                     "context": self.context, "state": self.state}
-        validate_state(envelope)
+        research_cost.validate(self.state, self._cost_previous)
+        validate_state(envelope, manifest=self.manifest)
         reference = (f"{self.identity.task_id}/{self.identity.revision_id}/"
                      f"{self.identity.work_item_id}/checkpoints/{self.identity.attempt_id}/"
                      f"{digest(envelope)}.json")
@@ -546,6 +586,7 @@ class CurriculumCheckpoint:
             owner_token=self.owner_token, artifact_ref=reference, artifact_hash=file_hash(path),
             expected_latest_checkpoint_id=self.latest_id)
         self.latest_id = saved["checkpoint_id"]
+        self._cost_previous = copy.deepcopy(self.state)
 
 
 def current_state(task_id: str) -> dict[str, Any] | None:
@@ -556,6 +597,14 @@ def current_state(task_id: str) -> dict[str, Any] | None:
     latest = store.read_latest_checkpoint(work["work_item_id"])
     if latest is None:
         return None
+    from app.core import cost_checkpoint
+
+    projected, resource = cost_checkpoint.projected(
+        latest, snapshot["revision"], work, policy_hash())
+    if resource is not None:
+        state = validate_state(projected["envelope"])
+        state["policy_compatible"] = True
+        return state
     state = validate_state(latest["envelope"], current_policy=False)
     state["policy_compatible"] = latest["envelope"]["binding"]["policy_hash"] == policy_hash()
     if (_continuation_path(latest["envelope"]["binding"]).exists()

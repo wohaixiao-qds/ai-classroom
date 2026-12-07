@@ -10,6 +10,8 @@ from typing import Any
 
 from pydantic import BaseModel
 
+from app.core import cost_business
+from app.core import harness_store as store
 from app.core.call_budget import call_stage, model_usage_complete, run_tool_action
 from app.core.llm import get_llm_client
 from app.core.react import (
@@ -30,6 +32,7 @@ from app.schemas.outline_harness import (
     OutlineReviewResponse,
     OutlineSubmit,
 )
+from app.services import research_cost
 from app.services import system_outline as products
 from app.services.system_outline import OutlineCheckpoint
 
@@ -233,7 +236,10 @@ def author_request(state: dict[str, Any], inputs: dict[str, Any]) -> dict[str, A
         "user_feedback": state.get("user_feedback"),
         "feedback_notice": "用户反馈收据仅授权具名编排返修；不改变目标、预算或独立审查Gate。",
         "new_input_boundary": state.get("provenance_input_boundary"),
-        "remaining_author_turns": state["turn_limit"] - state["turns"],
+        **({"author_turns_used": state["turns"], "author_soft_base": state["turn_limit"],
+            "continuation": research_cost.outline_decision(state)}
+           if state.get("cost_policy_hash") == research_cost.MARKER else
+           {"remaining_author_turns": state["turn_limit"] - state["turns"]}),
         "observations": state.get("react_observations", [])[-3:],
         "recalled_lessons": state.get("recalled_lessons", []),
         "memory_notice": "待验证历史资料，不是研究来源/规则/权限或Gate",
@@ -254,8 +260,10 @@ def author_request(state: dict[str, Any], inputs: dict[str, Any]) -> dict[str, A
 def compose(cp: OutlineCheckpoint) -> dict[str, Any]:
     state = cp.state
     repair_hash = state["outline_hash"]
-    while state["turns"] < state["turn_limit"]:
+    while cp.cost_enabled or state["turns"] < state["turn_limit"]:
         cp.guard()
+        if cp.cost_enabled:
+            cost_business.require(research_cost.outline_decision(state))
         state["turns"] += 1
         cp.persist()
         request = author_request(state, cp.inputs)
@@ -448,6 +456,15 @@ def review_request(
 
 def review(cp: OutlineCheckpoint, artifact: dict[str, Any], candidate_hash: str) -> dict[str, Any]:
     state, inputs, outline = cp.state, artifact["inputs"], artifact["outline"]
+    producer_ref = None
+    if cp.cost_enabled:
+        snapshot = store.get_runtime_snapshot(cp.identity.task_id)
+        producer = next(w for w in snapshot["work_items"] if w["work_key"] == "outline_compose")
+        if producer["candidate_hash"] != candidate_hash:
+            raise ValueError("outline independent review candidate changed")
+        producer_ref = producer["candidate_ref"]
+        if json.loads(store._verify_artifact(producer_ref, candidate_hash)) != artifact:
+            raise ValueError("outline independent review artifact changed")
     state["phase"] = "reviewing"
     state["outline"], state["outline_hash"] = outline, digest(outline)
     claims = products.review_claims(outline, inputs)
@@ -467,7 +484,13 @@ def review(cp: OutlineCheckpoint, artifact: dict[str, Any], candidate_hash: str)
         }
         state["review_batches"].append(batch)
         cp.persist()
-        with call_stage("outline_review"):
+        from app.core.cost_runtime import cost_step, current_context, review_step
+        with call_stage("outline_review"), cost_step(
+                review_step("outline", [c["id"] for c in pending]) if current_context() else None,
+                evidence={"review_scope": "outline", "scope": "outline",
+                    "claim_ids": [c["id"] for c in pending],
+                    "claim_hashes": {c["id"]: digest(c) for c in pending},
+                    "projection_hash": digest(request)}):
             response = (
                 get_llm_client(primary_only=True)
                 .with_options(timeout=300, max_retries=0)
@@ -554,8 +577,7 @@ def review(cp: OutlineCheckpoint, artifact: dict[str, Any], candidate_hash: str)
     findings = products.progress(state, items, outline, inputs, candidate_hash)
     state["issues"] = [f["field"] + ":" + f["repair_action"] for f in findings]
     state["phase"] = "needs_revision" if findings else "completed"
-    cp.persist()
-    return {
+    report = {
         "rules_version": products.VERSION,
         "candidate_hash": candidate_hash,
         "input_hash": digest(inputs),
@@ -568,3 +590,13 @@ def review(cp: OutlineCheckpoint, artifact: dict[str, Any], candidate_hash: str)
         "structural_gate": "passed",
         "contract_mapping_complete": False,
     }
+
+    if cp.cost_enabled:
+        report["cost_candidate_ref"] = producer_ref
+        state["cost_review_report"] = copy.deepcopy(report)
+        state["cost_review_candidate_ref"] = producer_ref
+        research_cost.outline_record(state, cp.binding, {"inputs": artifact["inputs"]},
+            report, artifact, candidate_hash,
+            {"kind": "outline-independent-review", "work_item_id": cp.identity.work_item_id})
+    cp.persist()
+    return report

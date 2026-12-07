@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 
 class CompletionState(BaseModel):
@@ -20,12 +20,20 @@ class TodoEdit(BaseModel):
     new_line: str
 
 
+class NoteApplyRequest(BaseModel):
+    draft_id: str = Field(min_length=1, max_length=200)
+    draft_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
 class NoteDraft(BaseModel):
     mode: str  # new / new-root / append
     title: str
     note_path: str
     content: str
     todo_edit: TodoEdit | None = None
+    draft_id: str | None = None
+    draft_hash: str | None = None
+    cost_scope_key: str | None = None
 
 
 class ApplyResult(BaseModel):

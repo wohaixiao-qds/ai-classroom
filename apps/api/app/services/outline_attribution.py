@@ -14,9 +14,14 @@ from pathlib import Path
 from typing import Any
 
 from app.agent.research import _slug, validate_framework
+from app.core import cost_store, harness_store
+from app.core.artifacts import artifact_lock, atomic_json, file_hash
 from app.core.config import settings
+from app.core.cost_runtime import controlled, current_context, require_content_owner, stop
 from app.core.llm import get_llm_client
 from app.core.prompts import parse_json_reply
+from app.core.trace import digest
+from app.services.cost_execution import Operation, begin
 
 MATCH_PROMPT = """你在做「课件归位」:把每一门已出课件,归入最贴合的大纲课程位置。
 大纲有多本(每本有 topic 和课程列表)——把它们看成书架上的几本书。
@@ -53,7 +58,10 @@ def _load_outline(topic: str) -> dict[str, Any]:
 
 
 def _load_outline_file(p: Path) -> dict[str, Any]:
-    d = json.loads(p.read_text(encoding="utf-8"))
+    raw = json.loads(p.read_text(encoding="utf-8"))
+    if not isinstance(raw, dict):
+        raise ValueError(f"大纲文件不是对象：{p.name}")
+    d: dict[str, Any] = raw
     if "courses" not in d:  # 旧框架转大纲形态
         courses: list[dict[str, Any]] = []
         seen: set[str] = set()
@@ -78,17 +86,68 @@ def _load_outline_file(p: Path) -> dict[str, Any]:
     return d
 
 
-def attribute_all() -> dict[str, Any]:
+def attribute_all(*, request_id: str | None = None) -> dict[str, Any]:
+    """Retain one global job scope; replay a known invocation before reading changed files."""
+    context = current_context()
+    if context is not None:
+        if controlled():
+            # Existing workers lack an immutable attribution completion step and commit owner.
+            raise stop("attribution_cost_handoff_required",
+                       "自动归位需先交接完整下游步骤；可使用独立的手动归位操作",
+                       scope_key=context.scope_key, decision="replan")
+        return _attribute_all()
+    if controlled() and request_id:
+        with harness_store._read_connection() as db:
+            previous = db.execute(
+                "SELECT * FROM cost_operations WHERE scope_key=? AND invocation_key=?",
+                ("job:outline-attribution", request_id),
+            ).fetchone()
+        if previous:
+            if previous["operation"] != "outline_attribution":
+                raise harness_store.HarnessConflict("invocation key belongs to different work")
+            return Operation(cost_store._operation_view(previous), "job", "outline-attribution",
+                             "outline_attribution").cached()
+    inputs = _attribution_inputs()
+    op = begin(kind="job", identity="outline-attribution", name="outline_attribution",
+               request_id=request_id, inputs=inputs,
+               input_ref={"input_hash": digest(inputs)})
+    if op.replay:
+        return op.cached()
+    try:
+        with op.execution():
+            result = _attribute_all(expected_inputs=inputs)
+        return op.finish(result)
+    except BaseException as error:
+        op.failed(error)
+        raise
+
+
+def _attribution_inputs() -> dict[str, Any]:
+    return {
+        "outlines": {p.name: file_hash(p) for p in sorted(
+            (settings.data_dir / "research").glob("*.framework.json"))},
+        "courses": {p.name: file_hash(p) for p in sorted(
+            settings.courses_dir.glob("*.csl.json"))},
+    }
+
+
+def _attribute_all(*, expected_inputs: dict[str, Any] | None = None) -> dict[str, Any]:
     """全局归位:所有未挂接的课件 → 最贴合的大纲课。写各大纲文件的 course_refs。"""
+    inputs = expected_inputs if expected_inputs is not None else _attribution_inputs()
     research_dir = settings.data_dir / "research"
     outlines: dict[str, dict[str, Any]] = {}  # topic → 大纲 dict
+    outline_paths: dict[str, Path] = {}
     for p in sorted(research_dir.glob("*.framework.json")):
         try:
             d = _load_outline_file(p)
         except (OSError, json.JSONDecodeError):
             continue
         if d.get("courses"):
-            outlines[str(d.get("topic", p.stem))] = d
+            topic = str(d.get("topic", p.stem))
+            if file_hash(p) != inputs["outlines"].get(p.name):
+                raise ValueError("大纲在归位读取期间变化，请刷新后重试")
+            outlines[topic] = d
+            outline_paths[topic] = p
 
     # 已被任何大纲收编的课件不再参选
     taken: set[str] = set()
@@ -135,6 +194,8 @@ def attribute_all() -> dict[str, Any]:
         f"- {e['id']} | {e['title']} | 大纲:{e['outline']}" for e in existing
     )
 
+    if _attribution_inputs() != inputs:
+        raise ValueError("归位输入在派发前变化，请刷新后重试")
     client = get_llm_client().with_options(timeout=300.0)
     resp = client.messages.create(
         model=settings.llm_model,
@@ -150,7 +211,7 @@ def attribute_all() -> dict[str, Any]:
     )
     text = "".join(b.text for b in resp.content if b.type == "text").strip()
     raw = parse_json_reply(text)
-    if raw is None:  # 坏 JSON/非对象:与旧裸 loads 同为抛错,由上游「失败不影响交付」兜
+    if raw is None or getattr(resp, "stop_reason", None) == "max_tokens":
         msg = "归属匹配返回不可解析(坏 JSON 或非对象)"
         raise RuntimeError(msg)
 
@@ -164,10 +225,10 @@ def attribute_all() -> dict[str, Any]:
         oid = str(m.get("outline_course_id", ""))
         if cid not in existing_ids or cid in used_files:
             continue
-        d = outlines.get(topic)
-        if d is None:
+        selected_outline = outlines.get(topic)
+        if selected_outline is None:
             continue
-        target = next((c for c in d["courses"] if str(c.get("id")) == oid), None)
+        target = next((c for c in selected_outline["courses"] if str(c.get("id")) == oid), None)
         if target is None:
             continue
         # 一书一行一片(2026-11-17 内容归一):已有挂接的行不再堆新片——
@@ -201,6 +262,9 @@ def attribute_all() -> dict[str, Any]:
             unplaceable.append({"course_id": cid, "reason": str(m.get("reason", ""))[:80]})
             used_files.add(cid)
 
+    require_content_owner()
+    if _attribution_inputs() != inputs:
+        raise ValueError("大纲或课件在归位期间变化，拒绝提交旧结果")
     skipped: list[dict[str, str]] = []
     for topic, by_course in refs_by_outline.items():
         d = outlines[topic]
@@ -216,9 +280,15 @@ def attribute_all() -> dict[str, Any]:
             # 逐大纲把关:一本不过不连坐其他本(legacy 大纲可能超新大纲的课数闸)
             skipped.append({"outline": topic, "reason": ";".join(errs[:2])})
             continue
-        _outline_path(topic).write_text(
-            json.dumps(d, ensure_ascii=False, indent=2), encoding="utf-8"
-        )
+        destination = outline_paths[topic]
+        expected = inputs["outlines"][destination.name]
+        if controlled():
+            # Lock file before SQLite, and retain the owner fence through the actual replace.
+            with artifact_lock(destination), cost_store.transaction("attribution_commit") as db:
+                atomic_json(destination, d, expected_hash=expected,
+                            before_commit=lambda: require_content_owner(connection=db))
+        else:
+            atomic_json(destination, d, expected_hash=expected)
 
     note_parts = []
     if not placements:

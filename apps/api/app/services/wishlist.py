@@ -12,6 +12,7 @@ from typing import Any
 
 from app.core.catalog_store import _conn
 from app.core.config import settings
+from app.core.cost_runtime import CostControlStop
 from app.core.trace import read_traces
 from app.schemas.jobs import JobSummary
 from app.schemas.wishlist import (
@@ -360,9 +361,9 @@ def start_item(item_id: str) -> WishlistStartResult:
     if created:
         try:
             start_job("request_research", target, action_id=action_id)
-        except OSError:
+        except (OSError, CostControlStop):
             with _connect() as c:
-                # 创建进程失败时保留清单入口，任务区仍能查看失败原因并继续。
+                # 进程失败或成本暂停均保留清单入口，任务区可读持久暂停原因。
                 c.execute("UPDATE wishlist_items SET status='pending' WHERE id=? AND action_id=?",
                           (item_id, action_id))
             raise

@@ -38,6 +38,7 @@ from app.core.job_progress import emit_progress
 from app.core.llm import effective_model, get_llm_client
 from app.core.prompts import parse_json_reply
 from app.core.trace import digest, observed, run_context, trace_research, update_run
+from app.services import research_material_cost
 from app.services.evidence import (
     fetch_error,
     locate_material,
@@ -503,15 +504,17 @@ def _coverage_material_hash(material: dict[str, Any], context: dict[str, Any] | 
 def _coverage_review_request(
     material: dict[str, Any], context: dict[str, Any],
 ) -> dict[str, Any]:
-    from app.schemas.harness_reports import ResearchCoverageResponse
+    from app.schemas.harness_reports import ResearchCostCoverageResponse, ResearchCoverageResponse
 
+    cost_control = research_material_cost.marked(material)
+    response_schema = ResearchCostCoverageResponse if cost_control else ResearchCoverageResponse
     constraints = _coverage_constraints(context)
     lines = [f"[{point['id']}] " + json.dumps(point, ensure_ascii=False)
              for point in _coverage_points(material)]
     prompt = _COVERAGE_PROMPT.format(
         constraints=json.dumps(constraints, ensure_ascii=False, indent=1),
         points="\n".join(lines) or "(空)",
-        response_schema=json.dumps(ResearchCoverageResponse.model_json_schema(),
+        response_schema=json.dumps(response_schema.model_json_schema(),
                                    ensure_ascii=False),
     )
     if constraints.get("required_items"):
@@ -528,6 +531,16 @@ def _coverage_review_request(
             "通过标准、深度、适用边界或证据要求;未完成审查不能宣称covered。"
             "明确要求真实记录时,说明性/自造示例不能冒充;不要擅自新增契约以外的目标。"
         )
+    if cost_control:
+        prompt += (
+            "\n全部缺口必须写入findings,不允许只有泛泛gaps。每个missing/needs_revision"
+            "要求至少一条finding;covered要求无finding。target_id使用required_items实际ID,"
+            "或goal/scope;target_field固定requirement;original_text逐字复制下方对应字段。"
+            "issue_key为问题含义的稳定英文短名,同问题重审沿用,不含候选hash或理由hash。"
+            "同问题多次修订与重审沿用同一身份,不可删减既定目标以消除问题。"
+            "point_ids只可引用实际输入gNpN,缺证可为空;findings为空当且仅当gaps为空。"
+            "\n可引用的冻结要求字段:"
+            + json.dumps(research_material_cost.coverage_targets(constraints), ensure_ascii=False))
     request: dict[str, Any] = {
         "model": effective_model(),
         "max_tokens": 16384,
@@ -552,12 +565,16 @@ def _coverage_review_request(
 def _coverage_points(material: dict[str, Any]) -> list[dict[str, Any]]:
     sources = {source.get("id"): source for source in material.get("sources", [])
                if isinstance(source, dict)}
-    return [{"id": f"g{gi}p{pi}", "group": group.get("heading", ""),
+    points = [{"id": f"g{gi}p{pi}", "group": group.get("heading", ""),
              "text": point.get("text", ""), "quote": point.get("quote", ""),
              "source": sources.get(point.get("source_id"), {})}
             for gi, group in enumerate(material.get("groups", []), 1)
             if isinstance(group, dict)
             for pi, point in enumerate(group.get("points", []), 1) if isinstance(point, dict)]
+    if research_material_cost.marked(material):
+        for record in points:
+            record["stable_point_id"] = research_material_cost.stable_id(material, record["id"])
+    return points
 
 
 def _coverage_review_binding(
@@ -582,6 +599,10 @@ def _coverage_review_binding(
             "request_policy": {"timeout_seconds": 240, "max_retries": 0},
         }),
     }
+    if research_material_cost.marked(material):
+        binding["rules_hash"] = digest({"base": binding["rules_hash"],
+            "cost_policy": research_material_cost.MARKER,
+            "response_contract": "research-cost-coverage-findings-v1"})
     if required:
         request = _coverage_review_request(material, effective_context)
         prompt = request["messages"][0]["content"]
@@ -647,8 +668,14 @@ def _review_material_coverage_once(
     """
     from pydantic import ValidationError
 
-    from app.schemas.harness_reports import ResearchCoverageReceipt, ResearchCoverageResponse
+    from app.core.cost_runtime import cost_step, current_context, review_step
+    from app.schemas.harness_reports import (
+        ResearchCostCoverageResponse,
+        ResearchCoverageReceipt,
+        ResearchCoverageResponse,
+    )
 
+    cost_control = research_material_cost.marked(d)
     context = research_context if isinstance(research_context, dict) else {}
     binding = _coverage_review_binding(d, context)
     if not binding["required"]:
@@ -675,12 +702,24 @@ def _review_material_coverage_once(
     response = None
     text = ""
     diagnostic: dict[str, Any] = {}
+    findings: list[dict[str, Any]] = []
+    proof: dict[str, Any] | None = None
     try:
-        response = (
-            get_llm_client()
-            .with_options(timeout=240.0, max_retries=0)
-            .messages.create(**request)
-        )
+        claims = [{"id": "material:coverage", "binding": binding}]
+        with cost_step(
+            review_step("material_coverage", ["material:coverage"]) if current_context() else None,
+            evidence={
+                "review_scope": "material_coverage",
+                "claim_ids": ["material:coverage"],
+                "claim_hashes": {"material:coverage": digest(claims[0])},
+                "projection_hash": digest(request),
+            },
+        ):
+            response = (
+                get_llm_client()
+                .with_options(timeout=240.0, max_retries=0)
+                .messages.create(**request)
+            )
         text = "".join(b.text for b in response.content if b.type == "text")
         if response.stop_reason not in {"end_turn", "stop_sequence"}:
             raise ValueError("覆盖审查响应未完整结束")
@@ -691,7 +730,8 @@ def _review_material_coverage_once(
         parsed = parse_json_reply(text, diagnostic=diagnostic)
         if parsed is None:
             raise ValueError("覆盖审查未返回合法JSON对象")
-        output = ResearchCoverageResponse.model_validate(parsed)
+        output = (ResearchCostCoverageResponse if cost_control
+                  else ResearchCoverageResponse).model_validate(parsed)
         gaps = output.gaps
         if binding["requirement_ids"]:
             if "requirements" not in parsed:
@@ -708,7 +748,14 @@ def _review_material_coverage_once(
                 raise ValueError("覆盖审查要求ID或支持要点不完整")
             gaps = [*[f"{item['id']}({item['status']}):{item['reason']}"
                       for item in decisions if item["status"] != "covered"], *gaps]
-        gaps = [gap.strip()[:120] for gap in gaps if gap.strip()][:8]
+        if cost_control:
+            findings = research_material_cost.coverage_findings(
+                output.model_dump(mode="json"), _coverage_constraints(context), d)
+            gaps = [finding["target_id"] + ":" + finding["reason"] for finding in findings]
+            proof = {"complete": True, "stop_reason": response.stop_reason,
+                     "response_hash": digest(text), "findings": findings}
+        else:
+            gaps = [gap.strip()[:120] for gap in gaps if gap.strip()][:8]
         errors = [f"材料覆盖缺口:{gap}" for gap in gaps]
         status = "blocked" if gaps else "passed"
         progress = current_research_progress()
@@ -741,16 +788,19 @@ def _review_material_coverage_once(
         detail = f"{category}:{str(exc)[:160]}" if complete else type(exc).__name__
         errors = [f"材料覆盖审查未完成:{detail},保留材料待补审"]
     receipt_value = {
-        "schema_version": 2 if binding["requirement_ids"] else 1,
+        "schema_version": 3 if cost_control else 2 if binding["requirement_ids"] else 1,
         **binding, "status": status, "requirement_decisions": decisions,
         "decision_count": len(gaps),
         "decisions_hash": digest(gaps if status != "failed" else {
             "error": errors[0] if errors else "review_failed"}),
     }
-    if receipt_value["schema_version"] == 2:
-        receipt_value["decisions_hash"] = digest({
-            key: receipt_value[key] for key in (
-                "status", "decision_count", "requirement_decisions")})
+    if cost_control:
+        receipt_value["cost_review"] = proof
+    if receipt_value["schema_version"] in {2, 3}:
+        fields = ["status", "decision_count", "requirement_decisions"]
+        if cost_control:
+            fields.append("cost_review")
+        receipt_value["decisions_hash"] = digest({key: receipt_value[key] for key in fields})
     receipt = ResearchCoverageReceipt.model_validate(receipt_value).model_dump(mode="json")
     d["research_coverage_review"] = receipt
     if status != "failed":
@@ -969,14 +1019,19 @@ def _review_material(material: dict[str, Any]) -> None:
     previous = material.get("evidence_review")
     progress = current_research_progress()
     checkpoint: Callable[[dict[str, Any]], None] | None = None
-    if progress and progress.budget.get("research_format_policy") == RESEARCH_FORMAT_POLICY:
+    if progress and (
+        progress.cost_control
+        or progress.budget.get("research_format_policy") == RESEARCH_FORMAT_POLICY
+    ):
+
         def save_review_checkpoint(receipt: dict[str, Any]) -> None:
             assert progress is not None
             with progress._review_lock:
                 progress.state["material_review_receipt"] = receipt
                 progress.persist()
         checkpoint = save_review_checkpoint
-    review = review_claims(claims, previous=previous, review_scope="material",
+    scope = "material_cost" if research_material_cost.marked(material) else "material"
+    review = review_claims(claims, previous=previous, review_scope=scope,
                           checkpoint=checkpoint)
     verdicts = {item["id"]: item for item in review["items"]}
     for item in evidence:
@@ -1301,6 +1356,7 @@ def _assemble_material_checked(
 ) -> dict[str, Any] | None:
     candidate = progress.material()
     errors = validator(candidate, set(progress.pages))
+    research_material_cost.record_coverage(progress, candidate)
     progress.feedback(errors, coverage=True)
     if any(error.startswith("材料覆盖审查未完成:") for error in errors):
         raise progress.interrupt("材料已保存,覆盖审查暂不可用;下次继续补审",
@@ -1334,6 +1390,7 @@ def _assemble_material_checked(
         _save(material, pending)
     _report_review(material)
     _review_material(material)
+    research_material_cost.record_evidence(progress, material)
     progress.state["material_review_receipt"] = material.get("evidence_review", {})
     progress.persist()
     progress.state["review_cost"] = {
@@ -1427,7 +1484,9 @@ def _material_loop(
         restored = check_candidate()
         if restored is not None:
             return finish(restored)
-        for turn in range(progress.budget["rounds"].get(stage, 0), turns_budget):
+        turn = progress.budget["rounds"].get(stage, 0)
+        while progress.cost_control or turn < turns_budget:
+            research_material_cost.require_author(progress)
             progress.begin_turn(stage, turn + 1)
             force_save = progress.saving_only(stage, turns_budget)
             tools = [tool for tool in MATERIAL_TOOLS
@@ -1438,7 +1497,7 @@ def _material_loop(
                 or ":gap" in phase else "collect"
             )
             progress.persist()
-            state = progress.prompt_state(turns_budget - turn)
+            state = progress.prompt_state(max(0, turns_budget - turn))
             if force_save:
                 state += "\n本轮只保存或修正已读要点;回读仅用于程序标出的引文纠错。"
             messages = [{"role": "user", "content": prompt},
@@ -1451,12 +1510,17 @@ def _material_loop(
                                                "est_tokens_before": before,
                                                "est_tokens_after":
                                                _estimate_input_tokens(messages)})
-            update_run(turns=turn + 1, research_progress={
-                "phase": progress.state["phase"], "points": len(progress.state["points"]),
-                "fetched": len(progress.pages), "remaining_turns": turns_budget - turn,
-                "coverage_gaps": progress.gaps,
-                "budget": dict(progress.budget),
-            })
+            update_run(
+                turns=turn + 1,
+                research_progress={
+                    "phase": progress.state["phase"],
+                    "points": len(progress.state["points"]),
+                    "fetched": len(progress.pages),
+                    "remaining_turns": None if progress.cost_control else turns_budget - turn,
+                    "coverage_gaps": progress.gaps,
+                    "budget": dict(progress.budget),
+                },
+            )
             response = None
             timeout = 300.0 if force_save else 110.0
             model_started = time.perf_counter()
@@ -1610,6 +1674,7 @@ def _material_loop(
             update_run(validation_errors=progress.state.get("validation_errors", []))
             if assembled is not None:
                 return finish(assembled)
+            turn += 1
         raise progress.interrupt(
             f"调研未在{turns_budget}轮内完成,已保存{len(progress.state['points'])}条要点;"
             f"待修问题:{progress.state.get('validation_errors', [])[:3]}",
@@ -1650,6 +1715,12 @@ def _loop(
                               research_context=research_context,
                               material_filename=material_filename, max_turns=max_turns,
                               on_checkpoint=on_checkpoint)
+    from app.core.cost_runtime import stop
+    from app.core.harness_resources import cost_control_enabled
+
+    if cost_control_enabled():
+        raise stop("legacy_framework_cost_handoff_required",
+                   "框架阶段需使用已接入的系统大纲Harness,保留旧资料与预算")
     # 离线批量循环放宽单次超时(与 prep.py 同因:长交付在中转慢速时 60s 不够)
     # 第一批边界控制:独立客户端 max_retries=0——SDK 自动重试(3×timeout≈720s 长尾)
     # 由应用层接管(transport_attempt 循环),超时/重试/终止策略统一在循环内决定。
@@ -2209,7 +2280,7 @@ def require_reviewed_material(material: dict[str, Any]) -> dict[str, Any]:
         material,
         structure_errors=structure_errors,
         coverage_binding=_coverage_review_binding(material, coverage_context),
-        evidence_review_binding=material_review_policy_binding(),
+        evidence_review_binding=material_review_policy_binding(cost_control=research_material_cost.marked(material)),
     )
     report_path = persist_stage_admission_report(settings.data_dir / "research", report)
     if not verify_stage_admission_report(
@@ -2248,6 +2319,12 @@ def clear_research_cache(topic: str, subtopic: str | None = None) -> int:
 
 def research_framework(topic: str, *, source: str = "user") -> dict[str, Any]:
     """阶段1:以权威地图设计零基础领域大纲,产出交用户审。"""
+    from app.core.cost_runtime import stop
+    from app.core.harness_resources import cost_control_enabled
+
+    if cost_control_enabled():
+        raise stop("legacy_framework_cost_handoff_required",
+                   "该旧框架入口尚无稳定工作/具体反馈检查点;请使用系统大纲Harness入口")
     _require_search()
     d = _loop(
         _FRAMEWORK_PROMPT.format(topic=topic),
