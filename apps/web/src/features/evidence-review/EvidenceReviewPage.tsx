@@ -1,14 +1,16 @@
 /** 新手可直接操作的本地人工原文审查页。 */
 import { ArrowLeft, BookOpenCheck, ChevronLeft, ChevronRight, ExternalLink, LoaderCircle } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 
+import { CostDecisionPanel } from "../../components/CostPanel";
 import { EmptyState, PageError, PageLoading } from "../../components/PageState";
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
 import { Card } from "../../components/ui/card";
 import { Input } from "../../components/ui/input";
 import { Textarea } from "../../components/ui/textarea";
+import { costJSON, CostRequestError, finishCostPending, isTerminalCostDecision, readCostPending, responseError, writeCostPending, type CostDecision } from "../../lib/costRequest";
 import type { components } from "../../types/api.gen";
 import "./evidence-review.css";
 
@@ -18,6 +20,7 @@ type ReviewDetail = Schemas["EvidenceReviewDetail"];
 type ReviewBlock = Schemas["EvidenceReviewBlock"];
 type ReviewVerdict = Schemas["EvidenceReviewSave"]["verdict"];
 type EvidenceTranslation = Schemas["EvidenceReviewTranslation"];
+type TranslationRequest = Schemas["EvidenceReviewTranslate"];
 type ReviewDraft = { verdict: ReviewVerdict | ""; reason: string };
 
 const PAGE_SIZE = 10;
@@ -32,10 +35,7 @@ const evidenceKey = (courseId: string, blockId: string, evidenceId: string) =>
 
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
   const response = await fetch(url, init);
-  if (!response.ok) {
-    const body = await response.json().catch(() => null) as { detail?: string } | null;
-    throw new Error(body?.detail ?? `请求失败 (${response.status})`);
-  }
+  if (!response.ok) throw await responseError(response);
   return response.json() as Promise<T>;
 }
 
@@ -53,6 +53,8 @@ export function EvidenceReviewPage() {
   const [selectedBlockId, setSelectedBlockId] = useState<string | null>(null);
   const [drafts, setDrafts] = useState<Record<string, ReviewDraft>>({});
   const [translations, setTranslations] = useState<Record<string, EvidenceTranslation>>({});
+  const translationLocks = useRef(new Set<string>());
+  const [translationDecisions, setTranslationDecisions] = useState<Record<string, CostDecision | null>>({});
   const [visibleTranslations, setVisibleTranslations] = useState<Record<string, boolean>>({});
   const [translationErrors, setTranslationErrors] = useState<Record<string, string>>({});
   const [reviewer, setReviewer] = useState(() => {
@@ -60,7 +62,7 @@ export function EvidenceReviewPage() {
   });
   const [loading, setLoading] = useState(true);
   const [savingId, setSavingId] = useState<string | null>(null);
-  const [translatingKey, setTranslatingKey] = useState<string | null>(null);
+  const [translating, setTranslating] = useState<Record<string, boolean>>({});
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
@@ -131,35 +133,38 @@ export function EvidenceReviewPage() {
 
   async function translate(block: ReviewBlock, evidenceId: string) {
     const key = evidenceKey(courseId, block.id, `${evidenceId}:${block.input_hash}`);
+    const storageKey = `evidence-translation:${key}`;
     const existing = translations[key];
     if (existing) {
       setVisibleTranslations((current) => ({ ...current, [key]: !current[key] }));
       return;
     }
+    if (translationLocks.current.has(key)) return;
+    translationLocks.current.add(key);
     setTranslationErrors((current) => ({ ...current, [key]: "" }));
-    setTranslatingKey(key);
+    setTranslationDecisions((current) => ({ ...current, [key]: null }));
+    setTranslating((current) => ({ ...current, [key]: true }));
     try {
+      const body = readCostPending<TranslationRequest>(storageKey) ?? {
+        request_id: crypto.randomUUID(), block_id: block.id,
+        evidence_id: evidenceId, input_hash: block.input_hash,
+      };
+      writeCostPending(storageKey, body);
       const result = await request<EvidenceTranslation>(
-        `/api/v1/evidence-review/${encodeURIComponent(courseId)}/translate`,
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            block_id: block.id,
-            evidence_id: evidenceId,
-            input_hash: block.input_hash,
-          }),
-        },
+        `/api/v1/evidence-review/${encodeURIComponent(courseId)}/translate`, costJSON(body),
       );
+      finishCostPending(storageKey);
       setTranslations((current) => ({ ...current, [key]: result }));
       setVisibleTranslations((current) => ({ ...current, [key]: true }));
     } catch (cause: unknown) {
+      if (cause instanceof CostRequestError) setTranslationDecisions((current) => ({ ...current, [key]: cause.costDecision }));
       setTranslationErrors((current) => ({
         ...current,
-        [key]: cause instanceof Error ? cause.message : "翻译失败，请重试",
+        [key]: cause instanceof Error ? cause.message : "翻译失败，请沿用原请求重试",
       }));
     } finally {
-      setTranslatingKey(null);
+      translationLocks.current.delete(key);
+      setTranslating((current) => ({ ...current, [key]: false }));
     }
   }
 
@@ -350,7 +355,9 @@ export function EvidenceReviewPage() {
                     const source = block.sources.find((entry) => entry.id === item.source_id);
                     const key = evidenceKey(courseId, block.id, `${item.id}:${block.input_hash}`);
                     const translation = translations[key];
-                    const isTranslating = translatingKey === key;
+                    const isTranslating = Boolean(translating[key]);
+                    const storageKey = `evidence-translation:${key}`;
+                    const pending = readCostPending<TranslationRequest>(storageKey);
                     return (
                       <div key={item.id} className="evidence-source-item">
                         <p className="text-xs leading-relaxed text-muted-foreground">资料要点：{item.point}</p>
@@ -361,11 +368,18 @@ export function EvidenceReviewPage() {
                           <Button type="button" variant="outline" className="min-h-11"
                             disabled={isTranslating || (!item.quote && !item.context)}
                             onClick={() => void translate(block, item.id)}>
-                            {isTranslating ? <><LoaderCircle size={15} className="animate-spin" aria-hidden="true" /> 翻译中…</> : translation ? (visibleTranslations[key] ? "隐藏中文" : "显示中文") : "翻译成中文"}
+                            {isTranslating ? <><LoaderCircle size={15} className="animate-spin" aria-hidden="true" /> 翻译中…</> : translation ? (visibleTranslations[key] ? "隐藏中文" : "显示中文") : pending ? "核对并重放原翻译" : "翻译成中文"}
                           </Button>
                           <span className="text-xs text-muted-foreground">点击后会调用当前配置的模型翻译这条原文；结果只暂存在本页。翻译仅供理解，判断时仍可对照英文原文和来源。</span>
                         </div>
                         {translationErrors[key] && <p role="alert" className="mt-2 text-sm text-destructive">{translationErrors[key]}</p>}
+                        {pending && <p role="status" className="mt-2 text-xs text-muted-foreground">原翻译的完整请求已保留，刷新或请求未完成时沿用原编号。</p>}
+                        <CostDecisionPanel decision={translationDecisions[key]} />
+                        {pending && isTerminalCostDecision(translationDecisions[key]) && <Button type="button" variant="outline" className="mt-2" disabled={isTranslating} onClick={() => {
+                          finishCostPending(storageKey);
+                          setTranslationDecisions((current) => ({ ...current, [key]: null }));
+                          setTranslationErrors((current) => ({ ...current, [key]: "原操作回执已保留；可以准备新的翻译请求。" }));
+                        }}>结束原操作，准备新翻译</Button>}
                         {translation && visibleTranslations[key] && translation.quote_translation && (
                           <div className="mt-3 rounded-lg bg-muted/50 p-3 text-sm leading-7">
                             <p className="mb-1 text-xs font-medium text-muted-foreground">中文翻译（原文摘录）</p>

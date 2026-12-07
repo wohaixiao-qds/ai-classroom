@@ -8,7 +8,8 @@ import type { components } from "../../types/api.gen";
 import { harnessErrorMessage, harnessRequest, jsonRequest } from "./harnessRequest";
 
 type Contract = components["schemas"]["LearningContract"];
-type Confirmation = Omit<components["schemas"]["HarnessTaskCreate"], "project_key">;
+type CreateConfirmation = Omit<components["schemas"]["HarnessTaskCreate"], "project_key">;
+type RevisionConfirmation = Omit<components["schemas"]["HarnessRevisionRequest"], "plan">;
 type Review = components["schemas"]["HarnessContractReview"];
 
 function blankDraft() {
@@ -47,17 +48,23 @@ export function HarnessContractView({ contract }: { contract: Contract }) {
   </dl>;
 }
 
-export function HarnessContractDialog({ initialContract, onClose, onSubmit, mode }: {
+export function HarnessContractDialog(props: {
   initialContract?: Contract;
   onClose: () => void;
-  onSubmit: (confirmation: Confirmation, projectKey: string) => Promise<void>;
-  mode: "create" | "new_revision";
-}) {
+} & ({
+  mode: "create";
+  onSubmit: (confirmation: CreateConfirmation, projectKey: string) => Promise<void>;
+} | {
+  mode: "new_revision";
+  onSubmit: (confirmation: RevisionConfirmation) => Promise<void>;
+})) {
+  const { initialContract, onClose, mode } = props;
   const [text, setText] = useState(() => JSON.stringify(initialContract ? { ...initialContract, version: initialContract.version + 1, approval: null } : blankDraft(), null, 2));
   const [review, setReview] = useState<Review | null>(null);
   const [confirmedBy, setConfirmedBy] = useState("");
   const [reason, setReason] = useState("");
   const [projectKey, setProjectKey] = useState("local-classroom");
+  const [resourcePolicy, setResourcePolicy] = useState<CreateConfirmation["resource_policy_version"]>("cost-control-v1");
   const [confirmed, setConfirmed] = useState(false);
   const [busy, setBusy] = useState<"review" | "submit" | null>(null);
   const [error, setError] = useState("");
@@ -69,7 +76,8 @@ export function HarnessContractDialog({ initialContract, onClose, onSubmit, mode
     inFlight.current = true; setBusy("review"); setError(""); setReview(null); setConfirmed(false);
     try {
       const draft: unknown = JSON.parse(text);
-      const result = await harnessRequest<Review>("/api/v1/harness/contracts/preview", jsonRequest(draft));
+      const query = mode === "create" ? `?resource_policy_version=${resourcePolicy}` : "";
+      const result = await harnessRequest<Review>(`/api/v1/harness/contracts/preview${query}`, jsonRequest(draft));
       setReview(result);
     } catch (cause) { setError(harnessErrorMessage(cause)); }
     finally { inFlight.current = false; setBusy(null); }
@@ -78,18 +86,25 @@ export function HarnessContractDialog({ initialContract, onClose, onSubmit, mode
   async function submit() {
     if (inFlight.current || !review || !confirmed || !confirmedBy.trim() || !reason.trim() || (mode === "create" && !projectKey.trim())) return;
     inFlight.current = true; setBusy("submit"); setError("");
-    const payload = { contract: review.contract, expected_contract_hash: review.contract_hash, confirmed: true as const, confirmed_by: confirmedBy.trim(), reason: reason.trim() };
+    const confirmation = { contract: review.contract, expected_contract_hash: review.contract_hash, confirmed: true as const, confirmed_by: confirmedBy.trim(), reason: reason.trim() };
+    const payload = { ...confirmation, ...(mode === "create" ? { resource_policy_version: resourcePolicy, expected_resource_policy_hash: review.resource_policy_hash } : {}) };
     const signature = JSON.stringify({ ...payload, project_key: mode === "create" ? projectKey.trim() : null });
     if (requestIdentity.current?.signature !== signature) requestIdentity.current = { signature, key: crypto.randomUUID() };
     try {
-      await onSubmit({ ...payload, idempotency_key: requestIdentity.current.key }, projectKey.trim());
+      const request = { ...confirmation, idempotency_key: requestIdentity.current.key };
+      if (props.mode === "create") {
+        await props.onSubmit({ ...request, resource_policy_version: resourcePolicy, expected_resource_policy_hash: review.resource_policy_hash }, projectKey.trim());
+      } else {
+        await props.onSubmit(request);
+      }
     } catch (cause) { setError(harnessErrorMessage(cause)); }
     finally { inFlight.current = false; setBusy(null); }
   }
 
   return <Dialog open onOpenChange={(open) => { if (!open && !busy) onClose(); }}>
     <DialogContent className="[&>button:last-child]:grid [&>button:last-child]:size-11 [&>button:last-child]:place-items-center [&>button:last-child]:top-2 [&>button:last-child]:right-2 sm:max-w-3xl" onEscapeKeyDown={(event) => { if (busy) event.preventDefault(); }} onPointerDownOutside={(event) => { if (busy) event.preventDefault(); }}>
-      <DialogHeader className="pr-10"><DialogTitle>{mode === "create" ? "确认完整学习契约，建立任务" : "确认新契约，建立候选版本"}</DialogTitle><DialogDescription className="text-sm leading-relaxed">{mode === "create" ? "初始授权为 45 分钟累计活动时间。建任务后另行点击继续，才会启动调研与备课。" : "新版本保留历史成果与资源账本；准备期间最近确认版继续可读。创建后需另行继续执行。"}</DialogDescription></DialogHeader>
+      <DialogHeader className="pr-10"><DialogTitle>{mode === "create" ? "确认完整学习契约，建立任务" : "确认新契约，建立候选版本"}</DialogTitle><DialogDescription className="text-sm leading-relaxed">{mode === "create" ? "核对学习契约与资源政策。统一成本政策创建零额度账户；完成明确授权与启用后，另行继续任务。" : "新版本保留历史成果与资源账本；准备期间最近确认版继续可读。创建后需另行继续执行。"}</DialogDescription></DialogHeader>
+      {mode === "create" && <label className="block space-y-2 text-sm">资源政策<select className="min-h-11 w-full rounded border bg-background p-2" value={resourcePolicy} disabled={busy !== null} onChange={(event) => { setResourcePolicy(event.target.value as typeof resourcePolicy); setReview(null); setConfirmed(false); }}><option value="cost-control-v1">统一成本账户（创建不发额度）</option><option value="legacy-default">原默认政策（按原配置授权）</option><option value="hy4-autonomy-v1">原 Hy4 9000 秒 / 360 次政策</option></select></label>}
       {mode === "create" && <label className="block space-y-2 text-sm">项目标识<Input value={projectKey} readOnly={busy !== null} maxLength={128} className="min-h-11" onChange={(event) => { setProjectKey(event.target.value); setConfirmed(false); }} /><span className="block text-muted-foreground">同一项目同时最多一个未结束任务。</span></label>}
       <label className="block space-y-2 text-sm">完整学习契约 JSON<Textarea aria-label="完整学习契约 JSON" className="min-h-64 min-w-0 font-mono text-sm" value={text} readOnly={busy !== null} spellCheck={false} onChange={(event) => { setText(event.target.value); setReview(null); setConfirmed(false); setError(""); }} /></label>
       <p className="text-sm text-muted-foreground">请补齐空白字段或粘贴已有草案。核对会校验结构和范围，并计算本次确切契约哈希；不会调用模型或代替用户授权。</p>
@@ -100,7 +115,8 @@ export function HarnessContractDialog({ initialContract, onClose, onSubmit, mode
         <p className="break-all font-mono text-xs text-muted-foreground">SHA-256：{review.contract_hash}</p>
         <label className="block space-y-2 text-sm">确认人<Input value={confirmedBy} readOnly={busy !== null} className="min-h-11" maxLength={2000} autoComplete="name" onChange={(event) => { setConfirmedBy(event.target.value); setConfirmed(false); }} /></label>
         <label className="block space-y-2 text-sm">授权理由<Textarea value={reason} readOnly={busy !== null} maxLength={2000} onChange={(event) => { setReason(event.target.value); setConfirmed(false); }} placeholder={mode === "create" ? "说明本次学习契约与初始资源授权" : "说明目标、范围或版本调整的原因"} /></label>
-        <label className="flex min-h-11 cursor-pointer items-start gap-3 py-3 text-sm leading-relaxed"><input type="checkbox" className="mt-1 size-5 shrink-0 accent-primary" checked={confirmed} disabled={busy !== null} onChange={(event) => setConfirmed(event.target.checked)} /><span>{mode === "create" ? "我已核对上述完整契约，明确确认其确切内容，并授权初始 45 分钟累计活动时间。" : "我已核对上述完整新契约，明确确认建立新候选版本；本操作不追加资源，也不切换当前确认版。"}</span></label>
+        {mode === "create" && <p className="break-all text-xs text-muted-foreground">资源政策 {String(review.resource_policy?.version ?? "legacy-default")} · {review.resource_policy_hash}。{resourcePolicy === "cost-control-v1" ? "此确认不增加任何资源数额。" : "创建采用已显示的原政策资源数额；共享账户启用时须先完成政策交接。"}</p>}
+        <label className="flex min-h-11 cursor-pointer items-start gap-3 py-3 text-sm leading-relaxed"><input type="checkbox" className="mt-1 size-5 shrink-0 accent-primary" checked={confirmed} disabled={busy !== null} onChange={(event) => setConfirmed(event.target.checked)} /><span>{mode === "create" ? "我已核对上述完整契约和资源政策，明确确认建立该任务；额度授权以所选政策为准。" : "我已核对上述完整新契约，明确确认建立新候选版本；本操作不追加资源，也不切换当前确认版。"}</span></label>
       </section>}
       {error && <p role="alert" className="whitespace-pre-wrap text-sm text-destructive [overflow-wrap:anywhere]">{error}</p>}
       <DialogFooter><Button type="button" variant="outline" className="min-h-11" disabled={busy !== null} onClick={onClose}>返回</Button><Button type="button" className="min-h-11" disabled={busy !== null || !review || !confirmed || !confirmedBy.trim() || !reason.trim() || (mode === "create" && !projectKey.trim())} onClick={() => void submit()}>{busy === "submit" ? "提交中…" : mode === "create" ? "确认契约并建立任务" : "确认契约并建立新版本"}</Button></DialogFooter>

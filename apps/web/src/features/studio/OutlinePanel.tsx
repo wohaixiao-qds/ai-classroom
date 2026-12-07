@@ -3,13 +3,15 @@
  *  点「备课」= outline_prep 后台任务(原料调研→备课→按大纲钦定先修链→发布)。 */
 import { ArrowDown, ArrowUp, BookOpen, ListOrdered, LoaderCircle, Save, X } from "lucide-react";
 import { motion } from "motion/react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
+import { CostDecisionPanel } from "../../components/CostPanel";
 import { SectionHeader } from "../../components/SectionHeader";
 import { JobFeed } from "../../components/JobFeed";
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
 import { Card } from "../../components/ui/card";
+import { costJSON, costRequest, CostRequestError, finishCostPending, isTerminalCostDecision, readCostPending, writeCostPending, type CostDecision } from "../../lib/costRequest";
 import type { components } from "../../types/api.gen";
 
 interface OutlineItem {
@@ -21,6 +23,8 @@ interface OutlineItem {
 
 type OutlineCourse = components["schemas"]["OutlineCourse"];
 type OutlineDetail = components["schemas"]["OutlineDetail"];
+type AttributionRequest = components["schemas"]["OutlineAttributionReq"];
+const ATTRIBUTION_PENDING = "outline-attribution:pending";
 
 export function OutlinePanel() {
   const [outlines, setOutlines] = useState<OutlineItem[] | null>(null);
@@ -28,6 +32,10 @@ export function OutlinePanel() {
   const [detail, setDetail] = useState<OutlineDetail | null>(null);
   const [dirty, setDirty] = useState(false);
   const [msg, setMsg] = useState("");
+  const attributionLock = useRef(false);
+  const [attributing, setAttributing] = useState(false);
+  const [attributionPending, setAttributionPending] = useState<AttributionRequest | null>(() => readCostPending(ATTRIBUTION_PENDING));
+  const [attributionDecision, setAttributionDecision] = useState<CostDecision | null>(null);
 
   const loadList = useCallback(() => {
     void fetch("/api/v1/outlines")
@@ -94,25 +102,35 @@ export function OutlinePanel() {
   };
 
   const attribute = async () => {
-    if (!detail) return;
-    setMsg("归位匹配中(一次 LLM 调用,只配实质相同的)…");
-    const r = await fetch("/api/v1/outlines/attribute-all", { method: "POST" });
-    const d = (await r.json().catch(() => ({}))) as {
-      placements?: { course_id: string; outline_topic: string; outline_course_id: string }[];
-      unplaceable?: { course_id: string; reason: string }[];
-      detail?: string;
-    };
-    if (!r.ok) {
-      setMsg(`归位失败:${d.detail}`);
-      return;
+    if (!detail || attributionLock.current) return;
+    attributionLock.current = true;
+    setAttributing(true);
+    setAttributionDecision(null);
+    setMsg("归位匹配中…");
+    try {
+      const body = attributionPending ?? { request_id: crypto.randomUUID() };
+      writeCostPending(ATTRIBUTION_PENDING, body);
+      setAttributionPending(body);
+      const d = await costRequest<{
+        placements?: { course_id: string; outline_topic: string; outline_course_id: string }[];
+        unplaceable?: { course_id: string; reason: string }[];
+      }>("/api/v1/outlines/attribute-all", costJSON(body));
+      finishCostPending(ATTRIBUTION_PENDING);
+      setAttributionPending(null);
+      setMsg(
+        d.placements?.length
+          ? `归位 ${d.placements.length} 门:${d.placements.map((m) => `${m.course_id} → ${m.outline_topic}/${m.outline_course_id}`).join(";")}` +
+              (d.unplaceable?.length ? `;出圈 ${d.unplaceable.length} 门` : "")
+          : "没有待归位的课件",
+      );
+      await loadDetail(detail.topic);
+    } catch (cause: unknown) {
+      if (cause instanceof CostRequestError) setAttributionDecision(cause.costDecision);
+      setMsg(cause instanceof Error ? cause.message : "归位请求未完成；重试将沿用原请求编号");
+    } finally {
+      attributionLock.current = false;
+      setAttributing(false);
     }
-    setMsg(
-      d.placements && d.placements.length
-        ? `归位 ${d.placements.length} 门:${d.placements.map((m) => `${m.course_id} → ${m.outline_topic}/${m.outline_course_id}`).join(";")}` +
-            (d.unplaceable?.length ? `;出圈 ${d.unplaceable.length} 门` : "")
-        : "没有待归位的课件",
-    );
-    await loadDetail(detail.topic);
   };
 
   const cancelJob = async (title: string) => {
@@ -213,11 +231,19 @@ export function OutlinePanel() {
                       <Save size={13} /> 保存调整
                     </Button>
                   )}
-                  <Button size="sm" variant="secondary" onClick={() => void attribute()}>
-                    归位旧课
+                  <Button size="sm" variant="secondary" disabled={attributing} onClick={() => void attribute()}>
+                    {attributing ? "归位中…" : attributionPending ? "核对并重放原归位" : "归位旧课"}
                   </Button>
                 </div>
               </div>
+              {attributionPending && <p role="status" className="mb-3 text-sm text-muted-foreground">原归位的完整请求已保留；网络中断或等待资源时沿用原请求编号。</p>}
+              <CostDecisionPanel decision={attributionDecision} />
+              {attributionPending && isTerminalCostDecision(attributionDecision) && <Button type="button" variant="outline" className="my-3" disabled={attributing} onClick={() => {
+                finishCostPending(ATTRIBUTION_PENDING);
+                setAttributionPending(null);
+                setAttributionDecision(null);
+                setMsg("原操作回执已保留；可以准备新的归位操作。");
+              }}>结束原操作，准备新的归位</Button>}
               {detail.source_status === "historical_unrecorded" && (
                 <p className="mb-3 text-xs text-muted-foreground">
                   历史大纲缺少调研来源记录。

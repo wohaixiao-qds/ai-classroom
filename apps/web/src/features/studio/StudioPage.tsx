@@ -3,6 +3,7 @@ import { Sprout, SquarePen } from "lucide-react";
 import { useCallback, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 
+import { CostStatusPanel } from "../../components/CostPanel";
 import { PageError, PageLoading } from "../../components/PageState";
 import { FocusRegion, FocusWorkspace } from "../../components/FocusWorkspace";
 import { SectionHeader } from "../../components/SectionHeader";
@@ -42,6 +43,8 @@ export function StudioPage() {
           <p className="workspace-description">聊清学习目标，跟随真实阶段进展，阅读为你规划的系统学习目录。</p>
         </div>
       </header>
+
+      <CostStatusPanel />
 
       <HarnessTasks focusTaskId={outlineTaskId} intentPanel={<FocusRegion id="intent" label="学习需求对话" summary="定位、完整对话与草稿"><section className="studio-intent-panel">
           <SectionHeader icon={Sprout} title="学习需求对话" hint="聊清目标和范围，逐步整理学习定位。" />

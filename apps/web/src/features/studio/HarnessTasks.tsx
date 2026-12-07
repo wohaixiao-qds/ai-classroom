@@ -4,6 +4,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 
+import { CostDecisionPanel, CostScopePanel } from "../../components/CostPanel";
+import type { CostDecision } from "../../lib/costRequest";
 import { SectionHeader } from "../../components/SectionHeader";
 import { FocusRegion, useFocusWorkspace } from "../../components/FocusWorkspace";
 import { Badge } from "../../components/ui/badge";
@@ -25,7 +27,8 @@ type Result = components["schemas"]["HarnessOperationResult"];
 type Preview = components["schemas"]["HarnessPreviewView"];
 type OutlinePreview = components["schemas"]["SystemOutlinePreviewView"];
 type Plan = components["schemas"]["HarnessRecoveryPlan"];
-type Confirmation = Omit<components["schemas"]["HarnessTaskCreate"], "project_key">;
+type CreateConfirmation = Omit<components["schemas"]["HarnessTaskCreate"], "project_key">;
+type RevisionConfirmation = Omit<components["schemas"]["HarnessRevisionRequest"], "plan">;
 
 const WORK: Record<string, string> = { research: "调研与材料", plan: "课程规划", section: "小节正文", review: "审查", final_review: "整课终审", publication_preview: "候选预览" };
 const WORK_STATUS: Record<string, string> = { pending: "待执行", running: "执行中", candidate_saved: "候选已保存", awaiting_review: "候选待审", accepted: "成果已接受", needs_revision: "候选需修订", retry_wait: "等待接续", blocked: "阻塞", invalidated: "已失效" };
@@ -64,6 +67,7 @@ function TaskDetail({ taskId, onChanged, onDetail, focusRequested, onFocused }: 
   const { active, enter } = useFocusWorkspace();
   const reviewing = active?.id === "outline" && active.title === "大纲审阅与决定";
   const [detail, setDetail] = useState<Detail | null>(null);
+  const [costDecision, setCostDecision] = useState<CostDecision | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
   const [error, setError] = useState("");
@@ -128,13 +132,14 @@ function TaskDetail({ taskId, onChanged, onDetail, focusRequested, onFocused }: 
 
   async function perform(suffix: string, body: unknown): Promise<Result> {
     if (inFlight.current) throw new Error("上一项操作仍在提交，请等待结果。");
-    inFlight.current = true; setBusy(suffix); setError(""); setNotice(""); setOperationError("");
+    inFlight.current = true; setBusy(suffix); setError(""); setNotice(""); setOperationError(""); setCostDecision(null);
     try {
       const result = await harnessRequest<Result>(requestPath(taskId, suffix), jsonRequest(body));
       setNotice(result.note); setRetry(null);
       return result;
     } catch (cause) {
       setError(harnessErrorMessage(cause));
+      if (cause instanceof HarnessRequestError) setCostDecision(cause.costDecision);
       if (!(cause instanceof HarnessRequestError) || cause.status >= 500) setRetry({ suffix, body });
       else setRetry(null);
       throw cause;
@@ -169,7 +174,7 @@ function TaskDetail({ taskId, onChanged, onDetail, focusRequested, onFocused }: 
     } catch (cause) { setOperationError(harnessErrorMessage(cause)); }
   }
 
-  async function createRevision(confirmation: Confirmation) {
+  async function createRevision(confirmation: RevisionConfirmation) {
     if (!revisionPlan) return;
     const request: components["schemas"]["HarnessRevisionRequest"] = { ...confirmation, plan: revisionPlan };
     await perform("/new-revision", request);
@@ -343,7 +348,7 @@ function TaskDetail({ taskId, onChanged, onDetail, focusRequested, onFocused }: 
     {task.artifact_type === "system_outline" && <details className="studio-record-disclosure text-sm"><summary className="min-h-11 cursor-pointer font-medium">已确认学习定位与本次执行边界</summary><section aria-label="系统课程大纲输入" className="space-y-3 pt-3">
       <h4 className="font-medium">系统课程大纲 · 已确认定位</h4>
       {detail.outline_intent && <><p><span className="text-muted-foreground">主题：</span>{detail.outline_intent.topic}</p><p><span className="text-muted-foreground">已有基础：</span>{detail.outline_intent.audience_background || "未限定，由调研保留未知项"}</p><p><span className="text-muted-foreground">范围：</span>{detail.outline_intent.included.join("；")}</p><p><span className="text-muted-foreground">排除：</span>{(detail.outline_intent.excluded ?? []).join("；") || "无"}</p><p><span className="text-muted-foreground">版本/环境：</span>{[...(detail.outline_intent.technical_versions ?? []), ...(detail.outline_intent.environment_conditions ?? [])].join("；") || "未限定"}</p></>}
-      <p className="text-muted-foreground">本 Task 的上限是 {seconds(resources.task_authorized_seconds)} 和 {resources.attempt_limit ?? "未声明"} 次模型请求；这些是整 Task 共享上限，不是每个节点各自的额度。阶段执行、审阅与确认入口会随实现逐步开放。</p>
+      <p className="text-muted-foreground">{detail.cost_view?.enabled ? "本任务受下方统一账户约束；执行批次不再单独授予额度。" : <>旧政策：本 Task 的上限是 {seconds(resources.task_authorized_seconds)} 和 {resources.attempt_limit ?? "未声明"} 次模型请求；这些是整 Task 共享上限，不是每个节点各自的额度。阶段执行、审阅与确认入口会随实现逐步开放。</>}</p>
     </section></details>}
     {detail.curriculum_research && <details className="studio-record-disclosure"><summary className="min-h-11 cursor-pointer text-sm font-medium">系统课程调研 · 已保存报告与来源</summary><CurriculumResearch taskId={task.task_id} research={detail.curriculum_research} /></details>}
     {detail.curriculum_research_error && <p role="alert" className="text-sm text-destructive">{detail.curriculum_research_error}</p>}
@@ -358,7 +363,7 @@ function TaskDetail({ taskId, onChanged, onDetail, focusRequested, onFocused }: 
       {detail.execution_policy.pause_after_first_accepted_section && <p>{controlledPause ? "首节提交边界暂停已触发，owner已释放，可按原预算继续。" : "启动约定：首个小节通过并提交后、下一次模型请求前暂停一次。"}</p>}
     </section>}
 
-    {task.artifact_type !== "system_outline" && detail.autonomy && <section aria-label="自主续行政策" className="space-y-2 rounded-xl border border-border p-4 text-sm">
+    {task.artifact_type !== "system_outline" && detail.autonomy && !detail.cost_view?.enabled && <section aria-label="自主续行政策" className="space-y-2 rounded-xl border border-border p-4 text-sm">
       <h4 className="font-medium">自主续行 · {detail.autonomy.policy_version}</h4>
       <p>活动时间硬上限 {seconds(resources.current_authorized_seconds)} · 模型请求 {resources.model_request_attempts}/{resources.attempt_limit ?? "未声明"}</p>
       <p>已在原账本内调剂：规划 {detail.autonomy.plan_extensions} 次，逐节 {detail.autonomy.section_extensions} 次。每次须有真实候选改善，并为剩余正文与终审保留资源。</p>
@@ -382,22 +387,24 @@ function TaskDetail({ taskId, onChanged, onDetail, focusRequested, onFocused }: 
       </details>
     </section>}
 
-    <details open={task.artifact_type !== "system_outline"} className="rounded-xl border border-border p-3"><summary className="min-h-11 cursor-pointer text-sm font-medium">资源、用量与共享账本</summary><section aria-label="资源余额" className="space-y-3 rounded-xl border border-border p-4"><h4 className="text-sm font-medium">资源余额</h4><dl className="grid min-w-0 gap-4 sm:grid-cols-3"><div><dt className="text-sm text-muted-foreground">本次授权可用时间</dt><dd className="mt-1 font-medium tabular-nums">{resources.balance_verified ? seconds(resources.remaining_active_seconds) : "余额待核验"}</dd></div><div><dt className="text-sm text-muted-foreground">本次已用 / 授权</dt><dd className="mt-1 text-sm tabular-nums">{seconds(resources.current_used_seconds)} / {seconds(resources.current_authorized_seconds)}</dd></div><div><dt className="text-sm text-muted-foreground">任务累计已用 / 累计授权</dt><dd className="mt-1 text-sm tabular-nums">{seconds(resources.task_used_seconds)} / {seconds(resources.task_authorized_seconds)}</dd></div></dl><p className="text-sm text-muted-foreground tabular-nums">逻辑调用 {resources.logical_calls} 次 · 底层请求 {resources.request_attempts} 次（含工具HTTP） · 在途预占 {seconds(resources.reserved_active_seconds)}</p>{resources.usage_unknown && <p role="status" className="text-sm text-warning">存在未知用量或未闭合记录；未知不等于零，原预占与账本保留。</p>}<p className="text-xs text-muted-foreground">等待用户和排队不计活动时间；{resources.attempt_limit !== null ? `本任务已声明全链 ${resources.attempt_limit} 次模型请求硬上限。` : "全链调用次数与用量上限仍待校准。"}追加资源不会清空既有累计或局部修订额度。</p></section></details>
+    {detail.cost_view && <CostScopePanel scopeKey={detail.cost_view.scope_key} view={detail.cost_view} runId={detail.plan.budget_run_id} onChanged={() => void load()} />}
+    <details open={!detail.cost_view?.enabled && task.artifact_type !== "system_outline"} className="rounded-xl border border-border p-3"><summary className="min-h-11 cursor-pointer text-sm font-medium">{detail.cost_view?.enabled ? "旧政策历史（不作为统一账户余额）" : "旧政策资源、用量与账本"}</summary><section aria-label="资源余额" className="space-y-3 rounded-xl border border-border p-4"><h4 className="text-sm font-medium">资源余额</h4><dl className="grid min-w-0 gap-4 sm:grid-cols-3"><div><dt className="text-sm text-muted-foreground">本次授权可用时间</dt><dd className="mt-1 font-medium tabular-nums">{resources.balance_verified ? seconds(resources.remaining_active_seconds) : "余额待核验"}</dd></div><div><dt className="text-sm text-muted-foreground">本次已用 / 授权</dt><dd className="mt-1 text-sm tabular-nums">{seconds(resources.current_used_seconds)} / {seconds(resources.current_authorized_seconds)}</dd></div><div><dt className="text-sm text-muted-foreground">任务累计已用 / 累计授权</dt><dd className="mt-1 text-sm tabular-nums">{seconds(resources.task_used_seconds)} / {seconds(resources.task_authorized_seconds)}</dd></div></dl><p className="text-sm text-muted-foreground tabular-nums">逻辑调用 {resources.logical_calls} 次 · 底层请求 {resources.request_attempts} 次（含工具HTTP） · 在途预占 {seconds(resources.reserved_active_seconds)}</p>{resources.usage_unknown && <p role="status" className="text-sm text-warning">存在未知用量或未闭合记录；未知不等于零，原预占与账本保留。</p>}<p className="text-xs text-muted-foreground">等待用户和排队不计活动时间；{resources.attempt_limit !== null ? `本任务已声明全链 ${resources.attempt_limit} 次模型请求硬上限。` : "全链调用次数与用量上限仍待校准。"}追加资源不会清空既有累计或局部修订额度。</p></section></details>
 
     <section aria-label="当前状态与下一步" className="space-y-3"><h4 className="text-sm font-medium">当前状态与下一步</h4><p className="whitespace-pre-wrap text-sm leading-relaxed [overflow-wrap:anywhere]">{detail.next_step}</p><div className="flex flex-wrap gap-2">
       {has("continue") && <Button className="min-h-11" disabled={busy !== null} onClick={() => {
         const body = { plan: detail.plan };
         const request: components["schemas"]["HarnessPlanRequest"] = { ...body, idempotency_key: keyFor(body) };
         void perform("/continue", request).catch(() => undefined);
-      }}><Play size={16} />{busy === "/continue" ? "提交中…" : "继续现有预算"}</Button>}
-      {has("new_budget") && <Button variant="outline" className="min-h-11" disabled={busy !== null} onClick={() => openOperation("new_budget", detail)}>明确追加资源</Button>}
+      }}><Play size={16} />{busy === "/continue" ? "提交中…" : detail.cost_view?.enabled ? "继续当前任务" : "继续现有预算"}</Button>}
+      {has("new_budget") && !detail.cost_view?.enabled && <Button variant="outline" className="min-h-11" disabled={busy !== null} onClick={() => openOperation("new_budget", detail)}>明确追加资源</Button>}
       {has("new_revision") && <Button variant="outline" className="min-h-11" disabled={busy !== null} onClick={() => setRevisionPlan(detail.plan)}>以新契约建立版本</Button>}
       {has("reconcile") && detail.reconcile_attempt && <Button variant="outline" className="min-h-11" disabled={busy !== null} onClick={() => openOperation("reconcile", detail)}>核对已退出的进程</Button>}
       {has("cancel") && <Button variant="destructive" className="min-h-11" disabled={busy !== null} onClick={() => openOperation("cancel", detail)}>取消任务</Button>}
       <Button variant="ghost" className="min-h-11" disabled={busy !== null} onClick={() => void load()}><RefreshCw size={16} />刷新状态</Button>
-    </div><p className="text-xs text-muted-foreground">操作能力由服务端恢复计划决定。继续沿用原预算；追加只授权资源；新版本必须确认完整新契约。页面刷新不会自动派发。</p></section>
+    </div><p className="text-xs text-muted-foreground">操作能力由服务端恢复计划决定。创建或恢复执行批次不会授予额度；资源增量与核账完成后仍需明确继续。新版本须确认完整契约，页面刷新不会自动派发。</p></section>
     {notice && <p role="status" className="rounded-lg bg-primary/5 p-3 text-sm text-primary [overflow-wrap:anywhere]">{notice}</p>}
     {(loadError || error) && <p role="alert" className="whitespace-pre-wrap text-sm text-destructive [overflow-wrap:anywhere]">{error || loadError}</p>}
+    <CostDecisionPanel decision={costDecision} />
     {retry && <Button variant="outline" className="min-h-11" disabled={busy !== null} onClick={() => void perform(retry.suffix, retry.body).catch(() => undefined)}>以原幂等请求重试上次操作</Button>}
     <details className="min-w-0 rounded-xl border border-border p-4"><summary className="min-h-11 cursor-pointer content-center text-sm font-medium">完整学习契约（版本 {detail.contract.version}）</summary><div className="mt-4"><HarnessContractView contract={detail.contract} /></div></details>
     <details className="min-w-0 rounded-xl border border-border p-4"><summary className="min-h-11 cursor-pointer content-center text-sm font-medium">成果与继承清单（{detail.work_items.length}）</summary><ul className="mt-3 space-y-3">{detail.work_items.map((item, index) => <li key={item.work_item_id} className="min-w-0 space-y-2 rounded-lg border border-border p-3 text-sm"><div className="flex flex-wrap items-center gap-2"><span className="font-medium">{WORK[item.kind] || item.kind} {index + 1}</span><Badge variant={item.status === "accepted" ? "success" : item.status === "blocked" ? "warning" : "secondary"}>{WORK_STATUS[item.status] || item.status}</Badge></div><p>{DECISION[item.decision] || item.decision}</p><p className="text-muted-foreground [overflow-wrap:anywhere]">继承依据：{item.inherit_reason}</p><p className="text-muted-foreground">候选：{item.candidate_hash ? "已保存" : "尚无"} · 已接受成果：{item.accepted_hash ? "已登记" : "尚无"}</p>{item.stop_code && <p className="break-all font-mono text-xs text-warning">{item.stop_code}</p>}<details><summary className="min-h-11 cursor-pointer content-center text-xs text-muted-foreground">查看成果指纹</summary><p className="mt-1 break-all font-mono text-xs">候选 SHA-256：{item.candidate_hash || "无"}</p><p className="mt-1 break-all font-mono text-xs">接受 SHA-256：{item.accepted_hash || "无"}</p></details></li>)}</ul></details>
@@ -470,7 +477,7 @@ export function HarnessTasks({ focusTaskId, intentPanel }: { focusTaskId?: strin
     });
     return () => controller.abort();
   }, [focusTaskId, load]);
-  async function create(confirmation: Confirmation, projectKey: string) {
+  async function create(confirmation: CreateConfirmation, projectKey: string) {
     const request: components["schemas"]["HarnessTaskCreate"] = { ...confirmation, project_key: projectKey };
     const result = await harnessRequest<Result>("/api/v1/harness/tasks", jsonRequest(request));
     setNotice(result.note); setSelected(result.task_id); setCreateOpen(false); await load();

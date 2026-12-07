@@ -394,6 +394,7 @@ function Reader({ course }: { course: CourseV2 }) {
           className="course-reader-assistant-pane"
         >
           <ChatPanel
+            key={course.id}
             course={course}
             playback={playback}
             seed={chatSeed}

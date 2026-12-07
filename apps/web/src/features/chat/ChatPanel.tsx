@@ -10,6 +10,8 @@ import { cn } from "../../lib/utils";
 import { Collapse } from "../../components/Collapse";
 import { Button } from "../../components/ui/button";
 import { Textarea } from "../../components/ui/textarea";
+import { CostDecisionPanel, CostScopePanel } from "../../components/CostPanel";
+import { costDecisionOf, CostRequestError, finishCostPending, isTerminalCostDecision, readCostPending, responseError, writeCostPending, type CostDecision } from "../../lib/costRequest";
 import "./chat.css";
 
 /** 对进度源的最小结构依赖:幻灯片(usePlayback)与书页(滚动 spy)各给一个适配器。
@@ -34,13 +36,15 @@ export interface ChatSeed {
 interface Msg {
   role: "user" | "assistant";
   text: string;
+  costDecision?: CostDecision;
+  incomplete?: boolean;
   thinking?: string; // 思考过程(流式实时拼;不落会话历史,刷新后不回放)
   tools?: { name: string; args: Record<string, unknown> }[];
 }
 
 /** 会话类型从 OpenAPI 生成产物派生(边界铁律 2),不再手抄 */
 type SessionInfo = components["schemas"]["SessionInfo"];
-type SessionTurn = components["schemas"]["SessionTurn"];
+type SessionDetail = components["schemas"]["SessionDetailResponse"];
 
 /** 用户气泡 + hover 快捷操作(仿 ZCode):复制(成功闪 ✓)/编辑(内容填回输入框,
  *  改完重发——不截断历史,等于「基于这句重问一遍」) */
@@ -161,6 +165,11 @@ export function ChatPanel({
 }) {
   const [msgs, setMsgs] = useState<Msg[]>([]);
   const [input, setInput] = useState("");
+  const pendingKey = `chat-pending:${course.id}`;
+  const [pending, setPending] = useState<components["schemas"]["ChatRequest"] | null>(() => readCostPending(pendingKey));
+  const [costScope, setCostScope] = useState<string | null>(null);
+  const [terminalDecision, setTerminalDecision] = useState<CostDecision | null>(null);
+  const askLock = useRef(false);
   const [busy, setBusy] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
   const [sessionId, setSessionId] = useState<string | null>(null);
@@ -179,6 +188,7 @@ export function ChatPanel({
     const t = window.setInterval(() => setWaited((s) => s + 1), 1000);
     return () => window.clearInterval(t);
   }, [busy]);
+  useEffect(() => () => abortRef.current?.abort(), []);
   /** 输入框自适应长高:内容超过一行就长到内容高(max-h 封顶后内滚) */
   const autoGrow = (el: HTMLTextAreaElement) => {
     el.style.height = "auto";
@@ -213,7 +223,7 @@ export function ChatPanel({
   useEffect(() => {
     if (!seed) return;
     const t = window.setInterval(() => {
-      if (!busy) {
+      if (!busy && !pending) {
         window.clearInterval(t);
         onSeedConsumed?.();
         void ask(seed.text, seed.checkpoint);
@@ -221,7 +231,7 @@ export function ChatPanel({
     }, 1000);
     return () => window.clearInterval(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [seed]);
+  }, [seed, busy, pending]);
   const sessionKey = `classroom-session-${course.id}`;
 
   /** 把回答里的「课件第N页」变成可点按钮 → 跳到该页(A4)。
@@ -289,21 +299,24 @@ export function ChatPanel({
     if (stickRef.current) scrollRef.current?.scrollTo({ top: 1e9 });
   }, [msgs]);
 
-  // 恢复上次会话(刷新不丢对话)
+  // 仅恢复服务端已存在的资源范围；旧会话没有 key 时不创建资源账户。
   useEffect(() => {
     const saved = localStorage.getItem(sessionKey);
-    if (!saved) return;
-    setSessionId(saved);
-    void fetch(`/api/v1/sessions/${saved}`)
-      .then((r) => r.json())
-      .then((d: { turns: SessionTurn[] }) => {
+    setPending(readCostPending(pendingKey)); setTerminalDecision(null);
+    setSessionId(saved); setCostScope(saved ? localStorage.getItem(`chat-cost-scope:${saved}`) : null);
+    if (!saved) { setMsgs([]); return; }
+    const controller = new AbortController();
+    void fetch(`/api/v1/sessions/${encodeURIComponent(saved)}`, { signal: controller.signal })
+      .then(async (response) => { if (!response.ok) throw await responseError(response); return response.json() as Promise<SessionDetail>; })
+      .then((data) => {
+        if (controller.signal.aborted) return;
         stickRef.current = true;
-        setMsgs(
-          (d.turns ?? []).map((t) => ({ role: t.role as Msg["role"], text: t.content })),
-        );
+        setMsgs(data.turns.map((turn) => ({ role: turn.role as Msg["role"], text: turn.content })));
+        if (data.cost_scope_key) { setCostScope(data.cost_scope_key); localStorage.setItem(`chat-cost-scope:${saved}`, data.cost_scope_key); }
       })
-      .catch(() => localStorage.removeItem(sessionKey));
-  }, [sessionKey]);
+      .catch(() => { if (!controller.signal.aborted) localStorage.removeItem(sessionKey); });
+    return () => controller.abort();
+  }, [sessionKey, pendingKey]);
 
   async function loadSessions() {
     const d = (await fetch(`/api/v1/sessions?course_id=${course.id}`).then((r) => r.json())) as {
@@ -313,17 +326,20 @@ export function ChatPanel({
   }
 
   async function switchSession(id: string) {
+    if (busy || pending) return;
+    setCostScope(localStorage.getItem(`chat-cost-scope:${id}`));
     setShowList(false);
     setSessionId(id);
     localStorage.setItem(sessionKey, id);
-    const d = (await fetch(`/api/v1/sessions/${id}`).then((r) => r.json())) as {
-      turns: SessionTurn[];
-    };
+    const d = (await fetch(`/api/v1/sessions/${encodeURIComponent(id)}`).then((r) => r.json())) as SessionDetail;
+    if (d.cost_scope_key) { setCostScope(d.cost_scope_key); localStorage.setItem(`chat-cost-scope:${id}`, d.cost_scope_key); }
     stickRef.current = true;
     setMsgs((d.turns ?? []).map((t) => ({ role: t.role as Msg["role"], text: t.content })));
   }
 
   function newSession() {
+    if (busy || pending) return;
+    setCostScope(null);
     setShowList(false);
     setSessionId(null);
     localStorage.removeItem(sessionKey);
@@ -335,92 +351,79 @@ export function ChatPanel({
     abortRef.current?.abort();
     setMsgs((m) => [
       ...m,
-      { role: "assistant", text: "(已停止生成——已生成的部分保留在会话里,继续追问即可)" },
+      { role: "assistant", text: "(已停止读取本轮生成。已显示内容保留；原请求可核对重放，供应商结算仍由服务端处理。)" },
     ]);
   }
 
-  async function ask(override?: string, checkpoint?: ChatSeed["checkpoint"]) {
-    const q = (override ?? input).trim();
-    if (!q || busy) return;
-    if (!override) setInput("");
-    setMsgs((m) => [...m, { role: "user", text: q }]);
-    setBusy(true);
-    askStartRef.current = Date.now();
-    setWaited(0);
-    // 占位消息发送即入列:glm-5.3 首响应头前有 20s+ 思考空窗,晚占位=面板全白
-    // (用户误判卡死)——提前占位,「思考中… · Ns」秒数走字当活体信号
+  async function ask(override?: string, checkpoint?: ChatSeed["checkpoint"], replay = false) {
+    const request: components["schemas"]["ChatRequest"] | null = replay ? pending : {
+      request_id: crypto.randomUUID(), course_id: course.id, current_page: currentPage,
+      source: "user", question: (override ?? input).trim(), session_id: sessionId, checkpoint: checkpoint ? { ...checkpoint, gaps: checkpoint.gaps ?? [] } : null,
+    };
+    if (!request?.question || busy || askLock.current || (!replay && pending)) return;
+    askLock.current = true;
     const assistant: Msg = { role: "assistant", text: "", tools: [] };
-    setMsgs((m) => [...m, assistant]);
+    let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+    setTerminalDecision(null); setBusy(true); askStartRef.current = Date.now(); setWaited(0);
+    if (!replay) { if (!override) setInput(""); setMsgs((messages) => [...messages, { role: "user", text: request.question }, assistant]); }
+    else setMsgs((messages) => [...messages, assistant]);
     try {
-      const ac = new AbortController();
-      abortRef.current = ac;
-      const resp = await fetch("/api/v1/chat", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          course_id: course.id,
-          current_page: currentPage,
-          question: q,
-          session_id: sessionId,
-          checkpoint: checkpoint ?? null,
-        }),
-        signal: ac.signal,
+      writeCostPending(pendingKey, request); setPending(request);
+      const controller = new AbortController(); abortRef.current = controller;
+      const response = await fetch("/api/v1/chat", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(request), signal: controller.signal,
       });
-      if (!resp.ok || !resp.body) {
-        // 后端 4xx/5xx 不再静默空泡——把错误亮给学员
-        const detail = await resp.text().catch(() => "");
-        setMsgs((m) => [
-          ...m,
-          {
-            role: "assistant",
-            text: "答疑服务异常(HTTP " + resp.status + "): " + (detail.slice(-200) || "请稍后重试"),
-          },
-        ]);
-        setBusy(false);
-        return;
-      }
-      const reader = resp.body?.getReader();
+      if (!response.ok) throw await responseError(response);
+      if (!response.body) throw new Error("答疑流未建立，原请求已保留。");
+      reader = response.body.getReader();
       const decoder = new TextDecoder();
-      let buf = "";
-      let ended = false; // 收到 done 即完成——自评/落 trace 是服务端后台账,不等关流
-      while (reader && !ended) {
+      let buffer = "", ended = false;
+      while (!ended) {
         const { done, value } = await reader.read();
         if (done) break;
-        buf += decoder.decode(value, { stream: true });
-        const events = buf.split("\n\n");
-        buf = events.pop() ?? "";
+        buffer += decoder.decode(value, { stream: true });
+        const events = buffer.split("\n\n"); buffer = events.pop() ?? "";
         for (const raw of events) {
           const type = /^event: (.+)$/m.exec(raw)?.[1];
           const data = JSON.parse(/^data: (.+)$/m.exec(raw)?.[1] ?? "{}");
-          if (type === "session") {
-            setSessionId(data.session_id);
-            localStorage.setItem(sessionKey, data.session_id);
-          } else if (type === "thinking") {
-            assistant.thinking = (assistant.thinking ?? "") + data.text;
-            setMsgs((m) => [...m]);
-          } else if (type === "tool_call") {
-            assistant.tools?.push({ name: data.name, args: data.args });
-            setMsgs((m) => [...m]);
-          } else if (type === "delta") {
-            assistant.text += data.text; // 流式:逐段追加
-            setMsgs((m) => [...m]);
-          } else if (type === "error") {
-            assistant.text = `${data.message}`;
-            setMsgs((m) => [...m]);
-          } else if (type === "done") {
+          if (type === "session" && typeof data.session_id === "string") {
+            setSessionId(data.session_id); localStorage.setItem(sessionKey, data.session_id);
+            if (typeof data.cost_scope_key === "string") { setCostScope(data.cost_scope_key); localStorage.setItem(`chat-cost-scope:${data.session_id}`, data.cost_scope_key); }
+          } else if (type === "thinking") assistant.thinking = (assistant.thinking ?? "") + String(data.text ?? "");
+          else if (type === "tool_call") assistant.tools?.push({ name: data.name, args: data.args });
+          else if (type === "delta") assistant.text += String(data.text ?? "");
+          else if (type === "cost") {
+            const decision = costDecisionOf(data);
+            if (!decision) throw new Error("资源结果无法读取，原请求已保留。");
+            assistant.costDecision = decision; setTerminalDecision(decision); assistant.incomplete = true;
+            if (decision.scope_key) setCostScope(decision.scope_key);
             ended = true;
-            break;
+          } else if (type === "error") {
+            assistant.text += `${assistant.text ? "\n\n" : ""}${String(data.message ?? "本轮未完成")}`;
+            assistant.incomplete = true; ended = true;
+          } else if (type === "done") {
+            ended = true; writeCostPending(pendingKey, null); setPending(null);
           }
+          setMsgs((messages) => [...messages]);
+          if (ended) break;
         }
       }
-      if (ended) void reader?.cancel().catch(() => {}); // 主动收尾:释放连接,不再读服务端余量
-    } catch (e) {
-      // 主动停止已给出提示，只有真实网络错误追加连接失败。
-      if ((e as Error)?.name !== "AbortError") {
-        setMsgs((m) => [...m, { role: "assistant", text: `连接失败: ${e}` }]);
+      if (!ended) throw new Error("连接在完成回执前结束，原请求已保留。");
+    } catch (cause) {
+      assistant.incomplete = true;
+      if (cause instanceof CostRequestError) {
+        assistant.costDecision = cause.costDecision ?? undefined; setTerminalDecision(cause.costDecision);
+        if (cause.costDecision?.scope_key) setCostScope(cause.costDecision.scope_key);
       }
+      if (!assistant.costDecision && !(cause instanceof Error && cause.name === "AbortError")) {
+        assistant.text += `${assistant.text ? "\n\n" : ""}${cause instanceof Error ? cause.message : "连接未完成，原请求已保留。"}`;
+      }
+      setMsgs((messages) => [...messages]);
+    } finally {
+      void reader?.cancel().catch(() => {});
+      abortRef.current = null; askLock.current = false; setBusy(false);
     }
-    setBusy(false);
   }
 
   return (
@@ -432,6 +435,7 @@ export function ChatPanel({
             ref={historyButton}
             variant="ghost"
             size="icon-sm"
+            disabled={busy || Boolean(pending)}
             onClick={() => {
               setShowList(!showList);
               if (!showList) void loadSessions();
@@ -444,7 +448,7 @@ export function ChatPanel({
           >
             <History size={14} aria-hidden="true" />
           </Button>
-          <Button variant="ghost" size="icon-sm" onClick={newSession} title="开一轮新对话" aria-label="开一轮新对话">
+          <Button variant="ghost" size="icon-sm" disabled={busy || Boolean(pending)} onClick={newSession} title="开一轮新对话" aria-label="开一轮新对话">
             <Plus size={16} aria-hidden="true" />
           </Button>
           {onClose && <Button variant="ghost" size="icon-sm" className="course-chat-close" onClick={onClose} aria-label="关闭答疑，返回阅读"><X size={17} aria-hidden="true" /></Button>}
@@ -561,6 +565,8 @@ export function ChatPanel({
                   )}
                 </div>
               ) : null}
+              {m.incomplete && <p className="text-xs text-muted-foreground">本轮未完成；已显示内容保留。</p>}
+              <CostDecisionPanel decision={m.costDecision} />
             </div>
           );
         })}
@@ -589,6 +595,8 @@ export function ChatPanel({
       {/* 输入区:自适应高度 Textarea——长了自动长高(封顶 ~5 行内部滚动),
           Enter 发送 / Shift+Enter 换行;IME 组合中的 Enter 不当发送 */}
       <div className="course-chat-composer">
+        {pending && <div className="space-y-2 text-xs text-muted-foreground"><p>原请求身份和内容已保留。核对结果前不会用新身份重试。</p><Button type="button" variant="outline" disabled={busy} onClick={() => void ask(undefined, undefined, true)}>核对并重放原提问</Button>{isTerminalCostDecision(terminalDecision) && <Button type="button" variant="ghost" disabled={busy} onClick={() => { finishCostPending(pendingKey); setPending(null); setTerminalDecision(null); }}>结束原请求，准备新提问</Button>}</div>}
+        <div className="max-h-64 min-w-0 overflow-y-auto"><CostScopePanel scopeKey={costScope} /></div>
         <label htmlFor="reader-chat-question" className="course-chat-composer-label">向老师提问</label>
         <div className="course-chat-composer-row">
         <Textarea
@@ -615,7 +623,7 @@ export function ChatPanel({
             停止
           </Button>
         ) : (
-          <Button onClick={() => void ask()} disabled={!input.trim()} title="发送">
+          <Button onClick={() => void ask()} disabled={!input.trim() || Boolean(pending)} title="发送">
             <Send size={14} />
             发送
           </Button>

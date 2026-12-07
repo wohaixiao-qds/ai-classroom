@@ -22,7 +22,9 @@ import {
 import { cn } from "../../lib/utils";
 import { fetchAllCourses } from "../../lib/learningPath";
 import { useCatalog } from "../../hooks/useCatalog";
-import type { components } from "../../types/api.gen";
+import type { components, paths } from "../../types/api.gen";
+import { CostDecisionPanel, CostScopePanel } from "../../components/CostPanel";
+import { costDecisionOf, CostRequestError, finishCostPending, isTerminalCostDecision, readCostPending, responseError, writeCostPending, type CostDecision } from "../../lib/costRequest";
 import { courseUnits, isV2, type AnyCourse } from "../../types/csl";
 import { BookCover } from "./BookCover";
 import "./library.css";
@@ -31,18 +33,7 @@ type CompletionState = components["schemas"]["CompletionState"];
 type NoteDraft = components["schemas"]["NoteDraft"];
 type ApplyResult = components["schemas"]["ApplyResult"];
 type ReviewDue = components["schemas"]["ReviewDue"];
-
-/** 错误响应解析:HTTPException 的 JSON 取 detail;网关/裸 500 的纯文本直接用原文。 */
-async function errText(r: Response): Promise<string> {
-  const raw = await r.text();
-  try {
-    const detail = (JSON.parse(raw) as { detail?: string }).detail;
-    if (detail) return detail;
-  } catch {
-    /* 非 JSON 响应体,原文透出 */
-  }
-  return raw || `HTTP ${r.status}`;
-}
+type DraftQuery = NonNullable<paths["/api/v1/notes/draft-stream/{course_id}"]["get"]["parameters"]["query"]>;
 
 /** 读阅读器断点:reader-pos-{id} = {top, sec}(原学习台逻辑随页面退役迁此) */
 function progressOf(courseId: string): { sec: number } | null {
@@ -295,6 +286,10 @@ export function LibraryPage() {
 
 export function CourseDetailPage() {
   const { courseId = "" } = useParams();
+  return <CourseDetail key={courseId} courseId={courseId} />;
+}
+
+function CourseDetail({ courseId }: { courseId: string }) {
   const [searchParams, setSearchParams] = useSearchParams();
   const [course, setCourse] = useState<AnyCourse | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -303,6 +298,11 @@ export function CourseDetailPage() {
   const [draftBusy, setDraftBusy] = useState(false);
   const [refine, setRefine] = useState(""); // 重蒸要求:对上一版草稿的修改意见,随「重新生成」带上
   const [draftErr, setDraftErr] = useState<string | null>(null);
+  const draftPendingKey = `notes-pending:${courseId}`;
+  const [draftPending, setDraftPending] = useState<DraftQuery | null>(() => readCostPending(draftPendingKey));
+  const [draftDecision, setDraftDecision] = useState<CostDecision | null>(null);
+  const [draftScope, setDraftScope] = useState<string | null>(null);
+  const draftLock = useRef(false);
   const [written, setWritten] = useState<string | null>(null);
   const [applying, setApplying] = useState(false);
   const [draftDialogOpen, setDraftDialogOpen] = useState(false);
@@ -323,6 +323,12 @@ export function CourseDetailPage() {
     prev: { title: string; file: string } | null;
     next: { title: string; file: string } | null;
   } | null>(null);
+
+  useEffect(() => {
+    setDraft(null); setDraftErr(null); setDraftDecision(null); setDraftScope(null); setWritten(null);
+    setDraftPending(readCostPending(draftPendingKey));
+    return () => draftAbortRef.current?.abort();
+  }, [draftPendingKey]);
 
   // 先修课标题(详情页展示用;拉不到就用 id 兜底)
   useEffect(() => {
@@ -394,87 +400,74 @@ export function CourseDetailPage() {
   }, [courseId]);
 
   function openDraft() {
-    // 生成中/已有草稿 → 仅重开弹窗接上(进度/草稿都还在);都没有 → 启动蒸馏
-    if (draftBusy || draft) {
-      setDraftDialogOpen(true);
-      return;
-    }
-    setDraftErr(null);
-    setWritten(null);
     setDraftDialogOpen(true);
+    if (draftBusy || draft || draftPending) return;
+    setWritten(null);
     startDraftSSE();
   }
 
-  function startDraftSSE(refine?: string) {
-    setDraft(null);
-    setDraftBusy(true);
-    setDraftStage("connect");
-    setDistillChars(0);
-    setDraftElapsed(0);
+  function startDraftSSE(feedback?: string, replay = false) {
+    if (draftBusy || draftLock.current || (!replay && draftPending)) return;
+    const query: DraftQuery = replay && draftPending ? draftPending : {
+      request_id: crypto.randomUUID(),
+      ...(feedback?.trim() ? { feedback: feedback.trim().slice(0, 200) } : {}),
+    };
+    draftLock.current = true;
+    setDraftErr(null); setDraftDecision(null); setDraft(null);
+    setDraftBusy(true); setDraftStage("connect"); setDistillChars(0); setDraftElapsed(0);
     const started = Date.now();
-    const ac = new AbortController();
-    draftAbortRef.current = ac;
-    // 重蒸反馈(2026-11-19):意见直达蒸馏 prompt,重新生成不再纯重掷
-    const qs = refine?.trim() ? `?feedback=${encodeURIComponent(refine.trim().slice(0, 200))}` : "";
-    // 计时器:弹层上实时走「已等待 N 秒」
-    const timer = window.setInterval(
-      () => setDraftElapsed(Math.round((Date.now() - started) / 1000)),
-      1000,
-    );
-
+    const controller = new AbortController(); draftAbortRef.current = controller;
+    const timer = window.setInterval(() => setDraftElapsed(Math.round((Date.now() - started) / 1000)), 1000);
     void (async () => {
+      let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
       try {
-        const resp = await fetch(`/api/v1/notes/draft-stream/${courseId}${qs}`, {
-          method: "GET",
-          signal: ac.signal,
-        });
-        if (!resp.ok || !resp.body) {
-          const detail = await resp.text().catch(() => "");
-          throw new Error(detail.slice(-200) || `HTTP ${resp.status}`);
-        }
-        const reader = resp.body.getReader();
-        const decoder = new TextDecoder();
-        let buf = "";
+        writeCostPending(draftPendingKey, query); setDraftPending(query);
+        const params = new URLSearchParams();
+        if (query.request_id) params.set("request_id", query.request_id);
+        if (query.feedback) params.set("feedback", query.feedback);
+        const response = await fetch(`/api/v1/notes/draft-stream/${encodeURIComponent(courseId)}?${params}`, { signal: controller.signal });
+        if (!response.ok) throw await responseError(response);
+        if (!response.body) throw new Error("草稿流未建立，原请求已保留。");
+        reader = response.body.getReader();
+        const decoder = new TextDecoder(); let buffer = "";
         while (true) {
           const { done, value } = await reader.read();
           if (done) break;
-          buf += decoder.decode(value, { stream: true });
-          const blocks = buf.split("\n\n");
-          buf = blocks.pop() ?? "";
+          buffer += decoder.decode(value, { stream: true });
+          const blocks = buffer.split("\n\n"); buffer = blocks.pop() ?? "";
           for (const block of blocks) {
-            let stage = "";
-            let dataRaw = "";
-            for (const line of block.split("\n")) {
-              if (line.startsWith("event: ")) stage = line.slice(7).trim();
-              else if (line.startsWith("data: ")) dataRaw = line.slice(6);
-            }
-            if (!dataRaw) continue;
-            const data = JSON.parse(dataRaw) as Record<string, unknown>;
+            const stage = /^event: (.+)$/m.exec(block)?.[1];
+            const data = JSON.parse(/^data: (.+)$/m.exec(block)?.[1] ?? "{}") as Record<string, unknown>;
+            if (typeof data.cost_scope_key === "string") setDraftScope(data.cost_scope_key);
             if (stage === "collect") setDraftStage("collect");
-            else if (stage === "distill") {
-              setDraftStage("distill");
-              setDistillChars(Number(data.chars ?? 0));
-            } else if (stage === "done") {
-              window.clearInterval(timer);
-              setDraftBusy(false);
-              setDraftStage(null);
-              setDraft(data.draft as NoteDraft);
+            else if (stage === "distill") { setDraftStage("distill"); setDistillChars(Number(data.chars ?? 0)); }
+            else if (stage === "done") {
+              const completed = data.draft as NoteDraft;
+              setDraft(completed);
+              if (completed.cost_scope_key) setDraftScope(completed.cost_scope_key);
+              writeCostPending(draftPendingKey, null); setDraftPending(null);
+              return;
+            } else if (stage === "cost") {
+              const decision = costDecisionOf(data);
+              if (!decision) throw new Error("资源结果无法读取，原请求已保留。");
+              setDraftDecision(decision);
+              if (decision.scope_key) setDraftScope(decision.scope_key);
               return;
             } else if (stage === "error") {
-              window.clearInterval(timer);
-              setDraftBusy(false);
-              setDraftStage(null);
-              setDraftErr(String(data.message ?? "蒸馏失败"));
-              return;
+              setDraftErr(String(data.message ?? "本轮草稿未完成")); return;
             }
           }
         }
-        throw new Error("流意外结束");
-      } catch (e: unknown) {
-        window.clearInterval(timer);
-        setDraftBusy(false);
-        setDraftStage(null);
-        setDraftErr(e instanceof Error ? e.message : String(e));
+        throw new Error("连接在草稿完成回执前结束，原请求已保留。");
+      } catch (cause) {
+        if (cause instanceof CostRequestError) {
+          setDraftDecision(cause.costDecision);
+          if (cause.costDecision?.scope_key) setDraftScope(cause.costDecision.scope_key);
+        }
+        setDraftErr(cause instanceof Error && cause.name === "AbortError" ? "已停止读取草稿；原请求保留，供应商结算由服务端核对。" : cause instanceof Error ? cause.message : String(cause));
+      } finally {
+        window.clearInterval(timer); void reader?.cancel().catch(() => {});
+        draftAbortRef.current = null; draftLock.current = false; setDraftBusy(false); setDraftStage(null);
       }
     })();
   }
@@ -491,16 +484,23 @@ export function CourseDetailPage() {
 
   function confirmWrite() {
     setApplying(true); // 正常应是缓存命中秒回;409=缓存失效,红字提示重新生成
-    void fetch(`/api/v1/notes/apply/${courseId}`, { method: "POST" })
+    const exact: components["schemas"]["NoteApplyRequest"] | null = draft?.draft_id && draft.draft_hash
+      ? { draft_id: draft.draft_id, draft_hash: draft.draft_hash } : null;
+    void fetch(`/api/v1/notes/apply/${encodeURIComponent(courseId)}`, exact
+      ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(exact) }
+      : { method: "POST" })
       .then(async (r) => {
-        if (!r.ok) throw new Error(await errText(r));
+        if (!r.ok) throw await responseError(r);
         return r.json() as Promise<ApplyResult>;
       })
       .then((r) => {
         setWritten(r.note_path);
         setDraft(null);
       })
-      .catch((e: unknown) => setDraftErr(String(e)))
+      .catch((cause: unknown) => {
+        if (cause instanceof CostRequestError) setDraftDecision(cause.costDecision);
+        setDraftErr(cause instanceof Error ? cause.message : String(cause));
+      })
       .finally(() => setApplying(false));
   }
 
@@ -541,7 +541,7 @@ export function CourseDetailPage() {
     setDraftBusy(false);
     setDraftStage(null);
     setDraftDialogOpen(false);
-    setDraftErr("已取消生成");
+    setDraftErr("已停止读取草稿；原请求保留，供应商结算由服务端核对。");
   }
 
   function regenerateDraft() {
@@ -608,6 +608,9 @@ export function CourseDetailPage() {
         <DialogContent className="course-draft-dialog">
           {written ? <div className="course-draft-success"><CircleCheck size={38} aria-hidden="true" /><DialogHeader><DialogTitle>已写回知识库</DialogTitle><DialogDescription>{written}</DialogDescription></DialogHeader><p>巩固区已留空，可以去 Obsidian 亲手补完。</p><Button onClick={finishWritten}>完成</Button></div> : <>
             <DialogHeader className="course-draft-header"><DialogTitle>笔记草稿预览</DialogTitle><DialogDescription>{draft ? <>{draft.mode === "append" ? "追加到" : "新建"}：<span className="course-draft-path">{draft.note_path}</span></> : "课件、批改纠偏与答疑将整理为一份草稿，确认前不会写入。"}</DialogDescription>{draftErr && <p role="alert" className="course-draft-error">{draftErr}</p>}</DialogHeader>
+            <CostDecisionPanel decision={draftDecision} />
+            <CostScopePanel scopeKey={draftScope ?? draft?.cost_scope_key} />
+            {draftPending && !draftBusy && <div className="space-y-2 text-sm"><p>原草稿请求已保存；核对结果前不会创建另一份生成请求。</p><div className="flex flex-wrap gap-2"><Button variant="outline" onClick={() => startDraftSSE(undefined, true)}>核对并重放原草稿请求</Button>{isTerminalCostDecision(draftDecision) && <Button variant="ghost" onClick={() => { finishCostPending(draftPendingKey); setDraftPending(null); setDraftDecision(null); setDraftErr("原请求已结束。可关闭后重新生成草稿；历史费用与未知占用保留。"); }}>结束原请求，准备重新生成</Button>}</div></div>}
             {draftBusy && <div className="course-draft-loading" role="status"><LoaderCircle size={25} className="animate-spin" aria-hidden="true" />{(() => {
               const pct = draftStage === "collect" ? 5 : Math.min(95, Math.round((distillChars / 3200) * 100));
               return <><div className="library-progress"><span style={{ width: `${pct}%` }} /></div><strong>{draftStage === "collect" ? "正在汇总课件、批改纠偏与答疑…" : `正在整理笔记 · 已产出 ${distillChars} 字`}</strong><p>已等待 {draftElapsed} 秒 · 进度约 {pct}%</p><Button variant="ghost" onClick={cancelDraftGen}>取消生成</Button></>;

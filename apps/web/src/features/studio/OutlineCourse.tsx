@@ -22,12 +22,13 @@ export function OutlineCourse({ taskId, onChildRead }: {
   const [name, setName] = useState("");
   const [reason, setReason] = useState("");
   const [busy, setBusy] = useState(false);
+  const [resourcePolicy, setResourcePolicy] = useState<"cost-control-v1" | "hy4-autonomy-v1">("cost-control-v1");
   const url = `/api/v1/harness/tasks/${taskId}/outline-course`;
   useEffect(() => {
     let stopped = false;
     async function read() {
       try {
-        const value = await harnessRequest<View>(url);
+        const value = await harnessRequest<View>(`${url}?resource_policy_version=${resourcePolicy}`);
         if (!stopped) { setView(value); setError(null); }
         if (value.child_task_id) {
           const detail = await harnessRequest<Detail>(`/api/v1/harness/tasks/${value.child_task_id}`);
@@ -39,12 +40,12 @@ export function OutlineCourse({ taskId, onChildRead }: {
     void read();
     const timer = setInterval(() => { void read(); }, 5000);
     return () => { stopped = true; clearInterval(timer); };
-  }, [url, taskId, onChildRead]);
+  }, [url, taskId, onChildRead, resourcePolicy]);
   async function authorize() {
     if (!view || busy) return;
     setBusy(true); setError(null);
     const request: Authorization = { expected_handoff_hash: view.handoff_hash, confirmed: true,
-      confirmed_by: name.trim(), reason: reason.trim() };
+      confirmed_by: name.trim(), reason: reason.trim(), resource_policy_version: resourcePolicy };
     try { setView(await harnessRequest<View>(url, jsonRequest(request))); }
     catch (cause) { setError(harnessErrorMessage(cause)); }
     finally { setBusy(false); }
@@ -54,7 +55,7 @@ export function OutlineCourse({ taskId, onChildRead }: {
     {error && <p role="alert" className="text-destructive">{error}</p>}
     {!view ? <p role="status">正在核对父确认与第一课版本…</p> : <>
       <p>{view.title}。独立经过调研、备课与验收，到正文候选预览；最后发布决定由你作出。</p>
-      <p><strong>本课独立模型与预算：</strong>{String(view.model_policy.model)} · Magpie 默认参数 · SDK 重试 0 · 禁备用／跨渠道回退。全链共享 9000 活动秒／360 次模型请求，不占父大纲预算；现金费用未知。</p>
+      <p><strong>本课模型与资源：</strong>{String(view.model_policy.model)} · Magpie 默认参数 · SDK 重试 0 · 禁备用／跨渠道回退。{view.resource_policy.version === "cost-control-v1" ? "统一成本政策；创建只登记本课身份，不发额度。全课程阶段共用 Task 账户，并受部署与用户账户约束。" : "原政策全链共享 9000 活动秒／360 次模型请求，不占父大纲预算。"}现金费用未知。</p>
       <details><summary className="min-h-11 cursor-pointer font-medium">本轮核对的完整学习要求与父版本</summary>
         <div className="space-y-2 [overflow-wrap:anywhere]">
           <p><strong>目标：</strong>{view.contract.goal}</p>
@@ -78,10 +79,11 @@ export function OutlineCourse({ taskId, onChildRead }: {
           ? <Link className="text-primary underline" to={`/harness/${view.child_task_id}/preview`}>打开本课正文候选预览（只读）</Link>
           : <p>正文候选尚未就绪；本页会自动更新，可先查看生成进度。</p>}
       </div> : <div className="space-y-3">
+        <label className="block">本课资源政策<select value={resourcePolicy} disabled={busy} onChange={(event) => { setResourcePolicy(event.target.value as typeof resourcePolicy); setView(null); setChecked(false); }} className="mt-1 min-h-11 w-full rounded border bg-background p-2"><option value="cost-control-v1">统一成本账户（创建不发额度）</option><option value="hy4-autonomy-v1">原 Hy4 9000 秒 / 360 次政策</option></select></label>
         <label className="block">授权记录署名<input aria-label="本课授权记录署名" value={name} onChange={(e) => setName(e.target.value)} className="mt-1 block w-full rounded border p-2" /></label>
         <label className="block">本轮生成授权说明<textarea aria-label="本课生成授权说明" value={reason} onChange={(e) => setReason(e.target.value)} className="mt-1 block w-full rounded border p-2" /></label>
         <label className="flex gap-2"><input type="checkbox" checked={checked} onChange={(e) => setChecked(e.target.checked)} />已核对这份学习要求，授权第一课独立调研与正文生成；保留先修未知，不授权发布。</label>
-        <Button onClick={() => { void authorize(); }} disabled={busy || !checked || !name.trim() || !reason.trim()}>{busy ? "正在创建并派发…" : "确认学习要求并生成这一课"}</Button>
+        <Button onClick={() => { void authorize(); }} disabled={busy || !checked || !name.trim() || !reason.trim()}>{busy ? "正在创建…" : resourcePolicy === "cost-control-v1" ? "确认学习要求并建立零额度任务" : "确认学习要求并生成这一课"}</Button>
       </div>}
     </>}
   </section>;

@@ -1,7 +1,10 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Markdown from "react-markdown";
 import { ArrowRight, CheckCircle2, ChevronDown, CircleAlert, LoaderCircle, MessageSquareText, RotateCw } from "lucide-react";
 
+import type { components } from "../../types/api.gen";
+import { CostDecisionPanel, CostScopePanel } from "../../components/CostPanel";
+import { CostRequestError, finishCostPending, isTerminalCostDecision, readCostPending, responseError, writeCostPending, type CostDecision } from "../../lib/costRequest";
 import { Button } from "../../components/ui/button";
 import { Textarea } from "../../components/ui/textarea";
 import { Collapse } from "../../components/Collapse";
@@ -74,6 +77,12 @@ export function CheckpointOverlay({
     gaps?: string[];
   } | null>(null);
   const [busy, setBusy] = useState(false);
+  const pendingKey = `grade-pending:${courseId}:${pageId}`;
+  const [pending, setPending] = useState<components["schemas"]["GradeRequest"] | null>(() => readCostPending(pendingKey));
+  const [error, setError] = useState("");
+  const [decision, setDecision] = useState<CostDecision | null>(null);
+  const [scopeKey, setScopeKey] = useState<string | null>(null);
+  const submitLock = useRef(false);
   const [waited, setWaited] = useState(0); // 批改已等待秒数(活体信号:秒数在走=没卡)
   const [compareOpen, setCompareOpen] = useState(true); // B 案:对照区默认展开,可折叠
 
@@ -85,31 +94,28 @@ export function CheckpointOverlay({
   }, [busy]);
 
   async function submit() {
-    if (!answer.trim() || busy) return;
-    setBusy(true);
-    setWaited(0); // 计时起点随本次提交(重试/重述各从 0 数)
+    if ((!pending && !answer.trim()) || busy || submitLock.current) return;
+    const request: components["schemas"]["GradeRequest"] = pending ?? {
+      request_id: crypto.randomUUID(), course_id: courseId, page_id: pageId, answer, tutored, source: "user",
+    };
+    submitLock.current = true;
+    setBusy(true); setWaited(0); setError(""); setDecision(null);
     try {
-      const resp = await fetch("/api/v1/grade", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          course_id: courseId,
-          page_id: pageId,
-          answer,
-          tutored,
-        }),
+      writeCostPending(pendingKey, request); setPending(request);
+      const response = await fetch("/api/v1/grade", {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(request),
       });
-      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-      setResult(await resp.json());
-    } catch (e) {
-      setResult({
-        verdict: "fail",
-        score: 0,
-        comment: `批改服务异常: ${e}`,
-        precise: "批改服务暂不可用,本轮不计成绩——稍后重试;「动脑活不许代填」的规则仍适用。",
-      });
-    }
-    setBusy(false);
+      if (!response.ok) throw await responseError(response);
+      setResult(await response.json());
+      setAnswer(request.answer);
+      writeCostPending(pendingKey, null); setPending(null);
+    } catch (cause) {
+      if (cause instanceof CostRequestError) {
+        setDecision(cause.costDecision);
+        if (cause.costDecision?.scope_key) setScopeKey(cause.costDecision.scope_key);
+      }
+      setError(cause instanceof Error ? cause.message : String(cause));
+    } finally { submitLock.current = false; setBusy(false); }
   }
 
   const passed = result?.verdict === "pass";
@@ -133,10 +139,14 @@ export function CheckpointOverlay({
         <h3 className="reader-checkpoint-dialog-question">{question}</h3>
         {hint && <p className="mb-6 text-sm text-muted-foreground">提示: {hint}</p>}
 
+        {error && <p role="alert" className="mb-3 text-sm text-destructive">{error}；本轮未生成批改结果，不计成绩。</p>}
+        <CostDecisionPanel decision={decision} />
+        <CostScopePanel scopeKey={scopeKey} />
         {!result ? (
           <>
             <Textarea
-              value={answer}
+              value={pending?.answer ?? answer}
+              readOnly={busy || Boolean(pending)}
               onChange={(e) => {
                 setAnswer(e.target.value);
                 try {
@@ -151,25 +161,26 @@ export function CheckpointOverlay({
             />
             {onAskTutor && (
               <div className="mb-3 flex justify-end">
-                <Button variant="secondary" size="sm" onClick={() => askTutor("未提交")}>
+                <Button variant="secondary" size="sm" disabled={busy || Boolean(pending)} onClick={() => askTutor("未提交")}>
                   没懂,问 AI 老师
                 </Button>
               </div>
             )}
-            <div className="flex justify-end gap-2">
+            {pending && <div className="mb-3 space-y-2 text-sm text-muted-foreground"><p>原回答、请求身份与提交条件已保存；结果未核对前，只重放原请求。</p>{isTerminalCostDecision(decision) && <Button variant="outline" disabled={busy} onClick={() => { finishCostPending(pendingKey); setPending(null); setDecision(null); setError(""); }}>结束原请求，准备再次作答</Button>}</div>}
+            <div className="flex flex-wrap justify-end gap-2">
               {onClose && (
-                <Button variant="ghost" onClick={onClose}>
+                <Button variant="ghost" disabled={busy} onClick={onClose}>
                   先不复述
                 </Button>
               )}
-              <Button onClick={submit} disabled={busy || !answer.trim()}>
+              <Button onClick={() => void submit()} disabled={busy || (!pending && !answer.trim())}>
                 {busy ? (
                   <>
                     <LoaderCircle size={14} className="animate-spin" />
                     批改中 · {waited}s
                   </>
                 ) : (
-                  "提交批改"
+                  pending ? "核对并重放原批改" : "提交批改"
                 )}
               </Button>
             </div>
