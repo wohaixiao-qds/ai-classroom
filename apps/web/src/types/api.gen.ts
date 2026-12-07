@@ -122,6 +122,57 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/cost/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Status */
+        get: operations["status_api_v1_cost_status_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/cost/scopes/{kind}/{scope_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Scope */
+        get: operations["scope_api_v1_cost_scopes__kind___scope_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/cost/accounts/{account_id}/authorizations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Authorize */
+        post: operations["authorize_api_v1_cost_accounts__account_id__authorizations_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/eval/summary": {
         parameters: {
             query?: never;
@@ -1454,6 +1505,19 @@ export interface components {
             /** Contract Hash */
             contract_hash: string;
         };
+        /** CostAuthorizationRequest */
+        CostAuthorizationRequest: {
+            /** Idempotency Key */
+            idempotency_key: string;
+            /** Reason */
+            reason: string;
+            /** Increments */
+            increments: {
+                [key: string]: number;
+            };
+            /** Expected Version */
+            expected_version: number;
+        };
         /** CostMetrics */
         CostMetrics: {
             /** Avg Elapsed S */
@@ -1470,6 +1534,54 @@ export interface components {
             judge_elapsed_s: number;
             /** Unknown Usage */
             unknown_usage: number;
+        };
+        /** CostScopeView */
+        CostScopeView: {
+            /** Scope Key */
+            scope_key: string;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "task" | "conversation" | "job";
+            /** Scope Id */
+            scope_id: string;
+            /** Actor */
+            actor: string;
+            /** Policy Version */
+            policy_version: string;
+            /** Enabled */
+            enabled: boolean;
+            /** Work Version */
+            work_version: number;
+            /** Plan Version */
+            plan_version: number;
+            /** Accounts */
+            accounts: {
+                [key: string]: unknown;
+            }[];
+            /** Requests */
+            requests: {
+                [key: string]: unknown;
+            }[];
+            /** Authorizations */
+            authorizations: {
+                [key: string]: unknown;
+            }[];
+            /** Completion Plan */
+            completion_plan?: {
+                [key: string]: unknown;
+            } | null;
+            /**
+             * Cash Status
+             * @default 费用未知；现金硬控未启用
+             */
+            cash_status: string;
+            /**
+             * Coverage
+             * @default 按显式账户/范围启用；未交接的旧任务不自动迁移
+             */
+            coverage: string;
         };
         /**
          * CourseDep
@@ -5168,6 +5280,100 @@ export interface operations {
             cookie?: never;
         };
         requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    status_api_v1_cost_status_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+        };
+    };
+    scope_api_v1_cost_scopes__kind___scope_id__get: {
+        parameters: {
+            query?: {
+                history?: boolean;
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                kind: string;
+                scope_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CostScopeView"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    authorize_api_v1_cost_accounts__account_id__authorizations_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                account_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CostAuthorizationRequest"];
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {

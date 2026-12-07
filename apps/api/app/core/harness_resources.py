@@ -28,6 +28,30 @@ HY4_AUTONOMY = {
     "reserve_basis": "observed-per-claim-or-conservative-estimate-v1",
 }
 
+# Opt-in only through a new immutable manifest / explicit handoff. No resource amounts
+# here are authorizations. Scope/account grants, not Run fields, supply hard limits.
+COST_CONTROL: dict[str, str | int] = {
+    "version": "cost-control-v1",
+    "authority": "sqlite",
+    "timezone": "Asia/Shanghai",
+    "active_slice_seconds": 15,
+    "active_heartbeat_seconds": 1,
+    "single_request_units": 1_000_000,
+    "single_output_tokens": 65_536,
+    "single_action_seconds": 120,
+    "plan_base_calls": 3,
+    "section_base_writes": 3,
+    "research_author_turns": 20,
+    "no_progress_reviews": 2,
+    "reserve_basis": "necessary-work-steps-v1",
+}
+
+
+def cost_control_enabled() -> bool:
+    manifest = current_manifest()
+    return bool(manifest and manifest.get("resource_policy") == COST_CONTROL)
+
+
 OUTLINE_MODEL_POLICY: dict[str, str] = {
     "version": "magpie-hy4-single-v1",
     "model": "workbuddy/hy4flash-free",
@@ -39,6 +63,8 @@ OUTLINE_MODEL_POLICY: dict[str, str] = {
 
 def resource_policy() -> dict[str, str | int] | None:
     manifest = current_manifest()
+    if manifest and manifest.get("resource_policy") == COST_CONTROL:
+        return dict(COST_CONTROL)
     if (manifest and manifest.get("outline_course_handoff")
             and manifest.get("model_policy") == OUTLINE_MODEL_POLICY
             and manifest.get("resource_policy") == HY4_AUTONOMY):

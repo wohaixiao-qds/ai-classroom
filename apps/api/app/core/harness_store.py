@@ -32,7 +32,7 @@ from app.schemas.harness import (
 
 _DB = settings.data_dir / "classroom.db"
 _ARTIFACT_ROOT = settings.data_dir / "harness-artifacts"
-_SCHEMA_VERSION = 6
+_SCHEMA_VERSION = 7
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
 _ACTIVE_TASK_STATUSES = (
     "awaiting_contract",
@@ -525,6 +525,14 @@ def initialize() -> None:
                 connection.execute(
                     "INSERT INTO harness_schema_migrations(version,applied_at) VALUES(?,?)",
                     (6, _now()),
+                )
+            if 7 not in applied:
+                from app.core.cost_store import migrate
+
+                migrate(connection)
+                connection.execute(
+                    "INSERT INTO harness_schema_migrations(version,applied_at) VALUES(?,?)",
+                    (7, _now()),
                 )
             connection.commit()
         except BaseException:

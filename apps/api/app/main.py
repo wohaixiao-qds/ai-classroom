@@ -8,6 +8,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.core import harness_store, outline_intent_store
 from app.routes.catalog import router as catalog_router
 from app.routes.chat import router as chat_router
+from app.routes.cost import router as cost_router
 from app.routes.eval import router as eval_router
 from app.routes.evidence_review import router as evidence_review_router
 from app.routes.harness import router as harness_router
@@ -35,6 +36,7 @@ app.add_middleware(
 )
 
 app.include_router(chat_router)
+app.include_router(cost_router)
 app.include_router(eval_router)
 app.include_router(evidence_review_router)
 app.include_router(catalog_router)
