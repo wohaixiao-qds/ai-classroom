@@ -218,7 +218,8 @@ def claims(state: dict[str, Any], intent: dict[str, Any]) -> list[dict[str, Any]
 
 
 def review_request(state: dict[str, Any], intent: dict[str, Any],
-                   pending: list[dict[str, Any]], prompt: str | None = None
+                   pending: list[dict[str, Any]], prompt: str | None = None,
+                   provenance: dict[str, Any] | None = None,
                    ) -> tuple[dict[str, Any], dict[str, Any]]:
     context: dict[str, Any] = {}
     checks = []
@@ -232,6 +233,10 @@ def review_request(state: dict[str, Any], intent: dict[str, Any],
     payload = {"intent": intent, "checks": checks, "entry_context": context,
         "prior_findings": [f for h in state.get("issue_progress", []) for f in h["findings"]
                            if f["check_id"] in identifiers]}
+    if provenance is not None:
+        payload["effective_provenance"] = provenance
+        payload["attribution_notice"] = "intent中的旧reason是历史原文；归属以有效来源记录为准。" \
+            "采用助手建议不等于用户最初陈述；未确认的个人事实与先修仍为unknown。"
     selected_prompt = prompt or (_REVIEW_PROMPT + json.dumps(
         CurriculumReviewResponse.model_json_schema(), ensure_ascii=False))
     return payload, {
@@ -245,20 +250,10 @@ def review_request(state: dict[str, Any], intent: dict[str, Any],
 def _review_batch(cp: CurriculumCheckpoint, intent: dict[str, Any],
                   pending: list[dict[str, Any]], prompt: str) -> None:
     state = cp.state
-    context = {}
-    checks = []
-    for claim in pending:
-        if "entry_evidence" in claim:
-            context.update({c["id"]: c for c in claim["entry_evidence"]})
-            checks.append({**claim, "entry_evidence": [c["id"] for c in claim["entry_evidence"]]})
-        else:
-            checks.append(claim)
     identifiers = {c["id"] for c in pending}
-    payload = {"intent": intent, "checks": checks, "entry_context": context,
-        "prior_findings": [f for h in state.get("issue_progress", []) for f in h["findings"]
-                           if f["check_id"] in identifiers]}
     from app.core.cost_runtime import cost_step, current_context, review_step
-    payload, request = review_request(state, intent, pending, prompt)
+    payload, request = review_request(state, intent, pending, prompt,
+                                      cp.context.get("effective_provenance"))
     scope = (
         "curriculum_leaf"
         if all(c["id"].startswith("entry:") for c in pending)
@@ -275,7 +270,7 @@ def _review_batch(cp: CurriculumCheckpoint, intent: dict[str, Any],
     batch = {"requested_ids": [c["id"] for c in pending], "input_hash": digest(payload),
         "claim_hashes": {c["id"]: digest(c) for c in pending}, "prompt_hash": digest(prompt),
         "response_hash": digest(text), "rules_version": review_policy.VERSION,
-        "entry_context_ids": list(context), "valid": False}
+        "entry_context_ids": list(payload["entry_context"]), "valid": False}
     state.setdefault("review_batches", []).append(batch)
     state["review_request"] = {"input_hash": digest(payload), "prompt_hash": digest(prompt),
         "reviewer": "model:workbuddy/hy4flash-free", "response_hash": digest(text)}
@@ -413,6 +408,11 @@ def run(cp: CurriculumCheckpoint) -> dict[str, Any]:
                 "next_action": _next_action(state),
                 "last_turn_progress": state.get("progress_history", [])[-1:],
             }
+            if cp.context.get("effective_provenance") is not None:
+                dynamic["effective_provenance"] = cp.context["effective_provenance"]
+                dynamic["attribution_notice"] = (
+                    "intent中的旧reason是历史原文；归属以有效来源记录为准。"
+                    "采用助手建议不等于用户最初陈述；未确认的个人事实与先修仍为unknown。")
             used = {eid for entry in (state["report"] or {}).get("entries", [])
                     for eid in entry["excerpt_ids"]}
             remembered = dict(list(state["excerpts"].items())[-64:])

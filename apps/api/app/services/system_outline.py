@@ -82,7 +82,7 @@ def accepted_inputs(task_id: str) -> dict[str, Any]:
     from app.services.outline_provenance import effective
 
     provenance = effective(task_id)
-    if provenance and provenance["version"] == 0:
+    if provenance and provenance["version"] == 0 and not manifest.get("outline_rerun"):
         provenance = None
     return {
         **({"effective_provenance": provenance} if provenance else {}),

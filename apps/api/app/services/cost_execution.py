@@ -16,6 +16,7 @@ from app.core.cost_runtime import (
     cost_context,
     cost_step,
     stop,
+    terminal_activity,
 )
 from app.core.trace import digest
 from app.schemas.cost import CostDecision
@@ -94,13 +95,36 @@ class Operation:
         commit_content: Callable[[sqlite3.Connection], None] | None = None,
         connection: sqlite3.Connection | None = None,
     ) -> dict[str, Any]:
-        # Call after execution exits: final activity evidence precedes the success receipt.
+        # Provider work has exited. The final business commit also needs its own
+        # admitted activity, with evidence committed before the success receipt.
         if self.binding is None:
             if commit_content:
                 with cost_store.transaction("legacy_content_commit") as db:
                     commit_content(db)
             return result
+        if commit_content is not None and connection is not None:
+            raise ValueError("content completion must acquire activity before its transaction")
+        with harness_store._read_connection() as db:
+            prior = db.execute(
+                "SELECT 1 FROM cost_events WHERE event_key=?",
+                ("operation-finish:" + self.binding["operation_id"],),
+            ).fetchone()
         with cost_context(self.kind, self.identity, binding=self.binding):
+            if commit_content is not None and prior is None:
+                with (
+                    active_work(operation=self.name + ":content_commit"),
+                    terminal_activity() as final,
+                ):
+                    def commit(db: sqlite3.Connection) -> None:
+                        commit_content(db)
+                        final(db)
+
+                    cost_store.finish_operation(
+                        self.binding, status="succeeded", result=result, commit_content=commit,
+                    )
+                return result
+            # Exact duplicate intent validation stays in the authoritative writer;
+            # a successful replay must not try to admit a terminal owner again.
             cost_store.finish_operation(
                 self.binding,
                 status="succeeded",

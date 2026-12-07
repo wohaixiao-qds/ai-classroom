@@ -389,6 +389,7 @@ def start_approved_harness_task(
     model_policy: dict[str, Any] | None = None,
     resource_policy_override: dict[str, Any] | None = None,
     outline_course_handoff: dict[str, Any] | None = None,
+    outline_rerun: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Atomically scaffold a new Task from a user-approved contract; never launch a worker."""
     resources = (resource_policy() if resource_policy_override is None
@@ -443,6 +444,7 @@ def start_approved_harness_task(
         outline_intent=outline_intent,
         model_policy=model_policy,
         outline_course_handoff=outline_course_handoff,
+        outline_rerun=outline_rerun,
         active_time_limit_seconds=(
             1 if resources == COST_CONTROL else int(resources["active_seconds"])
         )

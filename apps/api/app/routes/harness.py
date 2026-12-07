@@ -42,8 +42,9 @@ from app.schemas.outline_harness import (
     OutlineTaskCreate,
     OutlineTaskCreated,
 )
+from app.schemas.outline_rerun import OutlineRerunAuthorization, OutlineRerunView
 from app.services import harness_api as service
-from app.services import harness_runtime, outline_course, outline_intent
+from app.services import harness_runtime, outline_course, outline_intent, outline_rerun
 
 router = APIRouter(prefix="/api/v1/harness", tags=["harness"])
 
@@ -229,10 +230,20 @@ def system_outline_preview_decision(
 
 @router.get("/tasks/{task_id}/outline-course", response_model=OutlineCourseView)
 def outline_course_read(task_id: str, resource_policy_version: ResourcePolicyVersion =
-                        "hy4-autonomy-v1") -> object:
+                        "cost-control-v1") -> object:
     return _call(lambda: outline_course.describe(task_id, resource_policy_version))
 
 
 @router.post("/tasks/{task_id}/outline-course", response_model=OutlineCourseView)
 def outline_course_authorize(task_id: str, request: OutlineCourseAuthorization) -> object:
     return _call(lambda: outline_course.authorize(task_id, request))
+
+
+@router.get("/tasks/{task_id}/outline-rerun", response_model=OutlineRerunView)
+def outline_rerun_read(task_id: str) -> object:
+    return _call(lambda: outline_rerun.describe(task_id))
+
+
+@router.post("/tasks/{task_id}/outline-rerun", response_model=OutlineRerunView)
+def outline_rerun_authorize(task_id: str, request: OutlineRerunAuthorization) -> object:
+    return _call(lambda: outline_rerun.authorize(task_id, request))

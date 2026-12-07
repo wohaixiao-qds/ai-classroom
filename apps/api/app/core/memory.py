@@ -99,7 +99,7 @@ def append_turn(
 ) -> None:
     """追加一轮。content 非字符串则 JSON 序列化(工具块用)。"""
     payload = content if isinstance(content, str) else json.dumps(content, ensure_ascii=False)
-    from app.core.cost_runtime import controlled, require_content_owner
+    from app.core.cost_runtime import controlled, current_context, require_content_owner
 
     with nullcontext(connection) if connection is not None else _conn() as c:
         if controlled():
@@ -109,11 +109,25 @@ def append_turn(
         row = c.execute("SELECT course_id FROM sessions WHERE id=?", (session_id,)).fetchone()
         if row is None or row["course_id"] != course_id:
             raise ValueError("会话不属于当前课程")
-        c.execute(
+        inserted = c.execute(
             "INSERT INTO turns(session_id, course_id, page_id, role, content, kind, ts)"
             " VALUES(?,?,?,?,?,?,?)",
             (session_id, course_id, page_id, role, payload, kind, _now()),
         )
+        context = current_context()
+        if context is not None and context.binding.get("operation_id"):
+            from app.core import cost_store
+            from app.core.trace import digest
+
+            # Content and its exact cost ownership commit together. A later
+            # request in this conversation must not hide unbound older turns.
+            cost_store._event(
+                c, f"tutor-turn-cost-binding:{inserted.lastrowid}",
+                str(context.binding["operation_id"]), "tutor_turn_binding",
+                {"turn_id": inserted.lastrowid, "session_id": session_id,
+                 "scope_key": context.scope_key,
+                 "turn_hash": digest([session_id, course_id, page_id, role, payload, kind])},
+            )
         c.execute("UPDATE sessions SET updated_at=? WHERE id=?", (_now(), session_id))
         # 首轮用户提问作会话标题
         c.execute(

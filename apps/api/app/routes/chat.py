@@ -289,15 +289,7 @@ def chat(req: ChatRequest) -> StreamingResponse:
                     context=trace_job["context"],
                 )
 
-            def save_assessment(_db: sqlite3.Connection) -> None:
-                run.assess(
-                    verdict
-                    or {
-                        "version": EVAL_VERSION,
-                        "verdict": "skipped",
-                        "skip_reason": "no_assessment",
-                    }
-                )
+            def save_assessment(db: sqlite3.Connection) -> None:
                 if (verdict or {}).get("verdict") in ("unsupported", "partial"):
                     propose_lesson(
                         run.id,
@@ -309,6 +301,7 @@ def chat(req: ChatRequest) -> StreamingResponse:
                             "assessment": verdict,
                         },
                         source=req.source,
+                        connection=db,
                     )
 
             evaluation.finish(verdict, commit_content=save_assessment)
@@ -330,6 +323,16 @@ def chat(req: ChatRequest) -> StreamingResponse:
                 {"version": EVAL_VERSION, "verdict": "skipped", "skip_reason": "assessment_error"}
             )
             print(f"[chat] 评价后台任务失败:\n{traceback.format_exc()}", flush=True)
+        else:
+            # Trace is observational; only the shared transaction owns completion.
+            try:
+                run.assess(verdict or {
+                    "version": EVAL_VERSION,
+                    "verdict": "skipped",
+                    "skip_reason": "no_assessment",
+                })
+            except OSError:
+                print(f"[chat] 评价轨迹写入失败:\n{traceback.format_exc()}", flush=True)
 
     def gen() -> Generator[str, None, None]:
         eid = 0

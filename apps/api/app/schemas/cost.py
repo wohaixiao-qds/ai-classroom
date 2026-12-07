@@ -625,6 +625,108 @@ class CostLegacyImportReceipt(BaseModel):
     created: bool
 
 
+class CostNativeLegacySource(BaseModel):
+    source_key: str
+    source_kind: Literal["outline_positioning"]
+    scope_key: str
+    session_id: str
+    request_id: str
+    kind: str
+    original_id: str
+    record_hash: str
+    dimensions: dict[Dimension, CostLegacyDimension]
+    periods: dict[str, list[str]]
+
+
+class CostNativeLegacyObservation(BaseModel):
+    session_id: str
+    request_id: str
+    scope_key: str
+    status: str
+    pending: bool
+    created_at: str
+    confirmed_at: str | None
+    periods: dict[str, list[str]]
+    evidence_hash: str
+
+
+class CostNativeActivityEnvelope(BaseModel):
+    """Advisory group estimate; never imported as measured activity or applied implicitly."""
+
+    basis: Literal["confirmed_serial_session_wall_envelope"]
+    available: bool
+    approved: Literal[False]
+    includes_human_wait: Literal[True]
+    request_ids: list[str]
+    started_at_lower_bound: str | None
+    ended_at_exclusive_upper_bound: str | None
+    total_activity_microseconds_upper_bound: Nonnegative | None
+    unmeasured_activity_microseconds_upper_bound: Nonnegative | None
+    reason_code: str
+    evidence_hash: str
+
+
+class CostNativeLegacyPreview(BaseModel):
+    version: Literal["native-outline-import-v1"]
+    session_id: str
+    scope_key: str
+    cycle: Literal["day", "month"]
+    observations: list[CostNativeLegacyObservation]
+    sources: list[CostNativeLegacySource]
+    blockers: list[CostLegacyPending]
+    activity_coverage: Literal["sdk_call_intervals_only"]
+    activity_complete: Literal[False]
+    recorded_activity_microseconds_lower_bound: Nonnegative
+    unmeasured_operation_activity_microseconds: None
+    activity_envelope: CostNativeActivityEnvelope
+    preview_hash: str
+
+
+class CostNativeLegacyImportReceipt(BaseModel):
+    intent: dict[str, Any]
+    scope_key: str
+    snapshot: CostNativeLegacyPreview
+    imported_source_keys: list[str]
+    pending: list[CostLegacyPending]
+    grants: dict[str, int]
+    enabled: bool
+    created_at: str
+    receipt_key: str
+    receipt_hash: str
+    created: bool
+
+
+class CostHistoryCoverageItem(BaseModel):
+    source_kind: Literal["harness", "outline_positioning"]
+    identity: str
+    scope_key: str
+    task_id: str | None
+    evidence_hash: str
+    periods: dict[str, list[str]]
+    coverage_recorded: bool
+    import_receipt_key: str | None
+    reason_code: str | None
+
+
+class CostUnmeteredEvidence(BaseModel):
+    source_kind: Literal["turns", "learning_grades"]
+    first_id: int | str
+    last_id: int | str
+    records: Nonnegative
+    evidence_hash: str
+    resolution: str
+
+
+class CostHistoryCoverage(BaseModel):
+    cycle: Literal["day", "month"]
+    period: list[str]
+    items: list[CostHistoryCoverageItem]
+    unmetered_evidence: list[CostUnmeteredEvidence]
+    coverage_complete: Literal[False]
+    limitations: list[str]
+    coverage_hash: str
+
+
 class CostResourceHandoffRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     import_receipt_key: str = Field(min_length=1, max_length=200)

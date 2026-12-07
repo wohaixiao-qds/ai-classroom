@@ -344,6 +344,57 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/cost/history-coverage": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** History Coverage */
+        get: operations["history_coverage_api_v1_cost_history_coverage_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/cost/native-legacy/outline/{session_id}/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Native Legacy Preview */
+        post: operations["native_legacy_preview_api_v1_cost_native_legacy_outline__session_id__preview_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/cost/native-legacy/outline/{session_id}/import": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Native Legacy Import */
+        post: operations["native_legacy_import_api_v1_cost_native_legacy_outline__session_id__import_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/cost/legacy/{task_id}/preview": {
         parameters: {
             query?: never;
@@ -1457,6 +1508,24 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/harness/tasks/{task_id}/outline-rerun": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Outline Rerun Read */
+        get: operations["outline_rerun_read_api_v1_harness_tasks__task_id__outline_rerun_get"];
+        put?: never;
+        /** Outline Rerun Authorize */
+        post: operations["outline_rerun_authorize_api_v1_harness_tasks__task_id__outline_rerun_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/jobs/trust": {
         parameters: {
             query?: never;
@@ -2204,6 +2273,55 @@ export interface components {
             /** Cash Micros */
             cash_micros: number;
         };
+        /** CostHistoryCoverage */
+        CostHistoryCoverage: {
+            /**
+             * Cycle
+             * @enum {string}
+             */
+            cycle: "day" | "month";
+            /** Period */
+            period: string[];
+            /** Items */
+            items: components["schemas"]["CostHistoryCoverageItem"][];
+            /** Unmetered Evidence */
+            unmetered_evidence: components["schemas"]["CostUnmeteredEvidence"][];
+            /**
+             * Coverage Complete
+             * @constant
+             */
+            coverage_complete: false;
+            /** Limitations */
+            limitations: string[];
+            /** Coverage Hash */
+            coverage_hash: string;
+        };
+        /** CostHistoryCoverageItem */
+        CostHistoryCoverageItem: {
+            /**
+             * Source Kind
+             * @enum {string}
+             */
+            source_kind: "harness" | "outline_positioning";
+            /** Identity */
+            identity: string;
+            /** Scope Key */
+            scope_key: string;
+            /** Task Id */
+            task_id: string | null;
+            /** Evidence Hash */
+            evidence_hash: string;
+            /** Periods */
+            periods: {
+                [key: string]: string[];
+            };
+            /** Coverage Recorded */
+            coverage_recorded: boolean;
+            /** Import Receipt Key */
+            import_receipt_key: string | null;
+            /** Reason Code */
+            reason_code: string | null;
+        };
         /** CostLegacyCheckpointRef */
         CostLegacyCheckpointRef: {
             /** Checkpoint Id */
@@ -2605,6 +2723,164 @@ export interface components {
             activity_writes_per_second: number | null;
             /** Degraded */
             degraded: boolean;
+        };
+        /**
+         * CostNativeActivityEnvelope
+         * @description Advisory group estimate; never imported as measured activity or applied implicitly.
+         */
+        CostNativeActivityEnvelope: {
+            /**
+             * Basis
+             * @constant
+             */
+            basis: "confirmed_serial_session_wall_envelope";
+            /** Available */
+            available: boolean;
+            /**
+             * Approved
+             * @constant
+             */
+            approved: false;
+            /**
+             * Includes Human Wait
+             * @constant
+             */
+            includes_human_wait: true;
+            /** Request Ids */
+            request_ids: string[];
+            /** Started At Lower Bound */
+            started_at_lower_bound: string | null;
+            /** Ended At Exclusive Upper Bound */
+            ended_at_exclusive_upper_bound: string | null;
+            /** Total Activity Microseconds Upper Bound */
+            total_activity_microseconds_upper_bound: number | null;
+            /** Unmeasured Activity Microseconds Upper Bound */
+            unmeasured_activity_microseconds_upper_bound: number | null;
+            /** Reason Code */
+            reason_code: string;
+            /** Evidence Hash */
+            evidence_hash: string;
+        };
+        /** CostNativeLegacyImportReceipt */
+        CostNativeLegacyImportReceipt: {
+            /** Intent */
+            intent: {
+                [key: string]: unknown;
+            };
+            /** Scope Key */
+            scope_key: string;
+            snapshot: components["schemas"]["CostNativeLegacyPreview"];
+            /** Imported Source Keys */
+            imported_source_keys: string[];
+            /** Pending */
+            pending: components["schemas"]["CostLegacyPending"][];
+            /** Grants */
+            grants: {
+                [key: string]: number;
+            };
+            /** Enabled */
+            enabled: boolean;
+            /** Created At */
+            created_at: string;
+            /** Receipt Key */
+            receipt_key: string;
+            /** Receipt Hash */
+            receipt_hash: string;
+            /** Created */
+            created: boolean;
+        };
+        /** CostNativeLegacyObservation */
+        CostNativeLegacyObservation: {
+            /** Session Id */
+            session_id: string;
+            /** Request Id */
+            request_id: string;
+            /** Scope Key */
+            scope_key: string;
+            /** Status */
+            status: string;
+            /** Pending */
+            pending: boolean;
+            /** Created At */
+            created_at: string;
+            /** Confirmed At */
+            confirmed_at: string | null;
+            /** Periods */
+            periods: {
+                [key: string]: string[];
+            };
+            /** Evidence Hash */
+            evidence_hash: string;
+        };
+        /** CostNativeLegacyPreview */
+        CostNativeLegacyPreview: {
+            /**
+             * Version
+             * @constant
+             */
+            version: "native-outline-import-v1";
+            /** Session Id */
+            session_id: string;
+            /** Scope Key */
+            scope_key: string;
+            /**
+             * Cycle
+             * @enum {string}
+             */
+            cycle: "day" | "month";
+            /** Observations */
+            observations: components["schemas"]["CostNativeLegacyObservation"][];
+            /** Sources */
+            sources: components["schemas"]["CostNativeLegacySource"][];
+            /** Blockers */
+            blockers: components["schemas"]["CostLegacyPending"][];
+            /**
+             * Activity Coverage
+             * @constant
+             */
+            activity_coverage: "sdk_call_intervals_only";
+            /**
+             * Activity Complete
+             * @constant
+             */
+            activity_complete: false;
+            /** Recorded Activity Microseconds Lower Bound */
+            recorded_activity_microseconds_lower_bound: number;
+            /** Unmeasured Operation Activity Microseconds */
+            unmeasured_operation_activity_microseconds: null;
+            activity_envelope: components["schemas"]["CostNativeActivityEnvelope"];
+            /** Preview Hash */
+            preview_hash: string;
+        };
+        /** CostNativeLegacySource */
+        CostNativeLegacySource: {
+            /** Source Key */
+            source_key: string;
+            /**
+             * Source Kind
+             * @constant
+             */
+            source_kind: "outline_positioning";
+            /** Scope Key */
+            scope_key: string;
+            /** Session Id */
+            session_id: string;
+            /** Request Id */
+            request_id: string;
+            /** Kind */
+            kind: string;
+            /** Original Id */
+            original_id: string;
+            /** Record Hash */
+            record_hash: string;
+            /** Dimensions */
+            dimensions: {
+                [key: string]: components["schemas"]["CostLegacyDimension"];
+            };
+            /** Periods */
+            periods: {
+                [key: string]: string[];
+            };
         };
         /** CostOperationPage */
         CostOperationPage: {
@@ -3146,6 +3422,24 @@ export interface components {
         /** CostStopEvent */
         CostStopEvent: {
             cost_decision: components["schemas"]["CostDecision"];
+        };
+        /** CostUnmeteredEvidence */
+        CostUnmeteredEvidence: {
+            /**
+             * Source Kind
+             * @enum {string}
+             */
+            source_kind: "turns" | "learning_grades";
+            /** First Id */
+            first_id: number | string;
+            /** Last Id */
+            last_id: number | string;
+            /** Records */
+            records: number;
+            /** Evidence Hash */
+            evidence_hash: string;
+            /** Resolution */
+            resolution: string;
         };
         /**
          * CourseDep
@@ -5222,7 +5516,7 @@ export interface components {
             reason: string;
             /**
              * Resource Policy Version
-             * @default hy4-autonomy-v1
+             * @default cost-control-v1
              * @enum {string}
              */
             resource_policy_version: "hy4-autonomy-v1" | "cost-control-v1";
@@ -5635,6 +5929,61 @@ export interface components {
             } | null;
             /** Issue */
             issue: string | null;
+        };
+        /** OutlineRerunAuthorization */
+        OutlineRerunAuthorization: {
+            /** Source Revision Id */
+            source_revision_id: string;
+            /** Expected Binding Hash */
+            expected_binding_hash: string;
+            /**
+             * Confirmed
+             * @constant
+             */
+            confirmed: true;
+            /** Authorized By */
+            authorized_by: string;
+            /** Reason */
+            reason: string;
+        };
+        /** OutlineRerunView */
+        OutlineRerunView: {
+            /** Source Task Id */
+            source_task_id: string;
+            /** Source Revision Id */
+            source_revision_id: string;
+            /** Topic */
+            topic: string;
+            /** Binding */
+            binding: {
+                [key: string]: unknown;
+            };
+            /** Binding Hash */
+            binding_hash: string;
+            contract: components["schemas"]["LearningContract"];
+            /** Provenance */
+            provenance: {
+                [key: string]: unknown;
+            };
+            /** Model Policy */
+            model_policy: {
+                [key: string]: unknown;
+            };
+            /** Resource Policy */
+            resource_policy: {
+                [key: string]: unknown;
+            };
+            /** Project Key */
+            project_key: string;
+            /** Rerun Task Id */
+            rerun_task_id?: string | null;
+            /** Rerun Status */
+            rerun_status?: string | null;
+            /**
+             * Created
+             * @default false
+             */
+            created: boolean;
         };
         /** OutlineReviewItem */
         OutlineReviewItem: {
@@ -7771,6 +8120,188 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CostFixedFeeReceipt"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CostErrorResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CostErrorResponse"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CostErrorResponse"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CostErrorResponse"];
+                };
+            };
+        };
+    };
+    history_coverage_api_v1_cost_history_coverage_get: {
+        parameters: {
+            query: {
+                cycle: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CostHistoryCoverage"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CostErrorResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CostErrorResponse"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CostErrorResponse"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CostErrorResponse"];
+                };
+            };
+        };
+    };
+    native_legacy_preview_api_v1_cost_native_legacy_outline__session_id__preview_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CostLegacyPreviewRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CostNativeLegacyPreview"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CostErrorResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CostErrorResponse"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CostErrorResponse"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CostErrorResponse"];
+                };
+            };
+        };
+    };
+    native_legacy_import_api_v1_cost_native_legacy_outline__session_id__import_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CostLegacyImportRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CostNativeLegacyImportReceipt"];
                 };
             };
             /** @description Not Found */
@@ -10168,6 +10699,72 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["OutlineCourseView"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    outline_rerun_read_api_v1_harness_tasks__task_id__outline_rerun_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                task_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OutlineRerunView"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    outline_rerun_authorize_api_v1_harness_tasks__task_id__outline_rerun_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                task_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["OutlineRerunAuthorization"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OutlineRerunView"];
                 };
             };
             /** @description Validation Error */

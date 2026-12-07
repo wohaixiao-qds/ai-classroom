@@ -22,7 +22,6 @@ from urllib.parse import quote, unquote, urljoin, urlsplit, urlunsplit
 
 from app.core.call_budget import observed_tool, run_tool_action, run_tool_attempt
 from app.core.config import settings
-from app.core.cost_runtime import suspend_activity
 from app.core.deadline import DeadlineExceeded
 from app.core.harness_sources import fixed_fetch, fixed_search
 from app.core.trace import digest
@@ -45,8 +44,7 @@ def _net_retry(fn: Any, *args: Any, attempts: int = 3, **kwargs: Any) -> Any:
         except (urllib.error.URLError, TimeoutError, ConnectionError, OSError) as exc:
             last = exc
             if i < attempts - 1:
-                with suspend_activity():
-                    time.sleep(2.0 * (2**i))
+                time.sleep(2.0 * (2**i))
     raise last  # type: ignore[misc]
 
 

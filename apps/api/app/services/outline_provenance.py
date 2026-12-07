@@ -292,30 +292,74 @@ def _record(connection: sqlite3.Connection, task_id: str) -> dict[str, Any] | No
     }
 
 
+def _own_effective(connection: sqlite3.Connection, task_id: str) -> dict[str, Any] | None:
+    record = _record(connection, task_id)
+    if record:
+        return {
+            **record["proof"]["provenance"],
+            "effective_hash": record["proof"]["effective_hash"],
+            "receipt_hash": record["receipt_hash"],
+            "research_compatibility_hash": digest(record["research"]),
+        }
+    chat = _chat(connection, task_id)
+    if chat is None:
+        return None
+    frozen, c = chat["frozen"], chat["confirmation"]
+    original = {
+        "protocol": VERSION,
+        "version": 0,
+        "session_id": c["session_id"],
+        "draft_version": c["version"],
+        "draft_hash": c["draft_hash"],
+        "sources": frozen["sources"],
+        "corrections": [],
+    }
+    return {**original, "effective_hash": digest(original)}
+
+
+def confirmed_snapshot(connection: sqlite3.Connection, task_id: str,
+                       revision_id: str) -> tuple[dict[str, Any], str]:
+    """Resolve one original confirmation. Never borrow another rerun's changing source."""
+    revision = store._revision_record(connection, revision_id)
+    manifest = revision["manifest"]
+    chat = _chat(connection, task_id)
+    if (revision["task_id"] != task_id or manifest.get("outline_rerun") or chat is None
+            or chat["confirmation"]["revision_id"] != revision_id
+            or chat["frozen"]["intent"] != manifest.get("outline_intent")
+            or digest(chat["frozen"]["draft"]) != chat["confirmation"]["draft_hash"]):
+        raise store.HarnessConflict("缺少绑定原始大纲版本的已确认学习需求")
+    provenance = _own_effective(connection, task_id)
+    if provenance is None or (provenance["version"] != 0 and provenance["intent_hash"] != digest(
+            manifest["outline_intent"])):
+        raise store.HarnessValidationError("原始学习需求与来源归属不一致")
+    # Old Research compatibility proves old Research only; it grants nothing to this new DAG.
+    snapshot = {key: value for key, value in provenance.items()
+                if key != "research_compatibility_hash"}
+    return snapshot, digest(chat["confirmation"])
+
+
 def effective(task_id: str) -> dict[str, Any] | None:
     with store._read_connection() as connection:
-        record = _record(connection, task_id)
-        if record:
-            return {
-                **record["proof"]["provenance"],
-                "effective_hash": record["proof"]["effective_hash"],
-                "receipt_hash": record["receipt_hash"],
-                "research_compatibility_hash": digest(record["research"]),
-            }
-        chat = _chat(connection, task_id)
-        if chat is None:
-            return None
-        frozen, c = chat["frozen"], chat["confirmation"]
-        original = {
-            "protocol": VERSION,
-            "version": 0,
-            "session_id": c["session_id"],
-            "draft_version": c["version"],
-            "draft_hash": c["draft_hash"],
-            "sources": frozen["sources"],
-            "corrections": [],
-        }
-        return {**original, "effective_hash": digest(original)}
+        row = connection.execute(
+            "SELECT r.manifest_json,r.manifest_hash FROM harness_tasks t "
+            "JOIN harness_revisions r ON r.revision_id=t.current_revision_id WHERE t.task_id=?",
+            (task_id,)).fetchone()
+        manifest = json.loads(row["manifest_json"]) if row else {}
+        receipt = manifest.get("outline_rerun")
+        if receipt:
+            # The selected source snapshot is immutable input, not a live recursive pointer.
+            binding, snapshot = receipt["binding"], receipt["provenance"]
+            core = {k: v for k, v in snapshot.items()
+                    if k not in {"effective_hash", "receipt_hash"}}
+            if (digest(manifest) != row["manifest_hash"]
+                    or digest(binding) != receipt["binding_hash"]
+                    or digest(snapshot) != binding["provenance_snapshot_hash"]
+                    or digest(core) != snapshot["effective_hash"]
+                    or snapshot["effective_hash"] != binding["effective_provenance_hash"]
+                    or binding["intent_hash"] != digest(manifest["outline_intent"])):
+                raise store.HarnessValidationError("重跑的固定来源快照校验失败")
+            return dict(snapshot)
+        return _own_effective(connection, task_id)
 
 
 def view(task_id: str) -> dict[str, Any] | None:

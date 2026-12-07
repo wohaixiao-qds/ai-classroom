@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import time
+from contextlib import closing
 from typing import Any
 
 from app.core.config import settings
@@ -27,15 +28,19 @@ def _legacy_lines() -> list[str]:
     ]
 
 
+def _ensure_table(c: sqlite3.Connection) -> None:
+    c.execute("""CREATE TABLE IF NOT EXISTS agent_lessons (
+        id TEXT PRIMARY KEY, text TEXT NOT NULL, status TEXT NOT NULL,
+        run_id TEXT, evidence TEXT NOT NULL, created_at TEXT NOT NULL, reviewed_at TEXT
+    )""")
+
+
 def _conn() -> sqlite3.Connection:
     path = settings.data_dir / "classroom.db"
     path.parent.mkdir(parents=True, exist_ok=True)
     c = sqlite3.connect(path, timeout=15)
     c.row_factory = sqlite3.Row
-    c.execute("""CREATE TABLE IF NOT EXISTS agent_lessons (
-        id TEXT PRIMARY KEY, text TEXT NOT NULL, status TEXT NOT NULL,
-        run_id TEXT, evidence TEXT NOT NULL, created_at TEXT NOT NULL, reviewed_at TEXT
-    )""")
+    _ensure_table(c)
     with c:
         for line in _legacy_lines():
             if "[待审]" in line:
@@ -52,10 +57,12 @@ def _conn() -> sqlite3.Connection:
 
 
 def propose_lesson(run_id: str, text: str, evidence: dict[str, Any], *, source: str,
-                   lesson_id: str | None = None) -> None:
+                   lesson_id: str | None = None,
+                   connection: sqlite3.Connection | None = None) -> None:
     if source == "test":
         return
-    with _conn() as c:
+
+    def insert(c: sqlite3.Connection) -> None:
         c.execute(
             "INSERT OR IGNORE INTO agent_lessons VALUES(?,?,'pending',?,?,?,NULL)",
             (
@@ -66,6 +73,13 @@ def propose_lesson(run_id: str, text: str, evidence: dict[str, Any], *, source: 
                 time.strftime("%Y-%m-%dT%H:%M:%S"),
             ),
         )
+
+    if connection is not None:
+        _ensure_table(connection)
+        insert(connection)
+    else:
+        with closing(_conn()) as c, c:
+            insert(c)
 
 
 def list_lessons() -> list[dict[str, Any]]:

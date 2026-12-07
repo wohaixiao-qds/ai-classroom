@@ -4,6 +4,7 @@ import { useFocusWorkspace } from "../../components/FocusWorkspace";
 import { Button } from "../../components/ui/button";
 import type { components } from "../../types/api.gen";
 import { OutlineCourse } from "./OutlineCourse";
+import { OutlineRerun } from "./OutlineRerun";
 import { harnessStatusLabel } from "./harnessStatus";
 import { outlineMetadataLabel, outlineMetadataText } from "./outlineText";
 
@@ -160,6 +161,7 @@ export function SystemOutline({ view, contractMapping, decisionStatus }: {
         {outline.known_gaps.length > 0 && <p className="text-warning">已知缺口：{outline.known_gaps.map(outlineMetadataText).join("；")}</p>}
       </OutlineDisclosure></div>
       <p hidden={overview || reading} className="text-sm text-muted-foreground">{decisionStatus === "confirmed" ? "用户已确认此版本" : decisionStatus === "rejected" ? "旧版本已拒绝，修订版须重新审查和确认" : "用户尚未确认"} · 正文状态见各课生成进度。大纲确认不会自动创建课程或写入学习记录。</p>
+      {decisionStatus === "confirmed" && contractMapping?.task_id && <div hidden={overview || reading}><OutlineRerun key={contractMapping.task_id} taskId={contractMapping.task_id} /></div>}
     </> : <p className="text-sm text-muted-foreground">尚无已保存目录；真实候选保存后会在此显示。刷新、展开与轮询只读取现有成果。</p>}
     <Button hidden={!overview} type="button" variant="ghost" className="studio-outline-all" onClick={(event) => { setSelected(null); enter("outline", "学习大纲与进度", event.currentTarget); }}>{outline ? `查看完整目录 · 共 ${courses.length} 课` : "编排与运行详情"}<ArrowUpRight size={16} aria-hidden="true" /></Button>
     {(view.findings.length > 0 || view.issues.length > 0) && <button hidden={!overview} type="button" className="studio-outline-entry text-warning" onClick={(event) => { setSelected(null); enter("outline", "学习大纲与进度", event.currentTarget); }}>有 {view.findings.length} 项需修订问题{view.issues.length > 0 ? ` · ${view.issues.length} 条运行提示` : ""}<ArrowUpRight size={15} aria-hidden="true" /></button>}

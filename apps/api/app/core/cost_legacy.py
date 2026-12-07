@@ -209,10 +209,10 @@ def _preview(db: sqlite3.Connection, task_id: str, cycle: str) -> dict[str, Any]
     for incompatible in database["cycle_mismatches"]:
         blockers.append({"reason_code": "legacy_upper_cycle_mismatch",
                          "account_id": incompatible["account_id"]})
-    runs = database["runs"]
-    for run in runs:
+    from app.core.cost_history import legacy_runs
+
+    for run, workers in legacy_runs(db, task_id):
         run_id = run["budget_run_id"]
-        workers = database["workers"][run_id]
         if any(worker["status"] == "running" for worker in workers):
             blockers.append({"reason_code": "legacy_worker_still_running",
                              "budget_run_id": run_id})
@@ -357,6 +357,55 @@ def _historical_account(db: sqlite3.Connection, *, level: str, subject: str,
     return key
 
 
+def import_sources(db: sqlite3.Connection, *, scope_key: str, cycle: str,
+                   sources: list[dict[str, Any]], pending: list[dict[str, Any]]) -> list[str]:
+    """Project an observed source once, irrespective of its business storage format."""
+    imported: list[str] = []
+    for source in sources:
+        event_key = "legacy-source:" + source["source_key"]
+        existing = _event_payload(db, event_key)
+        if existing is not None:
+            from app.core.cost_legacy_reconcile import changed_dimensions
+
+            changed = changed_dimensions(db, existing, source)
+            if changed:
+                pending.append({"reason_code": "legacy_source_changed_needs_reconciliation",
+                                "source_key": source["source_key"],
+                                "dimensions": changed, "periods": source["periods"]})
+            continue
+        account_ids = [_historical_account(db, level="scope", subject=scope_key,
+            cycle="lifetime", period=source["periods"]["lifetime"])]
+        if cycle in source["periods"]:
+            account_ids += [_historical_account(db, level=level, subject=subject,
+                cycle=cycle, period=source["periods"][cycle])
+                for level, subject in (("deployment", "local"), ("user", "self"))]
+        projections: list[dict[str, Any]] = []
+        for dimension, value in source["dimensions"].items():
+            amount, status = value["amount"], value["status"]
+            if amount is None:
+                pending.append({"reason_code": value["reason_code"],
+                                "source_key": source["source_key"], "dimension": dimension})
+                continue
+            if status not in {"confirmed", "estimated"}:
+                raise store.HarnessValidationError("invalid legacy projection status")
+            if cycle not in source["periods"]:
+                pending.append({"reason_code": "legacy_period_unproven",
+                                "source_key": source["source_key"], "dimension": dimension})
+            for account_id in account_ids:
+                db.execute("INSERT OR IGNORE INTO cost_balances(account_id,dimension) "
+                           "VALUES(?,?)", (account_id, dimension))
+                db.execute(f"UPDATE cost_balances SET {status}={status}+? "
+                           "WHERE account_id=? AND dimension=?", (amount, account_id, dimension))
+                db.execute("UPDATE cost_accounts SET version=version+1 WHERE account_id=?",
+                           (account_id,))
+                projections.append({"account_id": account_id, "dimension": dimension,
+                                    "amount": amount, "status": status})
+        cost_store._event(db, event_key, scope_key, _IMPORT_SOURCE,
+                          {"source": source, "projections": projections})
+        imported.append(source["source_key"])
+    return imported
+
+
 def import_known(task_id: str, *, cycle: str, expected_preview_hash: str,
                  reason: str, idempotency_key: str) -> dict[str, Any]:
     if not reason.strip() or not idempotency_key.strip():
@@ -387,50 +436,8 @@ def import_known(task_id: str, *, cycle: str, expected_preview_hash: str,
             raise store.HarnessConflict("legacy Task/upper account policy is not importable")
         scope_key = cost_store.register_scope(kind="task", scope_id=task_id, connection=db)
         pending = list(current["blockers"])
-        imported: list[str] = []
-        for source in current["sources"]:
-            event_key = "legacy-source:" + source["source_key"]
-            existing = _event_payload(db, event_key)
-            # A changed aggregate or started->finished detail needs append-only correction.
-            # Other exact sources may still be imported in this same transaction.
-            if existing is not None:
-                from app.core.cost_legacy_reconcile import changed_dimensions
-
-                changed = changed_dimensions(db, existing, source)
-                if changed:
-                    pending.append({"reason_code": "legacy_source_changed_needs_reconciliation",
-                                    "source_key": source["source_key"],
-                                    "dimensions": changed, "periods": source["periods"]})
-                continue
-            account_ids = [_historical_account(db, level="scope", subject=scope_key,
-                cycle="lifetime", period=source["periods"]["lifetime"])]
-            if cycle in source["periods"]:
-                account_ids += [_historical_account(db, level=level, subject=subject,
-                    cycle=cycle, period=source["periods"][cycle])
-                    for level, subject in (("deployment", "local"), ("user", "self"))]
-            projections: list[dict[str, Any]] = []
-            for dimension, value in source["dimensions"].items():
-                amount, status = value["amount"], value["status"]
-                if amount is None:
-                    pending.append({"reason_code": value["reason_code"],
-                                    "source_key": source["source_key"], "dimension": dimension})
-                    continue
-                if cycle not in source["periods"]:
-                    pending.append({"reason_code": "legacy_period_unproven",
-                                    "source_key": source["source_key"], "dimension": dimension})
-                for account_id in account_ids:
-                    db.execute("INSERT OR IGNORE INTO cost_balances(account_id,dimension) "
-                               "VALUES(?,?)", (account_id, dimension))
-                    db.execute(f"UPDATE cost_balances SET {status}={status}+? "
-                               "WHERE account_id=? AND dimension=?",
-                               (amount, account_id, dimension))
-                    db.execute("UPDATE cost_accounts SET version=version+1 "
-                               "WHERE account_id=?", (account_id,))
-                    projections.append({"account_id": account_id, "dimension": dimension,
-                                        "amount": amount, "status": status})
-            cost_store._event(db, event_key, scope_key, _IMPORT_SOURCE,
-                              {"source": source, "projections": projections})
-            imported.append(source["source_key"])
+        imported = import_sources(db, scope_key=scope_key, cycle=cycle,
+                                  sources=current["sources"], pending=pending)
         for item in current["observations"]:
             cost_store.create_run(run_key=item["budget_run_id"], scope_key=scope_key,
                                   connection=db)
@@ -497,7 +504,7 @@ def unresolved_blockers(db: sqlite3.Connection, scope_key: str,
 
     for item in sources.values():
         source, projections = item["source"], item["projections"]
-        own = "task:" + source["task_id"] == scope_key
+        own = source.get("scope_key", "task:" + source.get("task_id", "")) == scope_key
         for dimension in dimensions & source["dimensions"].keys():
             value = source["dimensions"][dimension]
             for account in accounts:
@@ -531,7 +538,9 @@ def unresolved_blockers(db: sqlite3.Connection, scope_key: str,
                     if applicable(account, own=own, periods=periods):
                         add(pending["reason_code"], source_key=source_key,
                             dimension=dimension, account=account)
-    return list(blockers.values())
+    from app.core.cost_history import discovery_blockers
+
+    return list(blockers.values()) + discovery_blockers(db, scope, accounts, dimensions)
 
 
 def effective_policy(revision: dict[str, Any], db: sqlite3.Connection) -> dict[str, Any]:

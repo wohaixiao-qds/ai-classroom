@@ -23,6 +23,7 @@ from app.schemas.cost import (
     CostEvidenceImportRequest,
     CostFixedFeeReceipt,
     CostFixedFeeRequest,
+    CostHistoryCoverage,
     CostLegacyImportReceipt,
     CostLegacyImportRequest,
     CostLegacyPreview,
@@ -30,6 +31,8 @@ from app.schemas.cost import (
     CostLegacyReconciliationReceipt,
     CostLegacyReconciliationRequest,
     CostLegacySourcePage,
+    CostNativeLegacyImportReceipt,
+    CostNativeLegacyPreview,
     CostOperationPage,
     CostOperationRecoveryRequest,
     CostOperationRecoveryResult,
@@ -203,6 +206,32 @@ def record_fixed_fee(request: CostFixedFeeRequest) -> CostFixedFeeReceipt:
     from app.core import cost_fixed_fees
 
     return _call(lambda: CostFixedFeeReceipt.model_validate(cost_fixed_fees.record(request)))
+
+
+@router.get("/history-coverage", response_model=CostHistoryCoverage)
+def history_coverage(cycle: str = Query(pattern="^(day|month)$")) -> CostHistoryCoverage:
+    from app.core import cost_history
+
+    return _call(lambda: CostHistoryCoverage.model_validate(cost_history.coverage(cycle=cycle)))
+
+
+@router.post("/native-legacy/outline/{session_id}/preview", response_model=CostNativeLegacyPreview)
+def native_legacy_preview(session_id: str,
+                          request: CostLegacyPreviewRequest) -> CostNativeLegacyPreview:
+    from app.core import cost_native_legacy
+
+    return _call(lambda: CostNativeLegacyPreview.model_validate(
+        cost_native_legacy.preview(session_id, cycle=request.cycle)))
+
+
+@router.post("/native-legacy/outline/{session_id}/import",
+             response_model=CostNativeLegacyImportReceipt)
+def native_legacy_import(session_id: str,
+                         request: CostLegacyImportRequest) -> CostNativeLegacyImportReceipt:
+    from app.core import cost_native_legacy
+
+    return _call(lambda: CostNativeLegacyImportReceipt.model_validate(
+        cost_native_legacy.import_known(session_id, **request.model_dump())))
 
 
 

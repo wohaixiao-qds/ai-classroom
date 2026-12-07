@@ -173,10 +173,10 @@ def process(session_id: str, request_id: str,
         elif controlled():
             raise stop("cost_handoff_required", "先为旧定位请求交接持久消费归属，再准备新操作",
                        scope_key="conversation:outline:" + session_id)
-        data = store.read(session_id)
-        message = next(m for m in data["messages"] if m["request_id"] == request_id)
-        version = message["expected_version"]
         with operation.execution():
+            data = store.read(session_id)
+            message = next(m for m in data["messages"] if m["request_id"] == request_id)
+            version = message["expected_version"]
             payload = _process_turn(session_id, request_id, data)
             if payload.get("error"):
                 raise ValueError(payload["error"])

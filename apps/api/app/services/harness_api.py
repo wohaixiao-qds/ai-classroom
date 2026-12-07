@@ -626,6 +626,10 @@ def continue_task(task_id: str, request: HarnessPlanRequest) -> dict[str, Any]:
                                   "version": manifest["contract_version"],
                                   "contract_hash": manifest["contract_hash"],
                               }}}
+        if manifest.get("outline_rerun"):
+            from app.services.outline_provenance import effective
+
+            inputs["context"]["effective_provenance"] = effective(task_id)
     else:
         inputs = {"topic": contract["goal"], "subtopic": "；".join(contract["scope"]["included"]),
                   "context": {"outline_topic": contract["goal"],

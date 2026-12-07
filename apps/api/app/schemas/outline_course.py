@@ -17,7 +17,7 @@ class OutlineCourseAuthorization(OutlineCourseModel):
     confirmed: Literal[True]
     confirmed_by: str = Field(min_length=1, max_length=200)
     reason: str = Field(min_length=1, max_length=2000)
-    resource_policy_version: Literal["hy4-autonomy-v1", "cost-control-v1"] = "hy4-autonomy-v1"
+    resource_policy_version: Literal["hy4-autonomy-v1", "cost-control-v1"] = "cost-control-v1"
 
 
 class OutlineCourseView(OutlineCourseModel):

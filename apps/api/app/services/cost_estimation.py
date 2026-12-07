@@ -681,7 +681,9 @@ def _curriculum_reviews(
     state, _receipt = _restore_state(latest, snapshot["revision"])
     if not state.get("report") or state["phase"] not in {"reviewing", "completed"}:
         return None  # Existing rejected report still needs a new author candidate.
-    intent = latest["envelope"]["context"]["outline_intent"]
+    context = latest["envelope"]["context"]
+    intent = context["outline_intent"]
+    provenance = context.get("effective_provenance")
     prompt = agent._REVIEW_PROMPT + json.dumps(
         CurriculumReviewResponse.model_json_schema(),
         ensure_ascii=False,
@@ -694,7 +696,7 @@ def _curriculum_reviews(
         and not curriculum_review.compatible(state["review_cache"].get(c["id"], {}), c)
     ]
     if leaves:
-        _payload, request = agent.review_request(state, intent, leaves, prompt)
+        _payload, request = agent.review_request(state, intent, leaves, prompt, provenance)
         # Aggregate claim hashes depend on *real future leaf decisions*. Do not fabricate them.
         return [
             _review_row(scope="curriculum_leaf", claims=leaves, request=request),
@@ -713,7 +715,7 @@ def _curriculum_reviews(
     ]
     if not aggregates:
         return []
-    _payload, request = agent.review_request(state, intent, aggregates, prompt)
+    _payload, request = agent.review_request(state, intent, aggregates, prompt, provenance)
     return [_review_row(scope="curriculum_aggregate", claims=aggregates, request=request)]
 
 

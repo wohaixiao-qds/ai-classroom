@@ -25,7 +25,7 @@ def project_key(parent_task_id: str, node_id: str) -> str:
     return "outline-course-" + digest({"parent_task_id": parent_task_id, "node_id": node_id})[:24]
 
 
-def describe(task_id: str, policy_version: str = "hy4-autonomy-v1") -> dict[str, Any]:
+def describe(task_id: str, policy_version: str = "cost-control-v1") -> dict[str, Any]:
     if policy_version not in {"hy4-autonomy-v1", "cost-control-v1"}:
         raise store.HarnessValidationError("unsupported course resource policy")
     resources = COST_CONTROL if policy_version == "cost-control-v1" else HY4_AUTONOMY

@@ -619,7 +619,8 @@ def _revision_manifest(contract: LearningContract, contract_hash: str, *,
                        artifact_type: str = "course",
                        outline_intent: dict[str, Any] | None = None,
                        model_policy: dict[str, Any] | None = None,
-                       outline_course_handoff: dict[str, Any] | None = None) -> dict[str, Any]:
+                       outline_course_handoff: dict[str, Any] | None = None,
+                       outline_rerun: dict[str, Any] | None = None) -> dict[str, Any]:
     from app.core.call_budget import PREP_REVIEW_RETRY_POLICY, RESEARCH_FORMAT_POLICY
 
     if review_policy not in (None, PREP_REVIEW_RETRY_POLICY):
@@ -660,7 +661,10 @@ def _revision_manifest(contract: LearningContract, contract_hash: str, *,
             outline_intent).model_dump(mode="json")
         manifest["model_policy"] = OutlineModelPolicy.model_validate(
             model_policy).model_dump(mode="json")
-    elif artifact_type != "course" or outline_intent is not None:
+        if outline_rerun is not None:
+            manifest["outline_rerun"] = outline_rerun
+    elif (artifact_type != "course" or outline_intent is not None
+          or outline_rerun is not None):
         raise ValueError("course manifest cannot carry system outline identity")
     elif outline_course_handoff is not None:
         from app.core.harness_resources import COST_CONTROL, HY4_AUTONOMY, OUTLINE_MODEL_POLICY
@@ -740,6 +744,7 @@ def create_task(
     outline_intent: dict[str, Any] | None = None,
     model_policy: dict[str, Any] | None = None,
     outline_course_handoff: dict[str, Any] | None = None,
+    outline_rerun: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Create Task, first Revision and explicitly authorized BudgetRun atomically."""
     require_approved_contract(contract)
@@ -807,6 +812,12 @@ def create_task(
         if (artifact_type != "course" or model_policy != OUTLINE_MODEL_POLICY
                 or resource_policy not in (HY4_AUTONOMY, COST_CONTROL)):
             raise HarnessValidationError("outline course policy mismatch")
+    if outline_rerun is not None:
+        from app.core.harness_resources import OUTLINE_MODEL_POLICY
+
+        if (artifact_type != "system_outline" or model_policy != OUTLINE_MODEL_POLICY
+                or resource_policy != COST_CONTROL or outline_course_handoff is not None):
+            raise HarnessValidationError("outline rerun requires its explicit cost policy")
 
     contract_hash = contract_digest(contract)
     request = {
@@ -832,6 +843,8 @@ def create_task(
     if outline_course_handoff is not None:
         request["outline_course_handoff"] = outline_course_handoff
         request["model_policy"] = model_policy
+    if outline_rerun is not None:
+        request["outline_rerun"] = outline_rerun
     request_hash = digest(request)
     now = _now()
     with _Transaction() as connection:
@@ -851,6 +864,12 @@ def create_task(
             from app.services.outline_course import validate_creation
 
             validate_creation(connection, outline_course_handoff, project_key, contract_hash)
+        if outline_rerun is not None:
+            from app.services.outline_rerun import validate_creation as validate_rerun
+
+            assert outline_intent is not None
+            validate_rerun(connection, outline_rerun, project_key,
+                           _contract_payload(contract), outline_intent)
         task_id = uuid.uuid4().hex
         revision_id = uuid.uuid4().hex
         budget_run_id = uuid.uuid4().hex
@@ -860,7 +879,8 @@ def create_task(
             review_policy=PREP_REVIEW_RETRY_POLICY, research_format_policy=research_format_policy,
             resource_policy=resource_policy, execution_policy=execution_policy,
             artifact_type=artifact_type, outline_intent=outline_intent,
-            model_policy=model_policy, outline_course_handoff=outline_course_handoff)
+            model_policy=model_policy, outline_course_handoff=outline_course_handoff,
+            outline_rerun=outline_rerun)
         manifest_json = _json(manifest)
         authorization: dict[str, Any] = {
             "authorized_by": authorized_by,

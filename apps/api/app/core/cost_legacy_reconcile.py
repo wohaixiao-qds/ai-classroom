@@ -35,7 +35,7 @@ def _original(db: sqlite3.Connection, task_id: str, source_key: str) -> dict[str
     if not re.fullmatch(r"[0-9a-f]{64}", source_key):
         raise store.HarnessValidationError("exact legacy source key required")
     original = legacy._event_payload(db, "legacy-source:" + source_key)
-    if original is None or original["source"]["task_id"] != task_id:
+    if original is None or original["source"].get("task_id") != task_id:
         raise store.HarnessNotFound("imported legacy source not found for this Task")
     return original
 
@@ -74,8 +74,9 @@ def effective_sources(
                 payload["original_hash"] != digest(original)
                 or payload["receipt"]["after_hash"] != digest(state)
                 or any(
-                    state["source"].get(name) != original["source"][name]
-                    for name in ("source_key", "task_id", "budget_run_id", "kind", "original_id")
+                    state["source"].get(name) != original["source"].get(name)
+                    for name in ("source_key", "task_id", "budget_run_id", "kind", "original_id",
+                                 "source_kind", "scope_key", "session_id", "request_id")
                 )
             ):
                 raise store.HarnessValidationError("legacy correction lost original source binding")

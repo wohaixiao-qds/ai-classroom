@@ -480,6 +480,7 @@ class ActivityChannel:
     paused: int = 0
     thread: threading.Thread | None = None
     slice_seconds: float = 15.0
+    final_cumulative: int | None = None
 
     def _open(self) -> None:
         self.sequence += 1
@@ -506,7 +507,10 @@ class ActivityChannel:
         if self.request_id is not None:
             cost_store.activity_heartbeat(
                 self.request_id,
-                cumulative=max(0, int((time.perf_counter() - self.started) * 1_000_000)),
+                cumulative=(
+                    self.final_cumulative if self.final_cumulative is not None else
+                    max(0, int((time.perf_counter() - self.started) * 1_000_000))
+                ),
                 final=True,
             )
             self.request_id = None
@@ -750,7 +754,7 @@ class ActivityChannel:
         while not self.stop_event.wait(min(1.0, max(0.001, self.slice_seconds / 4))):
             interrupts: list[Callable[[], None]] = []
             with self.lock:
-                if self.paused or self.error or self.request_id is None:
+                if self.stop_event.is_set() or self.paused or self.error or self.request_id is None:
                     continue
                 try:
                     elapsed = time.perf_counter() - self.started
@@ -870,6 +874,36 @@ def active_work(
         finally:
             with channel.lock:
                 channel.interrupts.pop(key, None)
+
+
+@contextmanager
+def terminal_activity() -> Iterator[Callable[[sqlite3.Connection], None]]:
+    """Freeze final business activity in its content transaction, before its receipt.
+
+    Acquire the channel before SQLite, as heartbeat does. Keep the frozen evidence
+    until _close replays it after COMMIT: rollback must not erase real local work,
+    and a crash must leave either the committed final or the original unknown tail.
+    """
+    channel = _ACTIVITY.get()
+    if channel is None or channel.owner_thread != threading.get_ident():
+        raise RuntimeError("terminal activity requires this thread's active channel")
+    channel.stop_event.set()
+    with channel.lock:
+        channel.check()
+
+        def finalize(db: sqlite3.Connection) -> None:
+            if channel.request_id is None:
+                raise RuntimeError("terminal activity slice is already closed")
+            if channel.final_cumulative is None:
+                channel.final_cumulative = max(
+                    0, int((time.perf_counter() - channel.started) * 1_000_000)
+                )
+            cost_store.activity_heartbeat(
+                channel.request_id, cumulative=channel.final_cumulative,
+                final=True, connection=db,
+            )
+
+        yield finalize
 
 
 @contextmanager
