@@ -21,6 +21,7 @@ from app.core.call_budget import (
 )
 from app.core.config import settings
 from app.core.harness_resources import resource_policy
+from app.core.llm import effective_model
 from app.core.trace import digest
 from app.services.evidence_review import material_review_policy_binding
 from app.services.research_progress import CheckpointCommitError, MaterialProgress
@@ -51,8 +52,8 @@ def research_policy_hash() -> str:
         "version": "harness-research-checkpoint-v1",
         "sources": {name: hashlib.sha256((root / name).read_bytes()).hexdigest()
                     for name in _POLICY_SOURCES},
-        "model": settings.llm_model,
-        "review_model": settings.evidence_review_model or settings.llm_model,
+        "model": effective_model(),
+        "review_model": effective_model(settings.evidence_review_model),
         "endpoint_hash": digest(endpoint),
         "material_review": material_review_policy_binding(),
         "request_policy": {
@@ -83,7 +84,7 @@ def _format_semantics() -> dict[str, Any]:
     return {"author_prompt": digest(research._MATERIAL_PROMPT),
             "tools": digest(research.MATERIAL_TOOLS),
             "review_binding": material_review_policy_binding(),
-            "model": settings.llm_model, "max_turns": research.MAX_TURNS}
+            "model": effective_model(), "max_turns": research.MAX_TURNS}
 
 
 def record_research_format_compatibility(

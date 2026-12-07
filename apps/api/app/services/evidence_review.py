@@ -21,7 +21,7 @@ from app.core.call_budget import (
 )
 from app.core.config import settings
 from app.core.deadline import DeadlineExceeded, remaining_seconds
-from app.core.llm import classify_review_failure, get_llm_client
+from app.core.llm import classify_review_failure, effective_model, get_llm_client
 from app.core.prompts import parse_json_reply
 from app.core.trace import digest
 
@@ -72,7 +72,7 @@ def _review_request_policy() -> dict[str, Any]:
 
 def material_review_policy_binding() -> dict[str, str]:
     """Current model/prompt/rule identity for Research's point evidence review."""
-    model = settings.evidence_review_model or settings.llm_model
+    model = effective_model(settings.evidence_review_model)
     prompt_hash = digest(_MATERIAL_PROMPT)
     rules_hash = digest({
         "version": "research-material-review-v2-source-bound",
@@ -312,7 +312,7 @@ def _review_prompt(*, course_mode: bool, review_scope: str) -> str:
 def plan_review_policy_binding() -> dict[str, str]:
     """Current model and full prompt identity for planning semantic review."""
     return {
-        "reviewer": f"model:{settings.evidence_review_model or settings.llm_model}",
+        "reviewer": f"model:{effective_model(settings.evidence_review_model)}",
         "prompt_hash": digest(_review_prompt(course_mode=True, review_scope="plan")),
     }
 
@@ -419,7 +419,7 @@ def review_resource_requirements(
 ) -> dict[str, int]:
     """Project the next pass from actual cache/batch rules, with no writes or requests."""
     prompt = _review_prompt(course_mode=course_mode, review_scope=review_scope)
-    model = settings.evidence_review_model or settings.llm_model
+    model = effective_model(settings.evidence_review_model)
     base: dict[str, Any] = {"input_hash": digest(claims), "prompt_hash": digest(prompt),
             "reviewer": f"model:{model}"}
     policy_b = bool(budget and budget.review_policy == PREP_REVIEW_RETRY_POLICY)
@@ -464,7 +464,7 @@ def review_claims(
     """各批先首审,失败共享三次修复池;父账本限制跨恢复重试,规划保存完整输入。"""
     prompt = _review_prompt(course_mode=course_mode, review_scope=review_scope)
     verdicts = _VERDICTS | {"not_applicable"} if course_mode else _VERDICTS
-    model = settings.evidence_review_model or settings.llm_model
+    model = effective_model(settings.evidence_review_model)
     started = time.perf_counter()
     base: dict[str, Any] = {
         "reviewer": f"model:{model}",

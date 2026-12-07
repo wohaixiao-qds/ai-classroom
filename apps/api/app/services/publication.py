@@ -16,6 +16,7 @@ from app.core.call_budget import budgeted
 from app.core.config import settings
 from app.core.deadline import remaining_seconds
 from app.core.job_store import material_hash
+from app.core.llm import effective_model
 from app.core.trace import digest
 from app.services.csl_validator import validate_course
 from app.services.evidence import course_evidence_report, material_evidence, resolve_plan_evidence
@@ -857,7 +858,7 @@ def assert_publishable(
         block_items=items,
         goal_items=(reviews["goals"].get("items", [])
                     if isinstance(reviews["goals"].get("items"), list) else []),
-        expected_model_policy=str(settings.evidence_review_model or settings.llm_model),
+        expected_model_policy=str(effective_model(settings.evidence_review_model)),
     )
     immutable_report = False
     if isinstance(report, dict):
@@ -1153,7 +1154,7 @@ def _publication_receipt_bound(
     return (
         value.get("input_hash") == digest(claims)
         and value.get("prompt_hash") == digest(_review_prompt(course_mode=True, review_scope=scope))
-        and value.get("reviewer") == f"model:{settings.evidence_review_model or settings.llm_model}"
+        and value.get("reviewer") == f"model:{effective_model(settings.evidence_review_model)}"
     )
 
 
@@ -1567,7 +1568,7 @@ def _review_course_core(
         reviews=review_scopes,
         block_items=review.get("items", []),
         goal_items=goal_review.get("items", []),
-        model_policy=str(settings.evidence_review_model or settings.llm_model),
+        model_policy=str(effective_model(settings.evidence_review_model)),
     )
     if semantic_status == "passed" and not verify_semantic_review_record(
         semantic_review_record,
@@ -1579,7 +1580,7 @@ def _review_course_core(
         reviews=review_scopes,
         block_items=review.get("items", []),
         goal_items=goal_review.get("items", []),
-        expected_model_policy=str(settings.evidence_review_model or settings.llm_model),
+        expected_model_policy=str(effective_model(settings.evidence_review_model)),
     ):
         semantic_status = "failed"
         errors.append("语义审查缺少与当前候选绑定的输入或规则指纹")
@@ -1593,7 +1594,7 @@ def _review_course_core(
             reviews=review_scopes,
             block_items=review.get("items", []),
             goal_items=goal_review.get("items", []),
-            model_policy=str(settings.evidence_review_model or settings.llm_model),
+            model_policy=str(effective_model(settings.evidence_review_model)),
         )
     publication_status = "allowed" if (
         program_status == "passed" and semantic_status == "passed" and not errors

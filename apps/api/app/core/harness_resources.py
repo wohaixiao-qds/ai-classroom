@@ -4,6 +4,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from app.core.config import settings
+from app.core.harness_policy import current_manifest
 
 HY4_CALIBRATION: dict[str, str | int] = {
     "version": "hy4-calibration-v1",
@@ -37,6 +38,11 @@ OUTLINE_MODEL_POLICY: dict[str, str] = {
 
 
 def resource_policy() -> dict[str, str | int] | None:
+    manifest = current_manifest()
+    if (manifest and manifest.get("outline_course_handoff")
+            and manifest.get("model_policy") == OUTLINE_MODEL_POLICY
+            and manifest.get("resource_policy") == HY4_AUTONOMY):
+        return dict(HY4_AUTONOMY)
     if settings.harness_resource_policy == "legacy-v1":
         return None
     if settings.harness_resource_policy == "hy4-autonomy-v1":

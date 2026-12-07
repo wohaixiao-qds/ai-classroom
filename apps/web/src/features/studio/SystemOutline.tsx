@@ -1,13 +1,16 @@
 import { ArrowLeft, ArrowRight, ArrowUpRight, ChevronDown } from "lucide-react";
-import { useRef, useState, type ReactNode } from "react";
+import { useCallback, useRef, useState, type ReactNode } from "react";
 import { useFocusWorkspace } from "../../components/FocusWorkspace";
 import { Button } from "../../components/ui/button";
 import type { components } from "../../types/api.gen";
+import { OutlineCourse } from "./OutlineCourse";
+import { harnessStatusLabel } from "./harnessStatus";
 import { outlineMetadataLabel, outlineMetadataText } from "./outlineText";
 
 type View = components["schemas"]["OutlineCandidateView"];
 type Node = components["schemas"]["OutlineNode"];
 type ContractMapping = components["schemas"]["SystemOutlineContractMappingView"];
+type TaskDetail = components["schemas"]["HarnessTaskDetail"];
 
 function OutlineDisclosure({ title, children, className = "" }: { title: string; children: ReactNode; className?: string }) {
   const { active, enter } = useFocusWorkspace();
@@ -31,6 +34,11 @@ export function SystemOutline({ view, contractMapping, decisionStatus }: {
   const { active, enter } = useFocusWorkspace();
   const overview = active === null;
   const [selected, setSelected] = useState<string | null>(null);
+  const [courseProgress, setCourseProgress] = useState<{ parentTaskId: string; child: TaskDetail } | null>(null);
+  const onChildRead = useCallback((parentTaskId: string, child: TaskDetail) => {
+    setCourseProgress({ parentTaskId, child });
+  }, []);
+  const firstChild = courseProgress?.parentTaskId === contractMapping?.task_id ? courseProgress?.child : null;
   const reading = active?.id === "outline" && Boolean(outline?.nodes.some((node) => node.id === selected && node.title === active.title));
   const nodes = new Map(outline?.nodes.map((node) => [node.id, node]) ?? []);
   const courses = outline?.reading_order.map((id) => nodes.get(id)).filter((node): node is Node => node?.role === "course") ?? [];
@@ -46,11 +54,14 @@ export function SystemOutline({ view, contractMapping, decisionStatus }: {
     const sources = view.sources.filter((source) => node.source_ids.includes(String(source.entry_id)));
     const mapped = contractMapping?.contracts?.find((item) => item.node_id === node.id);
     const contract = mapped?.contract;
+    const generationStatus = node.id === courses[0]?.id && firstChild
+      ? firstChild.preview ? "正文候选已生成 · 可只读预览" : `正文生成 · ${harnessStatusLabel(firstChild.task.status)}`
+      : "课程规划 · 正文尚未生成";
     return <li key={node.id} className="min-w-0">
       <details open={reading && selected === node.id} className={node.role === "group" ? "studio-outline-group" : "studio-outline-row"}>
         <summary onClick={(event) => { event.preventDefault(); openNode(node, event.currentTarget); }}>
           {position !== undefined && <span className="studio-outline-number">{position + 1}</span>}
-          <span className="min-w-0"><strong>{node.title}</strong>{node.role !== "group" && <small hidden={overview}>课程规划 · 正文尚未生成</small>}</span>{overview ? <ArrowUpRight size={15} aria-hidden="true" /> : <ChevronDown size={15} aria-hidden="true" />}
+          <span className="min-w-0"><strong>{node.title}</strong>{node.role !== "group" && <small hidden={overview}>{generationStatus}</small>}</span>{overview ? <ArrowUpRight size={15} aria-hidden="true" /> : <ChevronDown size={15} aria-hidden="true" />}
         </summary>
         <div className="studio-outline-content space-y-4 text-sm leading-7 [overflow-wrap:anywhere]">
           <p><strong>本节学什么：</strong>{node.goal}</p>
@@ -73,6 +84,7 @@ export function SystemOutline({ view, contractMapping, decisionStatus }: {
             })}
           </div>)}</div></details>
           <details><summary className="min-h-11 cursor-pointer text-muted-foreground">目标关联与节点身份</summary><p>节点 {node.id}；深度 {node.depth}</p><p>{node.requirement_ids.join("；")}</p><p>这些是大纲输入；不表示学习者已掌握。</p></details>
+          {node.id === courses[0]?.id && decisionStatus === "confirmed" && contractMapping?.task_id && <OutlineCourse taskId={contractMapping.task_id} onChildRead={onChildRead} />}
           {node.role === "course" && <details className="rounded-lg border border-border p-3">
             <summary className="min-h-11 cursor-pointer font-medium">将交给单课的学习要求</summary>
             <div className="space-y-3 pt-2">
@@ -147,7 +159,7 @@ export function SystemOutline({ view, contractMapping, decisionStatus }: {
         <p>版本与条件：{outline.version_conditions.map(outlineMetadataText).join("；")}</p>
         {outline.known_gaps.length > 0 && <p className="text-warning">已知缺口：{outline.known_gaps.map(outlineMetadataText).join("；")}</p>}
       </OutlineDisclosure></div>
-      <p hidden={overview || reading} className="text-sm text-muted-foreground">{decisionStatus === "confirmed" ? "用户已确认此版本" : decisionStatus === "rejected" ? "旧版本已拒绝，修订版须重新审查和确认" : "用户尚未确认"} · 正文尚未生成。单课契约草案仅用于交接阅读，不会自动创建课程或写入学习记录。</p>
+      <p hidden={overview || reading} className="text-sm text-muted-foreground">{decisionStatus === "confirmed" ? "用户已确认此版本" : decisionStatus === "rejected" ? "旧版本已拒绝，修订版须重新审查和确认" : "用户尚未确认"} · 正文状态见各课生成进度。大纲确认不会自动创建课程或写入学习记录。</p>
     </> : <p className="text-sm text-muted-foreground">尚无已保存目录；真实候选保存后会在此显示。刷新、展开与轮询只读取现有成果。</p>}
     <Button hidden={!overview} type="button" variant="ghost" className="studio-outline-all" onClick={(event) => { setSelected(null); enter("outline", "学习大纲与进度", event.currentTarget); }}>{outline ? `查看完整目录 · 共 ${courses.length} 课` : "编排与运行详情"}<ArrowUpRight size={16} aria-hidden="true" /></Button>
     {(view.findings.length > 0 || view.issues.length > 0) && <button hidden={!overview} type="button" className="studio-outline-entry text-warning" onClick={(event) => { setSelected(null); enter("outline", "学习大纲与进度", event.currentTarget); }}>有 {view.findings.length} 项需修订问题{view.issues.length > 0 ? ` · ${view.issues.length} 条运行提示` : ""}<ArrowUpRight size={15} aria-hidden="true" /></button>}

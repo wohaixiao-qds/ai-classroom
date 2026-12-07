@@ -29,6 +29,7 @@ from app.schemas.jobs import (
     SystemOutlinePreviewDecisionResult,
     SystemOutlinePreviewView,
 )
+from app.schemas.outline_course import OutlineCourseAuthorization, OutlineCourseView
 from app.schemas.outline_harness import (
     CurriculumSnapshotView,
     OutlineChatConfirm,
@@ -41,7 +42,7 @@ from app.schemas.outline_harness import (
     OutlineTaskCreated,
 )
 from app.services import harness_api as service
-from app.services import harness_runtime, outline_intent
+from app.services import harness_runtime, outline_course, outline_intent
 
 router = APIRouter(prefix="/api/v1/harness", tags=["harness"])
 
@@ -216,3 +217,13 @@ def system_outline_preview_decision(
     task_id: str, request: SystemOutlinePreviewDecision,
 ) -> object:
     return _call(lambda: service.decide_system_outline_preview(task_id, request))
+
+
+@router.get("/tasks/{task_id}/outline-course", response_model=OutlineCourseView)
+def outline_course_read(task_id: str) -> object:
+    return _call(lambda: outline_course.describe(task_id))
+
+
+@router.post("/tasks/{task_id}/outline-course", response_model=OutlineCourseView)
+def outline_course_authorize(task_id: str, request: OutlineCourseAuthorization) -> object:
+    return _call(lambda: outline_course.authorize(task_id, request))

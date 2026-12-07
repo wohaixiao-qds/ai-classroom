@@ -1,6 +1,7 @@
 /** 生成中心：新建主题 → 生成任务 → 领域大纲 → 折叠待学清单。 */
 import { Sprout, SquarePen } from "lucide-react";
-import { useRef, useState } from "react";
+import { useCallback, useRef, useState } from "react";
+import { useNavigate, useSearchParams } from "react-router-dom";
 
 import { PageError, PageLoading } from "../../components/PageState";
 import { FocusRegion, FocusWorkspace } from "../../components/FocusWorkspace";
@@ -20,7 +21,14 @@ export function StudioPage() {
   const { cat, err } = useCatalog();
   const [notePickerOpen, setNotePickerOpen] = useState(false);
   const [focusJob, setFocusJob] = useState<StudioJobFocus | null>(null);
-  const [outlineTaskId, setOutlineTaskId] = useState<string | null>(null);
+  const [searchParams] = useSearchParams();
+  const navigate = useNavigate();
+  const outlineTaskId = searchParams.get("task");
+  const setOutlineTaskId = useCallback((taskId: string, restored = false) => {
+    // Restoring a chat must not override an explicitly linked course task.
+    if (restored && new URLSearchParams(window.location.search).has("task")) return;
+    void navigate(`/studio?task=${encodeURIComponent(taskId)}#harness-tasks`, { replace: restored });
+  }, [navigate]);
   const noteTrigger = useRef<HTMLButtonElement>(null);
 
   if (err && !cat) return <PageError message={`加载失败:${err}`} />;

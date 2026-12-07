@@ -13,6 +13,7 @@ from app.core.artifacts import atomic_json
 from app.core.call_budget import HarnessExecutionIdentity
 from app.core.config import settings
 from app.core.harness_resources import resource_policy
+from app.core.llm import effective_model
 from app.core.trace import digest
 from app.services.harness_research_checkpoint import _safe_path, checkpoint_source
 from app.services.research_progress import CheckpointCommitError
@@ -326,6 +327,11 @@ def section_resource_continuation(
     work: dict[str, Any], revision: dict[str, Any], latest: dict[str, Any] | None,
 ) -> dict[str, Any] | None:
     """Verify the explicit writing-time grant without rewriting accepted evidence."""
+    from app.services.section_final_continuation import load_continuation
+
+    final_feedback = load_continuation(work, revision, latest)
+    if final_feedback is not None:
+        return final_feedback
     author_root = (harness_store._ARTIFACT_ROOT / work["task_id"] / work["revision_id"]
                    / work["work_item_id"])
     author_paths = list(author_root.glob("section-author-continuation*.json"))
@@ -635,6 +641,16 @@ def effective_prep_state(
             return None
         state: dict[str, Any] = copy.deepcopy(original)
         if compatibility is not None:
+            if compatibility.get("kind") == "section_final_feedback_continuation":
+                origin = compatibility["from_checkpoints"][work["work_item_id"]]
+                if (latest and checkpoint_source(latest) == checkpoint_source(origin)
+                        and work["work_item_id"] in compatibility["targets"]):
+                    # No counters, allocations or grants change here. The
+                    # section projection checks resources and the exact new
+                    # counterexample; its normal owner commit consumes one grant.
+                    state["runtime"].update(
+                        halt_reason="", stop_code="", resume_policy="continue_checkpoint")
+                return state
             from app.agent.prep import _allocate_sections
 
             state["runtime"]["prep_seconds"] = float(compatibility["prep_seconds"])
@@ -678,20 +694,25 @@ def effective_prep_state(
     return state
 
 
-def plan_policy_hash() -> str:
+def plan_policy_sources() -> dict[str, str]:
     root = Path(__file__).resolve().parents[1]
-    return digest({
-        "version": "harness-plan-checkpoint-v1",
-        "sources": {name: hashlib.sha256((root / name).read_bytes()).hexdigest()
+    return {name: hashlib.sha256((root / name).read_bytes()).hexdigest()
                     for name in ("agent/prep.py", "services/publication.py",
                                  "services/evidence.py", "services/evidence_review.py",
                                  "services/harness_plan_checkpoint.py", "core/llm.py",
                                  "services/harness_section_review.py", "core/call_budget.py",
                                  "core/harness_resources.py",
+                                 "services/section_final_continuation.py",
                                  "services/harness_plan_feedback.py",
-                                 "schemas/harness_reports.py", "services/harness_reports.py")},
-        "model": settings.llm_model,
-        "review_model": settings.evidence_review_model or settings.llm_model,
+                                 "schemas/harness_reports.py", "services/harness_reports.py")}
+
+
+def plan_policy_hash() -> str:
+    return digest({
+        "version": "harness-plan-checkpoint-v1",
+        "sources": plan_policy_sources(),
+        "model": effective_model(),
+        "review_model": effective_model(settings.evidence_review_model),
         "endpoint_hash": digest(settings.llm_base_url),
         "resource_policy": resource_policy(),
     })

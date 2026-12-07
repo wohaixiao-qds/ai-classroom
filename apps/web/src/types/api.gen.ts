@@ -1115,6 +1115,24 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/harness/tasks/{task_id}/outline-course": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Outline Course Read */
+        get: operations["outline_course_read_api_v1_harness_tasks__task_id__outline_course_get"];
+        put?: never;
+        /** Outline Course Authorize */
+        post: operations["outline_course_authorize_api_v1_harness_tasks__task_id__outline_course_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/jobs/trust": {
         parameters: {
             query?: never;
@@ -3448,6 +3466,69 @@ export interface components {
             /** Prep Status */
             prep_status: string | null;
         };
+        /** OutlineCourseAuthorization */
+        OutlineCourseAuthorization: {
+            /** Expected Handoff Hash */
+            expected_handoff_hash: string;
+            /**
+             * Confirmed
+             * @constant
+             */
+            confirmed: true;
+            /** Confirmed By */
+            confirmed_by: string;
+            /** Reason */
+            reason: string;
+        };
+        /** OutlineCourseView */
+        OutlineCourseView: {
+            /** Parent Task Id */
+            parent_task_id: string;
+            /** Node Id */
+            node_id: string;
+            /** Title */
+            title: string;
+            /** Binding */
+            binding: {
+                [key: string]: unknown;
+            };
+            /** Handoff Hash */
+            handoff_hash: string;
+            /** Original Contract Hash */
+            original_contract_hash: string;
+            /** Contract Hash */
+            contract_hash: string;
+            contract: components["schemas"]["LearningContract"];
+            /** Authorized Changes */
+            authorized_changes: string[];
+            /** Model Policy */
+            model_policy: {
+                [key: string]: unknown;
+            };
+            /** Model Policy Hash */
+            model_policy_hash: string;
+            /** Resource Policy */
+            resource_policy: {
+                [key: string]: unknown;
+            };
+            /** Resource Policy Hash */
+            resource_policy_hash: string;
+            /** Child Task Id */
+            child_task_id?: string | null;
+            /** Child Status */
+            child_status?: string | null;
+            /**
+             * Created
+             * @default false
+             */
+            created: boolean;
+            /** Dispatch */
+            dispatch?: {
+                [key: string]: unknown;
+            } | null;
+            /** Dispatch Error */
+            dispatch_error?: string | null;
+        };
         /** OutlineDetail */
         OutlineDetail: {
             /** Topic */
@@ -3491,7 +3572,10 @@ export interface components {
             node_id: string | null;
             /** Requirement Id */
             requirement_id: string | null;
-            /** Field */
+            /**
+             * Field
+             * @description 当前大纲/节点字段，允许其点分子字段；不得定位只读研究上下文字段。
+             */
             field: string;
             /** Assertion */
             assertion: string;
@@ -6942,6 +7026,72 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SystemOutlinePreviewDecisionResult"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    outline_course_read_api_v1_harness_tasks__task_id__outline_course_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                task_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OutlineCourseView"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    outline_course_authorize_api_v1_harness_tasks__task_id__outline_course_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                task_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["OutlineCourseAuthorization"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OutlineCourseView"];
                 };
             };
             /** @description Validation Error */

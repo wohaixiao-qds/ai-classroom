@@ -21,6 +21,7 @@ from pathlib import PurePosixPath
 from typing import Any, Literal, cast
 
 from app.core.config import settings
+from app.core.harness_policy import task_policy
 from app.core.trace import digest
 from app.schemas.harness import (
     HarnessExecutionPolicy,
@@ -542,7 +543,8 @@ def _revision_manifest(contract: LearningContract, contract_hash: str, *,
                        execution_policy: dict[str, Any] | None = None,
                        artifact_type: str = "course",
                        outline_intent: dict[str, Any] | None = None,
-                       model_policy: dict[str, Any] | None = None) -> dict[str, Any]:
+                       model_policy: dict[str, Any] | None = None,
+                       outline_course_handoff: dict[str, Any] | None = None) -> dict[str, Any]:
     from app.core.call_budget import PREP_REVIEW_RETRY_POLICY, RESEARCH_FORMAT_POLICY
 
     if review_policy not in (None, PREP_REVIEW_RETRY_POLICY):
@@ -583,8 +585,17 @@ def _revision_manifest(contract: LearningContract, contract_hash: str, *,
             outline_intent).model_dump(mode="json")
         manifest["model_policy"] = OutlineModelPolicy.model_validate(
             model_policy).model_dump(mode="json")
-    elif artifact_type != "course" or outline_intent is not None or model_policy is not None:
+    elif artifact_type != "course" or outline_intent is not None:
         raise ValueError("course manifest cannot carry system outline identity")
+    elif outline_course_handoff is not None:
+        from app.core.harness_resources import HY4_AUTONOMY, OUTLINE_MODEL_POLICY
+
+        if model_policy != OUTLINE_MODEL_POLICY or resource_policy != HY4_AUTONOMY:
+            raise ValueError("outline course requires the frozen single-Hy4 policy")
+        manifest["model_policy"] = model_policy
+        manifest["outline_course_handoff"] = outline_course_handoff
+    elif model_policy is not None:
+        raise ValueError("course model policy requires an outline handoff")
     return manifest
 
 
@@ -650,6 +661,7 @@ def create_task(
     artifact_type: str = "course",
     outline_intent: dict[str, Any] | None = None,
     model_policy: dict[str, Any] | None = None,
+    outline_course_handoff: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Create Task, first Revision and explicitly authorized BudgetRun atomically."""
     require_approved_contract(contract)
@@ -701,8 +713,15 @@ def create_task(
             raise HarnessValidationError(
                 "system outline Task requires its four explicit work nodes"
             )
-    elif outline_intent is not None or model_policy is not None:
+    elif (outline_intent is not None
+          or (model_policy is not None and outline_course_handoff is None)):
         raise HarnessValidationError("course Task cannot carry system outline metadata")
+    if outline_course_handoff is not None:
+        from app.core.harness_resources import OUTLINE_MODEL_POLICY
+
+        if (artifact_type != "course" or model_policy != OUTLINE_MODEL_POLICY
+                or resource_policy != HY4_AUTONOMY):
+            raise HarnessValidationError("outline course policy mismatch")
 
     contract_hash = contract_digest(contract)
     request = {
@@ -725,6 +744,9 @@ def create_task(
         request["artifact_type"] = artifact_type
         request["outline_intent"] = outline_intent
         request["model_policy"] = model_policy
+    if outline_course_handoff is not None:
+        request["outline_course_handoff"] = outline_course_handoff
+        request["model_policy"] = model_policy
     request_hash = digest(request)
     now = _now()
     with _Transaction() as connection:
@@ -740,6 +762,10 @@ def create_task(
                 )
             return _record_task(connection, prior["task_id"]) | {"created": False}
 
+        if outline_course_handoff is not None:
+            from app.services.outline_course import validate_creation
+
+            validate_creation(connection, outline_course_handoff, project_key, contract_hash)
         task_id = uuid.uuid4().hex
         revision_id = uuid.uuid4().hex
         budget_run_id = uuid.uuid4().hex
@@ -749,7 +775,7 @@ def create_task(
             review_policy=PREP_REVIEW_RETRY_POLICY, research_format_policy=research_format_policy,
             resource_policy=resource_policy, execution_policy=execution_policy,
             artifact_type=artifact_type, outline_intent=outline_intent,
-            model_policy=model_policy)
+            model_policy=model_policy, outline_course_handoff=outline_course_handoff)
         manifest_json = _json(manifest)
         authorization: dict[str, Any] = {
             "authorized_by": authorized_by,
@@ -1053,6 +1079,9 @@ def create_revision(
         from app.core.call_budget import PREP_REVIEW_RETRY_POLICY
 
         current_manifest = json.loads(current["manifest_json"])
+        if current_manifest.get("outline_course_handoff"):
+            raise HarnessValidationError(
+                "outline course contract changes require a new explicit parent-bound authorization")
         manifest = _revision_manifest(contract, new_hash, review_policy=PREP_REVIEW_RETRY_POLICY,
             execution_policy=current_manifest.get("execution_policy"),
             artifact_type=current_manifest.get("artifact_type", "course"),
@@ -3180,6 +3209,7 @@ def list_budget_runs(task_id: str) -> list[dict[str, Any]]:
         return [_budget_record(row) for row in rows]
 
 
+@task_policy
 def read_preview_candidate(task_id: str) -> tuple[dict[str, Any], bytes]:
     """Read the exact working candidate, separately from the confirmed course.
 
@@ -3286,7 +3316,8 @@ def _read_active_preview_candidate(
                     execution_policy=manifest.get("execution_policy"),
                     artifact_type=manifest.get("artifact_type", "course"),
                     outline_intent=manifest.get("outline_intent"),
-                    model_policy=manifest.get("model_policy"))
+                    model_policy=manifest.get("model_policy"),
+                    outline_course_handoff=manifest.get("outline_course_handoff"))
                 or contract.contract_id != task["contract_id"]
                 or revision["status"] not in ("current", "superseded")):
             raise ValueError("active Revision manifest changed")

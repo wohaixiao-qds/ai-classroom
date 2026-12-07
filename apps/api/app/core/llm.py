@@ -38,6 +38,7 @@ from app.core.call_budget import (
 )
 from app.core.config import settings
 from app.core.deadline import DeadlineExceeded, call_before_deadline, remaining_seconds
+from app.core.harness_policy import current_manifest
 from app.core.trace import digest
 
 # 模块级单例:避免每次调用新建连接;key 切换时置 None 触发重建
@@ -343,7 +344,8 @@ class _ObservedMessages:
 
     def _messages(self) -> Any:
         global _primary_client
-        if self._primary_only:
+        harness = current_harness_context()
+        if self._primary_only or bool(harness and harness.model_policy):
             if _primary_client is None:
                 _primary_client = _build(primary_only=True)
             return _primary_client.with_options(**{**self._options, "max_retries": 0}).messages
@@ -548,4 +550,8 @@ def effective_model(default: str | None = None) -> str:
         model = harness.model_policy.get("model")
         if isinstance(model, str) and model:
             return model
+    manifest = current_manifest()
+    policy = manifest.get("model_policy") if manifest else None
+    if isinstance(policy, dict) and isinstance(policy.get("model"), str):
+        return str(policy["model"])
     return default or settings.llm_model

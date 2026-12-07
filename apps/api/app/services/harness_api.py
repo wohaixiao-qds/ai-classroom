@@ -12,6 +12,7 @@ from typing import Any
 
 from app.core import harness_store as store
 from app.core.config import settings
+from app.core.harness_policy import task_policy
 from app.core.harness_resources import HY4_AUTONOMY, OUTLINE_MODEL_POLICY
 from app.core.harness_sources import FixedSourcesError
 from app.core.trace import digest
@@ -373,6 +374,7 @@ def _autonomy_view(snapshot: dict[str, Any]) -> dict[str, Any] | None:
             "last_decisions": list(dict.fromkeys(decisions)), "reserve_estimated": True}
 
 
+@task_policy
 def detail_task(task_id: str) -> dict[str, Any]:
     snapshot = store.get_runtime_snapshot(task_id)
     task = snapshot["task"]
@@ -404,7 +406,8 @@ def detail_task(task_id: str) -> dict[str, Any]:
         capabilities.append("new_budget")
     delivered = (task["status"] == "delivered"
                  and task["active_revision_id"] == task["current_revision_id"])
-    if artifact_type == "course" and (delivered or (task["status"] not in {"cancelled", "failed"}
+    if (artifact_type == "course" and not manifest.get("outline_course_handoff")) and (
+            delivered or (task["status"] not in {"cancelled", "failed"}
             and plan["status"] != "inspect_required"
             and not any(row["decision"] == "inspect" for row in plan["work_items"]))):
         capabilities.append("new_revision")
@@ -464,7 +467,7 @@ def detail_task(task_id: str) -> dict[str, Any]:
                     and system_outline_preview_view["status"] == "confirmed"):
                 stop_code = "outline_confirmed_handoff_not_implemented"
                 next_step = ("大纲已确认，本期确认阶段完成；此精确版本的决定已持久保存。"
-                             "逐课创建尚未开放，不会自动派发、生成正文或发布课程。")
+                             "可在目录第一课核对学习要求并独立授权生成；大纲确认不会自动出课或发布。")
             elif system_outline_preview_view is not None:
                 stop_code = "outline_preview_ready"
                 next_step = ("目录独立审查与单课契约映射已完成；可阅读精确版本摘要，"
@@ -574,6 +577,7 @@ def _plan(task_id: str, request: HarnessPlanRequest | HarnessRevisionRequest) ->
     return request.plan.model_dump(mode="json")
 
 
+@task_policy
 def continue_task(task_id: str, request: HarnessPlanRequest) -> dict[str, Any]:
     plan = _plan(task_id, request)
     snapshot = store.get_runtime_snapshot(task_id)
@@ -599,6 +603,9 @@ def continue_task(task_id: str, request: HarnessPlanRequest) -> dict[str, Any]:
                                         if row["status"] == "confirmed"],
                       "learning_contract": {key: value for key, value in contract.items()
                                             if key != "approval"}}}
+    if manifest.get("outline_course_handoff"):
+        inputs["context"]["outline_course_handoff"] = manifest["outline_course_handoff"]
+        inputs["context"]["parent_sources_are_reference_only"] = True
     result = executor.start_harness_step(plan, idempotency_key=request.idempotency_key,
                                         research_inputs=inputs,
                                         run_to_preview=True)

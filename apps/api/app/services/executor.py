@@ -13,6 +13,7 @@ import re
 import signal
 import subprocess
 import sys
+import traceback
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -57,8 +58,18 @@ def start_harness_step(
     request_key = hashlib.sha256(json.dumps({"request_key": idempotency_key,
         "research_inputs": research_inputs, "run_to_preview": run_to_preview},
         sort_keys=True, ensure_ascii=False, allow_nan=False).encode()).hexdigest()
-    execution = runtime.start_planned_attempt(plan, work["work_item_id"],
-        idempotency_key=f"worker:{request_key}", ledger_root=root, defer_pid_registration=True)
+    try:
+        execution = runtime.start_planned_attempt(plan, work["work_item_id"],
+            idempotency_key=f"worker:{request_key}", ledger_root=root, defer_pid_registration=True)
+    except Exception as error:
+        # A pre-claim failure has no Attempt log yet. Keep its traceback, but
+        # never log the request payload or the owner's write capability.
+        try:
+            with (data_root / "harness-dispatch-errors.log").open("a") as log:
+                traceback.print_exception(error, file=log)
+        except OSError:
+            pass
+        raise
     if isinstance(execution, runtime.ExistingAttempt):
         return {"created": False, "attempt": execution.attempt}
     identity = execution.identity
@@ -100,7 +111,7 @@ def start_harness_step(
         proc.stdin.close()
         return {"created": True, "attempt": harness_store.get_attempt_by_idempotency_key(
             identity.task_id, execution.attempt["idempotency_key"]), "log_path": str(log_path)}
-    except BaseException:
+    except BaseException as error:
         if proc is not None:
             if proc.stdin is not None:
                 try:
@@ -110,6 +121,13 @@ def start_harness_step(
             if proc.poll() is None:
                 proc.terminate()
             proc.wait(timeout=5)
+        # Launch failures occur before the child can write its own traceback.
+        # Record the exception without the handoff payload or owner capability.
+        try:
+            with log_path.open("a") as log:
+                traceback.print_exception(error, file=log)
+        except OSError:
+            pass  # Diagnostic I/O must not prevent the existing settlement.
         if not go_started:
             # Nothing received execution authority, so no request reservation can
             # exist. An ambiguous pipe failure after GO remains inspectable.

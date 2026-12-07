@@ -58,7 +58,7 @@ from app.core.harness_resources import (
 )
 from app.core.job_progress import emit_progress
 from app.core.job_store import material_hash
-from app.core.llm import describe_call_error, get_llm_client
+from app.core.llm import describe_call_error, effective_model, get_llm_client
 from app.core.prep_state import POLICIES, migrate_stop, save_state, stop, unverified_material_gap
 from app.core.prompts import (
     DEV_LANDING_RULE,
@@ -86,8 +86,12 @@ PLAN_EXTENSION_SECONDS = 240
 MAX_PLAN_REPAIR_TURNS = 3
 MAX_INIT_TURNS = 2
 EXTRA_SECTION_WRITES = 4
-_RESOURCES = resource_policy()
-MAX_PREP_SECONDS = int(_RESOURCES["prep_seconds"]) if _RESOURCES else 1800
+MAX_PREP_SECONDS = 1800  # Legacy callers; task execution reads its scoped policy below.
+
+
+def _prep_seconds() -> int:
+    resources = resource_policy()
+    return int(resources["prep_seconds"]) if resources else MAX_PREP_SECONDS
 MAX_CALL_FAILURES = 2
 MAX_TRANSPORT_RETRIES = 1
 MAX_PLAN_LOOKUPS = 2
@@ -390,7 +394,7 @@ def _allocate_sections(plan: list[dict[str, Any]], available_seconds: float | No
         budgets[section["id"]] = {
             "complexity": level, "writes": MAX_SECTION_WRITES, "turns": MAX_SECTION_WRITES + 2,
             "max_tokens": {"basic": 16384, "intermediate": 20480, "complex": 24576}[level],
-            "seconds": math.floor((MAX_PREP_SECONDS * 0.75 if available_seconds is None
+            "seconds": math.floor((_prep_seconds() * 0.75 if available_seconds is None
                                   else max(0, available_seconds)) * weights[section["id"]]
                                   / sum(weights.values())),
         }
@@ -419,7 +423,7 @@ def _section_budget(state: dict[str, Any], sid: str) -> dict[str, Any]:
     value = dict(state["section_budgets"].get(sid, {
         "complexity": "basic", "writes": MAX_SECTION_WRITES,
         "turns": MAX_SECTION_WRITES + 2, "max_tokens": 16384,
-        "seconds": MAX_PREP_SECONDS * 0.75,
+        "seconds": _prep_seconds() * 0.75,
     }))
     for grant in state.get("autonomy", {}).get("section_grants", {}).get(sid, []):
         value["writes"] += 1
@@ -649,7 +653,7 @@ def _restore_runtime(state: dict[str, Any], saved: dict[str, Any]) -> None:
     if "autonomy" not in runtime:
         state["autonomy"] = {}
     autonomy = state["autonomy"]
-    if autonomy and (autonomy.get("policy") != _RESOURCES
+    if autonomy and (autonomy.get("policy") != resource_policy()
                      or autonomy["policy"].get("version") != "hy4-autonomy-v1"
                      or not isinstance(autonomy.get("section_reviews"), dict)
                      or not isinstance(autonomy.get("section_grants"), dict)):
@@ -1199,6 +1203,8 @@ def _make_tools(
     section_course: dict[str, Any] | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, Any], dict[str, Any]]:
     groups = material_groups or []
+    resources = resource_policy()
+    prep_seconds = _prep_seconds()
     state: dict[str, Any] = {
         "course_id": None, "plan": None, "plan_reviews": 0, "plan_revision": 0,
         "plan_review": {}, "plan_errors": [], "plan_history": [], "write_attempts": {},
@@ -1212,14 +1218,14 @@ def _make_tools(
         "planning_draft": {}, "plan_lookups": 0, "transport_retries": {},
         "schema_version": 2, "phase": "planning", "stop_code": "",
         "resume_policy": "continue_checkpoint", "protocol_retries": {},
-        "allocation_seconds": float(MAX_PREP_SECONDS * 0.75),
-        "prep_seconds": float(MAX_PREP_SECONDS),
+        "allocation_seconds": float(prep_seconds * 0.75),
+        "prep_seconds": float(prep_seconds),
         "planning_lookup_ids": [],
-        "planning_policy": _planning_policy(version=2 if _RESOURCES and
-            _RESOURCES["version"] == "hy4-autonomy-v1" and on_checkpoint is not None else 1),
-        "autonomy": ({"policy": dict(_RESOURCES), "section_reviews": {},
+        "planning_policy": _planning_policy(version=2 if resources and
+            resources["version"] == "hy4-autonomy-v1" and on_checkpoint is not None else 1),
+        "autonomy": ({"policy": dict(resources), "section_reviews": {},
                       "section_grants": {}, "decision": {}}
-                     if _RESOURCES and _RESOURCES["version"] == "hy4-autonomy-v1"
+                     if resources and resources["version"] == "hy4-autonomy-v1"
                      and on_checkpoint is not None else {}),
         "frozen_evidence_ids": [item["id"] for item in evidence_items or []],
     }
@@ -2365,7 +2371,7 @@ def _prep_author_request(
                    "保留证据和必要考核,不得降低质量标准。"}]
                   if failures and failures[-1]["call"] == state["stage_calls"].get(stage, 0)
                   else [])
-    return ({"model": settings.llm_model, "max_tokens": max_tokens,
+    return ({"model": effective_model(), "max_tokens": max_tokens,
              "messages": copy.deepcopy(messages + retry_hint), "tools": selected,
              "tool_choice": {"type": "any"}}, messages)
 

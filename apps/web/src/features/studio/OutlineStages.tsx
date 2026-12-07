@@ -48,6 +48,6 @@ export function OutlineStages({ detail, compact = false }: { detail: Detail; com
       ? `${detail.outline_contract_mapping?.contracts?.length ?? 0} 个可出课节点的单课契约草案已通过字段校验。${decision === "confirmed" ? "你的版本确认已保存。" : "请在下方用户审阅入口阅读并作出决定。"}`
       : "单课契约映射仍在等待，用户确认暂不可用。"}</p>}
     {(blocked || detail.reconcile_attempt) && <p role="status" className="studio-stage-warning">{compact ? <>{detail.reconcile_attempt ? "执行结果待核对。" : "存在待处理的问题。"}<a href="#studio-run-records" className="ml-2 text-primary underline underline-offset-4">查看运行记录详情</a></> : detail.next_step}</p>}
-    <div className="studio-next-stage"><FileText size={18} aria-hidden="true" /><div><strong>章节生成</strong>{!compact && <p>本期交付大纲与单课要求，逐课生成入口尚未开放。</p>}</div><button type="button" disabled><LockKeyhole size={14} aria-hidden="true" />尚未开放</button></div>
+    <div className="studio-next-stage"><FileText size={18} aria-hidden="true" /><div><strong>章节生成</strong>{!compact && <p>{decision === "confirmed" && mappingComplete ? "展开完整目录的第一课，核对学习要求后可独立生成正文候选；后续课程尚未开放。" : "先完成大纲审阅确认，再核对第一课学习要求。"}</p>}</div>{decision === "confirmed" && mappingComplete ? <span className="text-sm text-primary">第一课可核对</span> : <button type="button" disabled><LockKeyhole size={14} aria-hidden="true" />等待大纲确认</button>}</div>
   </section>;
 }

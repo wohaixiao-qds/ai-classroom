@@ -15,6 +15,7 @@ from app.core.call_budget import budgeted
 from app.core.config import settings
 from app.core.deadline import remaining_seconds
 from app.core.job_store import material_hash
+from app.core.llm import effective_model
 from app.core.trace import digest
 from app.services import evidence_review
 from app.services.csl_validator import validate_course
@@ -51,7 +52,7 @@ def section_review_policy_binding() -> dict[str, str]:
     """Reuse the current course block prompt, model and explicit section admission rules."""
     prompt_hash = digest(evidence_review._review_prompt(course_mode=True, review_scope="block"))
     return {
-        "reviewer": f"model:{settings.evidence_review_model or settings.llm_model}",
+        "reviewer": f"model:{effective_model(settings.evidence_review_model)}",
         "prompt_hash": prompt_hash,
         "rules_hash": digest({"version": "harness-section-review-v1", "prompt_hash": prompt_hash,
                               "response_contract": "exact-block-ids-supported-or-exemplary-v1"}),
@@ -256,22 +257,39 @@ def _section_autonomy(state: dict[str, Any], inputs: dict[str, Any],
     scope = (task["task_id"], inputs["snapshot"]["revision"]["revision_id"])
     budget = CallBudget(prep_local_budget_path(scope), harness_scope=scope,
         review_policy=inputs["snapshot"]["revision"]["manifest"].get("prep_review_retry_policy"))
-    available = {**budget.remaining(), **shared_capacity(ledger)}
+    # The complete final-review estimate replaces the fixed local reserve; it
+    # does not get charged on top of a balance that already deducted it.
+    available = {**budget.remaining(final=True), **shared_capacity(ledger)}
     available["seconds"] = min(available["seconds"],
         runtime["prep_seconds"] - runtime["elapsed_s"])
     plan = inputs["plan"]
-    pending = sum(item["kind"] == "section" and item["status"] != "accepted"
-                  and item["work_item_id"] != work["work_item_id"]
-                  for item in inputs["snapshot"]["work_items"])
+    from app.services.section_final_continuation import (
+        final_feedback_alternative,
+        pending_final_sections,
+    )
+
+    pending_ids = {item["work_item_id"] for item in inputs["snapshot"]["work_items"]
+                   if item["kind"] == "section" and item["status"] != "accepted"}
+    pending_ids.update(pending_final_sections(inputs, work))
+    pending_ids.discard(work["work_item_id"])
+    pending = len(pending_ids)
     blocks = len(rejected["blocks"])
-    reserve = downstream_reserve(len(plan), pending_sections=pending,
+    downstream = downstream_reserve(len(plan), pending_sections=pending,
         block_count=blocks * len(plan), ledger=ledger)
+    final = downstream_reserve(len(plan), pending_sections=0,
+        block_count=blocks * len(plan), ledger=ledger)
+    limits = budget.snapshot()["limits"]
+    fixed = {"logical_calls": limits["final_calls"], "attempts": limits["final_attempts"],
+             "token_units": limits["final_token_units"]}
+    reserve = {key: value - final[key] + max(final[key], fixed.get(key, 0))
+               for key, value in downstream.items()}
     calls = 1 + blocks
     required = {"logical_calls": calls, "attempts": calls + 1,
                 "model_attempts": calls + 1, "token_units": calls * 49152,
                 "seconds": max(240, 90 + 30 * blocks)}
     decision = continuation_decision(history, available=available,
-        required=required, reserve=reserve)
+        required=required, reserve=reserve,
+        alternative_evidence=final_feedback_alternative(state, inputs, work))
     autonomy["decision"] = decision
     grants = autonomy["section_grants"].setdefault(sid, [])
     if grants and grants[-1]["candidate_hash"] == candidate_hash:

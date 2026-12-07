@@ -32,8 +32,10 @@ from app.core.call_budget import (
     prep_local_budget_path,
 )
 from app.core.config import settings
+from app.core.harness_policy import task_policy
 from app.core.harness_resources import resource_policy, shared_capacity
 from app.core.harness_sources import FixedSourcesError, source_access, validate_execution_policy
+from app.core.llm import effective_model
 from app.core.trace import digest
 from app.schemas.harness import LearningContract, contract_digest, require_approved_contract
 from app.schemas.outline_harness import OutlineIntent, OutlineModelPolicy
@@ -375,6 +377,7 @@ def start_approved_harness_task(
     outline_intent: dict[str, Any] | None = None,
     model_policy: dict[str, Any] | None = None,
     resource_policy_override: dict[str, Any] | None = None,
+    outline_course_handoff: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Atomically scaffold a new Task from a user-approved contract; never launch a worker."""
     resources = (resource_policy() if resource_policy_override is None
@@ -394,8 +397,15 @@ def start_approved_harness_task(
             raise RecoveryPlanError(
                 "system outline requires the explicitly authorized Hy4 autonomy policy"
             )
-    elif artifact_type != "course" or outline_intent is not None or model_policy is not None:
+    elif artifact_type != "course" or outline_intent is not None:
         raise RecoveryPlanError("unsupported Task artifact type")
+    elif outline_course_handoff is not None:
+        from app.core.harness_resources import HY4_AUTONOMY, OUTLINE_MODEL_POLICY
+
+        if resources != HY4_AUTONOMY or model_policy != OUTLINE_MODEL_POLICY:
+            raise RecoveryPlanError("outline course requires its explicit single-Hy4 policy")
+    elif model_policy is not None:
+        raise RecoveryPlanError("course model policy requires an outline handoff")
     controls = validate_execution_policy(execution_policy)
     try:
         require_approved_contract(contract)
@@ -416,6 +426,7 @@ def start_approved_harness_task(
         artifact_type=artifact_type,
         outline_intent=outline_intent,
         model_policy=model_policy,
+        outline_course_handoff=outline_course_handoff,
         active_time_limit_seconds=int(resources["active_seconds"]) if resources else 2700,
     )
     snapshot = harness_store.get_runtime_snapshot(str(task["task_id"]))
@@ -1170,7 +1181,7 @@ def _accepted_course(
 
 
 def _final_inputs(execution: HarnessExecution) -> tuple[dict[str, Any], dict[str, Any], float]:
-    from app.agent.prep import MAX_PREP_SECONDS
+    from app.agent.prep import _prep_seconds
 
     inputs = _prep_inputs(execution)
     prep_work_ids = {item["work_item_id"] for item in inputs["snapshot"]["work_items"]
@@ -1181,7 +1192,7 @@ def _final_inputs(execution: HarnessExecution) -> tuple[dict[str, Any], dict[str
     resource = section_resource_continuation(
         {**inputs["work"], "task_id": execution.identity.task_id},
         inputs["snapshot"]["revision"], None)
-    prep_seconds = resource["prep_seconds"] if resource else MAX_PREP_SECONDS
+    prep_seconds = resource["prep_seconds"] if resource else _prep_seconds()
     remaining = min(prep_seconds - spent, execution.ledger.remaining_seconds())
     if remaining <= 0:
         raise RecoveryPlanError("Final review has no remaining active time")
@@ -1234,7 +1245,7 @@ def _final_review_previous(
         return value
     work = inputs["by_key"]["review:final"]
     claims = _final_claims(inputs, course)
-    base = {"reviewer": f"model:{settings.evidence_review_model or settings.llm_model}",
+    base = {"reviewer": f"model:{effective_model(settings.evidence_review_model)}",
             "prompt_hash": digest(_review_prompt(course_mode=True, review_scope="block")),
             "retry_policy": PREP_REVIEW_RETRY_POLICY,
             "review_work_item_id": work["work_item_id"], "input_hash": digest(claims)}
@@ -1774,6 +1785,13 @@ def _contract_is_valid(task: dict[str, Any], revision: dict[str, Any]) -> bool:
             OutlineIntent.model_validate(manifest.get("outline_intent"))
             OutlineModelPolicy.model_validate(manifest.get("model_policy"))
         elif artifact_type != "course":
+            return False
+        elif manifest.get("outline_course_handoff"):
+            from app.core.harness_resources import HY4_AUTONOMY, OUTLINE_MODEL_POLICY
+            if (manifest.get("resource_policy") != HY4_AUTONOMY
+                    or manifest.get("model_policy") != OUTLINE_MODEL_POLICY):
+                return False
+        elif manifest.get("model_policy") is not None:
             return False
         return (
             contract.contract_id == task.get("contract_id")
@@ -2429,6 +2447,7 @@ def build_recovery_plan(
     return {**payload, "plan_hash": digest(payload)}
 
 
+@task_policy
 def preview_recovery_plan(
     task_id: str, *, ledger_root: Path | None = None,
 ) -> dict[str, Any]:
@@ -2679,6 +2698,7 @@ class HarnessExecution:
         )
 
 
+@task_policy
 def start_planned_attempt(
     plan: dict[str, Any],
     work_item_id: str,
@@ -2999,12 +3019,14 @@ def _execute_harness_step(
     return settled
 
 
+@task_policy
 def run_attached_harness_step(payload: dict[str, Any], *, ledger_root: Path) -> dict[str, Any]:
     """Execute one finite kind branch using the existing independent loops."""
     execution = attach_harness_execution(payload, pid=os.getpid(), ledger_root=ledger_root)
     return _execute_harness_step(execution, payload["research_inputs"])
 
 
+@task_policy
 def run_attached_harness_chain(payload: dict[str, Any], *, ledger_root: Path) -> dict[str, Any]:
     """Advance the deterministic DAG until preview or a global stop, never retry a stop."""
     execution = attach_harness_execution(payload, pid=os.getpid(), ledger_root=ledger_root)

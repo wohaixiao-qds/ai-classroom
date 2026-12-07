@@ -1,3 +1,4 @@
+import { harnessStatusLabel } from "./harnessStatus";
 import { ArrowUpRight, BookOpen, FileCheck2, ListChecks, Play, Plus, RefreshCw, ShieldCheck } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
@@ -26,10 +27,6 @@ type OutlinePreview = components["schemas"]["SystemOutlinePreviewView"];
 type Plan = components["schemas"]["HarnessRecoveryPlan"];
 type Confirmation = Omit<components["schemas"]["HarnessTaskCreate"], "project_key">;
 
-const STATUS: Record<string, string> = {
-  ready: "待开始", running: "执行中", blocked: "等待处理", awaiting_contract: "待确认契约",
-  awaiting_user: "等待用户处理", ready_to_preview: "候选待预览", delivered: "已确认交付", cancelled: "已取消", failed: "已停止",
-};
 const WORK: Record<string, string> = { research: "调研与材料", plan: "课程规划", section: "小节正文", review: "审查", final_review: "整课终审", publication_preview: "候选预览" };
 const WORK_STATUS: Record<string, string> = { pending: "待执行", running: "执行中", candidate_saved: "候选已保存", awaiting_review: "候选待审", accepted: "成果已接受", needs_revision: "候选需修订", retry_wait: "等待接续", blocked: "阻塞", invalidated: "已失效" };
 const DECISION: Record<string, string> = { reuse: "复用已接受成果", review_only: "仅补审候选", revise: "首稿、接续或受限修订", blocked: "暂不可执行", inspect: "需检查完整性" };
@@ -54,7 +51,7 @@ function taskStatusLabel(task: Summary) {
     if (task.outline_decision_status === "confirmed") return "大纲已确认";
     if (task.outline_decision_status === "rejected") return "大纲待修订";
   }
-  return STATUS[task.status] || task.status;
+  return harnessStatusLabel(task.status);
 }
 
 function TaskResult({ children }: { children: ReactNode }) {
@@ -288,7 +285,7 @@ function TaskDetail({ taskId, onChanged, onDetail, focusRequested, onFocused }: 
     {task.artifact_type === "system_outline" && <div hidden={active === null}><OutlineStages detail={detail} /></div>}
     {task.artifact_type === "system_outline" && outlinePreview && <section hidden={!reviewing} aria-label="系统课程大纲审阅确认" className="studio-review-detail mb-5 space-y-3 rounded-xl border border-primary/30 bg-primary/5 p-4">
       <Button type="button" variant="ghost" onClick={() => enter("outline", "学习大纲与进度")}>查看全部目录</Button>
-      <div className="flex flex-wrap items-start justify-between gap-3"><div><h3 className="flex items-center gap-2 text-base font-semibold"><ShieldCheck size={17} aria-hidden="true" />用户审阅入口</h3><p className="mt-1 text-sm leading-6 text-muted-foreground">{outlinePreview.status === "rejected" ? "该旧版本的拒绝与具名意见已保存，修订版须重新审查和确认。" : outlinePreview.status === "confirmed" ? "本期大纲确认阶段已完成。逐课创建与生成尚未开放，当前未生成课程正文。" : "当前版本已通过独立审查和单课契约映射。确认只记录大纲版本，不发布课程、不生成正文。"}</p></div><Badge variant={outlinePreview.status === "ready" ? "secondary" : outlinePreview.status === "confirmed" ? "success" : "warning"}>{outlinePreview.status === "ready" ? "等待用户决定" : outlinePreview.status === "confirmed" ? "用户已确认" : "已拒绝"}</Badge></div>
+      <div className="flex flex-wrap items-start justify-between gap-3"><div><h3 className="flex items-center gap-2 text-base font-semibold"><ShieldCheck size={17} aria-hidden="true" />用户审阅入口</h3><p className="mt-1 text-sm leading-6 text-muted-foreground">{outlinePreview.status === "rejected" ? "该旧版本的拒绝与具名意见已保存，修订版须重新审查和确认。" : outlinePreview.status === "confirmed" ? "大纲确认阶段已完成。可在目录第一课核对学习要求并单独授权生成；其他课程不会自动创建。" : "当前版本已通过独立审查和单课契约映射。确认只记录大纲版本，不发布课程、不生成正文。"}</p></div><Badge variant={outlinePreview.status === "ready" ? "secondary" : outlinePreview.status === "confirmed" ? "success" : "warning"}>{outlinePreview.status === "ready" ? "等待用户决定" : outlinePreview.status === "confirmed" ? "用户已确认" : "已拒绝"}</Badge></div>
       <dl className="grid gap-2 text-xs text-muted-foreground sm:grid-cols-2"><div><dt>大纲版本</dt><dd className="break-all font-mono">{outlinePreview.outline_hash}</dd></div><div><dt>审查报告</dt><dd className="break-all font-mono">{outlinePreview.review_report_hash}</dd></div><div><dt>契约映射</dt><dd className="break-all font-mono">{outlinePreview.contract_mapping_hash}</dd></div><div><dt>预览指纹</dt><dd className="break-all font-mono">{outlinePreview.preview_hash}</dd></div></dl>
       {outlinePreview.status === "ready" && <div className="flex flex-wrap gap-2"><Button className="min-h-11" disabled={busy !== null || !has("outline_decision")} onClick={() => openOutlineDecision("confirmed")}>确认此大纲版本</Button><Button variant="outline" className="min-h-11" disabled={busy !== null || !has("outline_decision")} onClick={() => openOutlineDecision("rejected")}>拒绝并提出具名意见</Button></div>}
       {decisionRecord}
@@ -468,6 +465,7 @@ export function HarnessTasks({ focusTaskId, intentPanel }: { focusTaskId?: strin
     queueMicrotask(() => {
       if (controller.signal.aborted) return;
       setSelected(focusTaskId);
+      setPendingTaskFocus(focusTaskId);
       void load(controller.signal);
     });
     return () => controller.abort();
