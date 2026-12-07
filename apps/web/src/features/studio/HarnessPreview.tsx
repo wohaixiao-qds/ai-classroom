@@ -102,6 +102,14 @@ export function HarnessPreview({ taskId, preview, onClose, onDecision, readOnly 
     return () => controller.abort();
   }, [taskId, preview.candidate_hash, preview.revision_id, reload]);
 
+  // Deep-link targets appear only after the exact candidate bytes have loaded.
+  useEffect(() => {
+    if (!embedded || !course) return;
+    const targetId = window.location.hash.slice(1);
+    if (targetId !== "candidate-sources" && !course.sections.some((section) => targetId === `candidate-${section.id}`)) return;
+    document.getElementById(targetId)?.scrollIntoView({ block: "start" });
+  }, [course, embedded]);
+
   async function decide(decision: "confirmed" | "rejected") {
     if (readOnly || !onDecision || inFlight.current || !course || !decidedBy.trim() || !reason.trim() || (decision === "confirmed" && !checked)) return;
     inFlight.current = true; setBusy(decision); setError("");
@@ -177,5 +185,7 @@ export function HarnessPreviewPage() {
     })();
     return () => controller.abort();
   }, [taskId]);
-  return <main className="mx-auto w-full max-w-[1240px] space-y-6 px-4 py-7 sm:px-8 sm:py-10"><header className="flex flex-wrap items-end justify-between gap-5"><div><h1 className="text-[28px] leading-[1.4] font-semibold">只读验课</h1><p className="mt-2 text-[13px] leading-[1.9] text-muted-foreground">阅读候选的完整内容，核对讲解、来源与学习检查。</p></div><Button variant="outline" asChild><Link to={`/studio?task=${taskId}#harness-tasks`}><ArrowLeft size={16} aria-hidden="true" />返回生成中心</Link></Button></header>{error ? <p role="alert" className="rounded-lg border border-destructive/30 bg-destructive/5 p-5 text-sm text-destructive">{error}</p> : !preview ? <p role="status" className="p-6 text-sm text-muted-foreground">正在读取预览身份…</p> : <HarnessPreview taskId={taskId} preview={preview} readOnly embedded onClose={() => {}} />}</main>;
+  return <main className="h-full overflow-y-auto">
+    <div className="mx-auto w-full max-w-[1240px] space-y-6 px-4 py-7 sm:px-8 sm:py-10"><header className="flex flex-wrap items-end justify-between gap-5"><div><h1 className="text-[28px] leading-[1.4] font-semibold">只读验课</h1><p className="mt-2 text-[13px] leading-[1.9] text-muted-foreground">阅读候选的完整内容，核对讲解、来源与学习检查。</p></div><Button variant="outline" asChild><Link to={`/studio?task=${taskId}#harness-tasks`}><ArrowLeft size={16} aria-hidden="true" />返回生成中心</Link></Button></header>{error ? <p role="alert" className="rounded-lg border border-destructive/30 bg-destructive/5 p-5 text-sm text-destructive">{error}</p> : !preview ? <p role="status" className="p-6 text-sm text-muted-foreground">正在读取预览身份…</p> : <HarnessPreview taskId={taskId} preview={preview} readOnly embedded onClose={() => {}} />}</div>
+  </main>;
 }
