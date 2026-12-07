@@ -4035,10 +4035,8 @@ def append_system_outline_feedback(
 
 
 def _system_outline_preview_identity(
-    connection: sqlite3.Connection, task: sqlite3.Row,
+    connection: sqlite3.Connection, task: sqlite3.Row, mapping: dict[str, Any] | None,
 ) -> dict[str, Any]:
-    from app.services.system_outline_contracts import project
-
     revision_id = str(task["current_revision_id"])
     revision = _revision_record(connection, revision_id)
     if revision["manifest"].get("artifact_type") != "system_outline":
@@ -4047,7 +4045,6 @@ def _system_outline_preview_identity(
         raise HarnessConflict("an active Attempt must finish before outline preview")
     if task["status"] in _TERMINAL_TASK_STATUSES:
         raise HarnessConflict("terminal Task cannot decide an outline preview")
-    mapping = project(str(task["task_id"]))
     if mapping is None or mapping["status"] != "complete":
         raise HarnessConflict("all outline course contracts must pass before preview")
     rows = connection.execute(
@@ -4100,6 +4097,12 @@ def _system_outline_preview_identity(
 
 def read_system_outline_preview(task_id: str) -> dict[str, Any]:
     """Build a read-only preview identity, or display the last rejected exact version."""
+    from app.services.system_outline_contracts import project
+
+    # project opens its own readers. Finish them before holding this snapshot:
+    # a rollback-journal writer waiting to COMMIT can block a new nested reader.
+    # The identity builder still validates its Revision and accepted hashes below.
+    mapping = project(task_id)
     with _read_connection() as connection:
         connection.execute("BEGIN")
         task = connection.execute(
@@ -4108,7 +4111,7 @@ def read_system_outline_preview(task_id: str) -> dict[str, Any]:
         if task is None:
             raise HarnessNotFound("Harness Task not found")
         try:
-            preview = _system_outline_preview_identity(connection, task)
+            preview = _system_outline_preview_identity(connection, task, mapping)
         except HarnessConflict:
             row = connection.execute(
                 "SELECT * FROM harness_outline_preview_decisions WHERE task_id=? "
@@ -4172,7 +4175,7 @@ def decide_system_outline_preview(
 ) -> dict[str, Any]:
     """Persist a user decision with precise CAS; never publish or activate a course."""
     from app.services.harness_outline_research import requirements
-    from app.services.system_outline_contracts import mapping_rules_hash
+    from app.services.system_outline_contracts import mapping_rules_hash, project
 
     for value, name in ((task_id, "task_id"), (expected_revision_id, "revision_id"),
                         (decided_by, "decided_by"), (reason, "reason"),
@@ -4208,7 +4211,7 @@ def decide_system_outline_preview(
                 or int(task["owner_epoch"]) != expected_owner_epoch
                 or task["owner_attempt_id"] is not None):
             raise HarnessConflict("outline Revision or owner epoch changed; refresh the preview")
-        preview = _system_outline_preview_identity(connection, task)
+        preview = _system_outline_preview_identity(connection, task, project(task_id))
         if preview["preview_hash"] != expected_preview_hash:
             raise HarnessConflict("outline preview hash changed; refresh before deciding")
         revision = _revision_record(connection, expected_revision_id)

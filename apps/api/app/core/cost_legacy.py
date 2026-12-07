@@ -15,7 +15,7 @@ import re
 import sqlite3
 from collections.abc import Iterator
 from contextlib import ExitStack, contextmanager
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import ROUND_CEILING, Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
@@ -59,11 +59,25 @@ def _micros(value: Any) -> int | None:
         return None
 
 
-def _periods(start: datetime | None, end: datetime | None, cycle: str) -> dict[str, Any]:
+def _worker_end(value: Any) -> tuple[datetime | None, bool]:
+    """Return the stored end's upper bound and whether that bound is inclusive."""
+    end = _stamp(value)
+    if end is not None and isinstance(value, str) and re.fullmatch(
+        r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:Z|[+-]\d{2}:\d{2})", value
+    ):
+        # Harness _now truncates to seconds: 12:00:00 denotes [00, 01),
+        # rather than proof that a precise source at 00.7 happened too late.
+        return end + timedelta(seconds=1), False
+    return end, True
+
+
+def _periods(start: datetime | None, end: datetime | None, cycle: str, *,
+             end_inclusive: bool = True) -> dict[str, Any]:
     periods = {"lifetime": list(cost_store.period("lifetime"))}
     if start is not None and end is not None and end >= start:
-        first, last = cost_store.period(cycle, start), cost_store.period(cycle, end)
-        if first == last:
+        first = cost_store.period(cycle, start)
+        boundary = datetime.fromisoformat(first[1])
+        if (end < boundary if end_inclusive else start < end <= boundary):
             periods[cycle] = list(first)
     return periods
 
@@ -282,16 +296,19 @@ def _preview(db: sqlite3.Connection, task_id: str, cycle: str) -> dict[str, Any]
                     raw=item, dimensions=dims, periods=periods))
         # A single aggregate avoids charging raw attempts + enclosing tool/phase spans.
         # DB worker bounds are genuine evidence; no synthetic end=start+elapsed.
-        bounds = [(_stamp(w["started_at"]), _stamp(w["ended_at"])) for w in workers]
+        bounds = [(_stamp(w["started_at"]), *_worker_end(w["ended_at"])) for w in workers]
         all_closed = activity_lineage_complete and bool(bounds) and all(
-            a is not None and b is not None and b >= a for a, b in bounds)
-        low = min((a for a, _ in bounds if a is not None), default=None)
-        high = max((b for _, b in bounds if b is not None), default=None)
+            a is not None and b is not None and (b > a or b == a and inclusive)
+            for a, b, inclusive in bounds)
+        low = min((a for a, _, _ in bounds if a is not None), default=None)
+        high = max((b for _, b, _ in bounds if b is not None), default=None)
+        high_inclusive = any(b == high and inclusive for _, b, inclusive in bounds)
         if low is not None and high is not None:
             source_times = [_stamp(v.get("started_at")) for v in logicals + attempts]
             source_times += [_stamp(v.get("ended_at")) for v in attempts
                              if v.get("status") != "started"]
-            if any(t is None or not low <= t <= high for t in source_times):
+            if any(t is None or t < low or t > high or t == high and not high_inclusive
+                   for t in source_times):
                 all_closed = False
         if not all_closed:
             low = high = None
@@ -309,7 +326,8 @@ def _preview(db: sqlite3.Connection, task_id: str, cycle: str) -> dict[str, Any]
         sources.append(_source(task_id, run_id, "historical_aggregate", "active",
             raw={"active_time_seconds": ledger.get("active_time_seconds"),
                  "workers": [dict(w) for w in workers]},
-            dimensions=activity, periods=_periods(low, high, cycle)))
+            dimensions=activity, periods=_periods(low, high, cycle,
+                                                end_inclusive=high_inclusive)))
     from app.core.cost_checkpoint import snapshot as checkpoint_snapshot
     checkpoints = checkpoint_snapshot(db, database)
     result = {"version": "legacy-import-v1", "task_id": task_id,

@@ -104,9 +104,9 @@ function AuthorizationDialog({ account, onClose, onChanged }: { account: Account
           const parsed = Number(raw);
           const value = key === "active_microseconds" ? parsed * 1_000_000 : parsed;
           if (!Number.isSafeInteger(parsed) || !Number.isSafeInteger(value)) throw new Error(`${label}超出可准确表示的范围。`);
-          if (value > 0) increments[key] = value;
+          increments[key] = value;
         }
-        if (!Object.keys(increments).length) throw new Error("请至少填写一个正增量。");
+        if (!Object.keys(increments).length) throw new Error("请至少填写一个资源维度；填写 0 表示明确声明零增量。");
         request = { idempotency_key: crypto.randomUUID(), expected_version: account.version, reason: reason.trim(), increments };
         pendingSave(storageKey, request); setPending(request);
       }
@@ -125,7 +125,7 @@ function AuthorizationDialog({ account, onClose, onChanged }: { account: Account
     <DialogHeader><DialogTitle>申请资源增量</DialogTitle><DialogDescription>只向所选{LEVELS[account.level]}账户追加明确数额。其他层限制仍须同时满足；提交不会创建执行批次或自动继续。现金授权本身不代表现金硬控已启用。</DialogDescription></DialogHeader>
     <p className="break-words text-xs text-muted-foreground">{time(account.period_start)} 至 {time(account.period_end)} · 账户版本 {account.version}</p>
     {pending && <p role="status" className="text-sm">原提交的请求身份与完整内容已保留。结果未核对前，仅可重放原提交。</p>}
-    <div className="grid gap-3 sm:grid-cols-2">{DIMENSIONS.map(({ key, label }) => <label htmlFor={`${prefix}-${key}`} key={key} className="space-y-1 text-sm"><span>{label}{key === "cash_micros" && account.currency ? ` · ${account.currency}` : ""}</span><Input id={`${prefix}-${key}`} inputMode="numeric" value={pending ? String(key === "active_microseconds" ? (pending.increments[key] ?? 0) / 1_000_000 : pending.increments[key] ?? "") : inputs[key] ?? ""} disabled={busy || Boolean(pending)} onChange={(event) => { setInputs((old) => ({ ...old, [key]: event.target.value })); setConfirmed(false); }} placeholder="不追加可留空" /></label>)}</div>
+    <div className="grid gap-3 sm:grid-cols-2">{DIMENSIONS.map(({ key, label }) => <label htmlFor={`${prefix}-${key}`} key={key} className="space-y-1 text-sm"><span>{label}{key === "cash_micros" && account.currency ? ` · ${account.currency}` : ""}</span><Input id={`${prefix}-${key}`} inputMode="numeric" value={pending ? pending.increments[key] == null ? "" : String(key === "active_microseconds" ? pending.increments[key] / 1_000_000 : pending.increments[key]) : inputs[key] ?? ""} disabled={busy || Boolean(pending)} onChange={(event) => { setInputs((old) => ({ ...old, [key]: event.target.value })); setConfirmed(false); }} placeholder="不声明该维可留空，0 为显式零值" /></label>)}</div>
     <label htmlFor={`${prefix}-reason`} className="space-y-1 text-sm"><span>追加理由</span><Textarea id={`${prefix}-reason`} value={pending?.reason ?? reason} maxLength={4000} disabled={busy || Boolean(pending)} onChange={(event) => { setReason(event.target.value); setConfirmed(false); }} /></label>
     {!pending && <label className="flex min-h-11 items-start gap-3 text-sm leading-6"><input className="mt-1 size-5 accent-primary" type="checkbox" checked={confirmed} onChange={(event) => setConfirmed(event.target.checked)} /><span>我明确授权本账户以上资源增量，保留历史用量与未知占用。</span></label>}
     {notice && <p role="status" className="text-sm text-primary">{notice}</p>}{error && <p role="alert" className="text-sm text-destructive">{error}</p>}<CostDecisionPanel decision={decision} />
@@ -319,6 +319,7 @@ export function CostScopePanel({ scopeKey, view: suppliedView, runId, onChanged 
   const [history, setHistory] = useState(false);
   const [loaded, setLoaded] = useState<Scope | null>(null);
   const [current, setCurrent] = useState<Scope | null>(null);
+  const [unconfiguredScope, setUnconfiguredScope] = useState<string | null>(null);
   const [selectedAccount, setSelectedAccount] = useState<string | null>(null);
   const [selectedRequest, setSelectedRequest] = useState<string | null>(null);
   const [error, setError] = useState("");
@@ -335,14 +336,21 @@ export function CostScopePanel({ scopeKey, view: suppliedView, runId, onChanged 
         costRequest<Scope>(`${path}?history=${history}&limit=100`, { signal }),
         history ? costRequest<Scope>(`${path}?history=false&limit=1`, { signal }) : Promise.resolve(null),
       ]);
-      if (!signal?.aborted) { setLoaded(result); setCurrent(setup ?? result); setError(""); }
+      if (!signal?.aborted) { setLoaded(result); setCurrent(setup ?? result); setUnconfiguredScope(null); setError(""); }
     }
-    catch (cause) { if (!signal?.aborted) setError(errorText(cause)); }
+    catch (cause) {
+      if (!signal?.aborted) {
+        if (cause instanceof CostRequestError && cause.status === 404 && cause.code === "cost_not_configured") {
+          setLoaded(null); setCurrent(null); setUnconfiguredScope(scopeKey); setError("");
+        } else setError(errorText(cause));
+      }
+    }
     finally { if (!signal?.aborted) setLoading(false); }
   }, [scopeKey, history]);
   useEffect(() => { if (!open) return; const controller = new AbortController(); void load(controller.signal); return () => controller.abort(); }, [open, load]);
-  const view = loaded && loaded.scope_key === scopeKey && loaded.history === history ? loaded : !history && suppliedView && suppliedView.scope_key === scopeKey ? suppliedView : null;
-  const setupView: Scope | null = current && current.scope_key === scopeKey && !current.history ? current : !history ? view : suppliedView && suppliedView.scope_key === scopeKey && !suppliedView.history ? suppliedView : null;
+  const unconfigured = unconfiguredScope === scopeKey;
+  const view = unconfigured ? null : loaded && loaded.scope_key === scopeKey && loaded.history === history ? loaded : !history && suppliedView && suppliedView.scope_key === scopeKey ? suppliedView : null;
+  const setupView: Scope | null = unconfigured ? null : current && current.scope_key === scopeKey && !current.history ? current : !history ? view : suppliedView && suppliedView.scope_key === scopeKey && !suppliedView.history ? suppliedView : null;
   const account = view?.accounts.find((item) => item.account_id === selectedAccount);
   const legacyPending = view?.legacy_pending ?? [];
   const pendingReconciliations = scopeKey ? pendingLoad<string[]>(reconciliationIndex(scopeKey)) ?? [] : [];
@@ -352,6 +360,7 @@ export function CostScopePanel({ scopeKey, view: suppliedView, runId, onChanged 
     <p className="text-sm text-muted-foreground">同一范围累计用量与必要收尾保护；执行批次仅记录归属。增量授权与核账成功后，由你决定下一步。</p>
     <div className="flex flex-wrap items-center gap-3"><label className="flex min-h-11 items-center gap-2 text-sm"><input type="checkbox" className="size-5 accent-primary" checked={history} onChange={(event) => setHistory(event.target.checked)} />包含历史周期</label><Button type="button" variant="ghost" disabled={loading} onClick={() => { void load(); onChanged?.(); }}>{loading ? "正在读取…" : "刷新资源账"}</Button></div>
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+    {unconfigured && !loading && !error && <p role="status" className="text-sm text-muted-foreground">本范围尚未配置资源账户。可展开下方配置入口；读取和刷新不会创建账户或授予额度。</p>}
     {pendingReconciliations.length > 0 && <section aria-label="待核对的原核账提交" className="space-y-2 rounded-lg border border-warning/40 bg-warning/5 p-3 text-sm"><p>以下原提交尚未取得回执，可读取原请求并重放；即使请求已结算或移出最近列表，入口仍保留。</p><ul className="space-y-2">{pendingReconciliations.map((id) => <li key={id} className="flex min-w-0 flex-wrap items-center gap-2"><span className="min-w-0 break-all text-xs">{id}</span><Button type="button" variant="outline" onClick={() => setSelectedRequest(id)}>核对并重放原核账</Button></li>)}</ul></section>}
     <ScopeSetup key={scopeKey} scopeKey={scopeKey} view={setupView} onChanged={changed} />
     {scopeKey.startsWith("task:") && <><LegacyCostHandoff key={`legacy:${scopeKey}`} taskId={scopeKey.slice(5)} enabled={Boolean(view?.enabled)} onChanged={changed} /><LegacyCostSources key={`sources:${scopeKey}`} taskId={scopeKey.slice(5)} onChanged={changed} /></>}

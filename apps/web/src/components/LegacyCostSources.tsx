@@ -79,6 +79,7 @@ export function LegacyCostSources({ taskId, onChanged }: { taskId: string; onCha
   const [previous, setPrevious] = useState<string[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+  const [unimported, setUnimported] = useState(false);
   const [selected, setSelected] = useState<Source | null>(null);
   const [pending, setPending] = useState<Pending | null>(() => readCostPending(storage));
   const [replayOpen, setReplayOpen] = useState(false);
@@ -87,8 +88,14 @@ export function LegacyCostSources({ taskId, onChanged }: { taskId: string; onCha
     setLoading(true);
     try {
       const result = await costRequest<Page>(`/api/v1/cost/legacy/${encodeURIComponent(taskId)}/sources?limit=50${cursor ? `&after_source_key=${encodeURIComponent(cursor)}` : ""}`, { signal });
-      if (!signal?.aborted) { setPage(result); setError(""); }
-    } catch (cause) { if (!signal?.aborted) setError(errorMessage(cause)); }
+      if (!signal?.aborted) { setPage(result); setUnimported(false); setError(""); }
+    } catch (cause) {
+      if (!signal?.aborted) {
+        if (cause instanceof CostRequestError && cause.status === 404 && cause.code === "cost_not_configured") {
+          setPage(null); setUnimported(true); setError("");
+        } else { setUnimported(false); setError(errorMessage(cause)); }
+      }
+    }
     finally { if (!signal?.aborted) setLoading(false); }
   }, [taskId, cursor]);
   useEffect(() => { if (!open) return; const controller = new AbortController(); void load(controller.signal); return () => controller.abort(); }, [open, load]);
@@ -100,6 +107,7 @@ export function LegacyCostSources({ taskId, onChanged }: { taskId: string; onCha
     <p className="text-muted-foreground">导入后按来源核对，不重复扣费。证据不足的未知用量继续保留；没有可用处置时，需先补齐可靠的原始证据。</p>
     <div className="flex flex-wrap items-center gap-2"><Button type="button" variant="ghost" disabled={loading} onClick={() => void load()}>{loading ? "正在读取…" : "刷新旧账来源"}</Button>{pending && <Button type="button" variant="outline" onClick={() => setReplayOpen(true)}>核对并重放原提交</Button>}</div>
     {error && <p role="alert" className="break-words text-destructive">{error}</p>}
+    {unimported && !loading && <p role="status" className="text-muted-foreground">本任务尚未导入旧账来源。可先取得上方只读交接预览；读取和刷新不会导入用量或追加额度。</p>}
     {loading && !page && <p role="status" className="text-muted-foreground">正在读取已导入的旧账来源…</p>}
     {page && <><p className="text-xs text-muted-foreground">上层账户按{page.cycle === "day" ? "日" : "月"}计费；每页最多 50 项。</p>{!page.items.length && <p className="text-muted-foreground">尚无已导入来源。</p>}{page.items.map((source) => <section key={source.source_key} className="min-w-0 space-y-2 rounded border border-border p-3"><div className="flex flex-wrap items-center justify-between gap-2"><p className="font-medium">{SOURCE_KINDS[source.effective.kind] ?? source.effective.kind} · {source.effective.original_id}</p><Button type="button" variant="outline" disabled={Boolean(pending) || !source.options.length} onClick={() => setSelected(source)}>核对本来源</Button></div><ul className="space-y-1 text-xs tabular-nums">{Object.entries(source.effective.dimensions).map(([dimension, entry]) => <li key={dimension}>{LABELS[dimension as Dimension] ?? dimension}：{STATES[entry.status]} · {valueText(dimension, entry.amount)}</li>)}</ul>{source.blockers.length > 0 && <ul className="space-y-1 rounded border border-warning/40 bg-warning/5 p-2 text-xs">{source.blockers.map((item, index) => <li key={index} className="break-words">{item.reason_code}{item.dimension ? ` · ${LABELS[item.dimension]}` : ""}</li>)}</ul>}<details className="text-xs text-muted-foreground"><summary className="min-h-11 cursor-pointer content-center">原周期、来源与核账回执</summary><p className="break-all">{source.source_key}</p>{source.latest_reconciliation_id && <p className="break-all">最近核账 {source.latest_reconciliation_id}</p>}<ul className="space-y-1">{source.projections.map((item, index) => <li key={index} className="break-words">{{ deployment: "部署", user: "用户", scope: "任务" }[item.level]} · {item.period_start} 至 {item.period_end} · {LABELS[item.dimension]} {valueText(item.dimension, item.amount)} · {STATES[item.status]}</li>)}</ul></details></section>)}<div className="flex flex-wrap items-center gap-2"><Button type="button" variant="outline" disabled={loading || !previous.length} onClick={() => { setCursor(previous[previous.length - 1] ?? ""); setPrevious((old) => old.slice(0, -1)); }}>上一页</Button><Button type="button" variant="outline" disabled={loading || !page.next_source_key} onClick={() => { if (page.next_source_key) { setPrevious((old) => [...old, cursor]); setCursor(page.next_source_key); } }}>下一页</Button></div></>}
     {receipt && <p role="status" className="break-words text-primary">已保留{receipt.created ? "本次" : "原"}核账回执 {receipt.reconciliation_id}；费用仍属于原周期，尚未派发工作。</p>}

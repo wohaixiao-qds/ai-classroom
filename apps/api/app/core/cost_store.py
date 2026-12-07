@@ -1570,13 +1570,25 @@ def reconcile_due(*, limit: int = 50) -> list[str]:
     The public import action can invoke a real verified adapter once installed.
     An overdue dispatch is not stop evidence, and its inflight amount stays held.
     """
+    due = store._now()
+    with store._read_connection() as db:
+        pending = db.execute(
+            "SELECT 1 FROM cost_requests WHERE state IN ('dispatching','unknown') "
+            "AND review_at<=? AND review_state IN ('none','scheduled') LIMIT 1", (due,),
+        ).fetchone()
+    if pending is None:
+        return []
     with transaction("review_due") as db:
         rows = db.execute(
             "SELECT * FROM cost_requests WHERE state IN ('dispatching','unknown') "
             "AND review_at<=? AND review_state IN ('none','scheduled') "
             "ORDER BY review_at,request_id LIMIT ?",
-            (store._now(), max(1, min(100, limit))),
+            (due, max(1, min(100, limit))),
         ).fetchall()
+        if not rows:
+            # Another scanner may have handled them after the read above.
+            db.rollback()
+            return []
         ids = []
         for row in rows:
             reason = (

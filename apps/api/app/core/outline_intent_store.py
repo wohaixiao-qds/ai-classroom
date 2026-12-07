@@ -101,9 +101,7 @@ def read(session_id: str) -> dict[str, Any]:
                 (item["request_id"],)).fetchall()]
             result["messages"].append(item)
         scope_key = "conversation:outline:" + session_id
-        result["cost_scope_key"] = (scope_key if c.execute(
-            "SELECT 1 FROM cost_scopes WHERE scope_key=? AND actor='self' AND deployment='local'",
-            (scope_key,)).fetchone() else None)
+        result["cost_scope_key"] = scope_key
         result["cost_decision"] = None
         last = result["messages"][-1] if result["messages"] else None
         if last:
