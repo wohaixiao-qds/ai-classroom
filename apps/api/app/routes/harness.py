@@ -44,6 +44,7 @@ from app.schemas.outline_harness import (
 )
 from app.schemas.outline_rerun import OutlineRerunAuthorization, OutlineRerunView
 from app.schemas.research_recovery import (
+    ResearchCandidateReviewApproval,
     ResearchEvidenceRecoveryApproval,
     ResearchEvidenceRecoveryView,
 )
@@ -53,6 +54,7 @@ from app.services import (
     outline_course,
     outline_intent,
     outline_rerun,
+    research_candidate_review,
     research_evidence_recovery,
 )
 
@@ -194,6 +196,20 @@ def research_evidence_recovery_review(
     task_id: str, request: ResearchEvidenceRecoveryApproval,
 ) -> object:
     return _call(lambda: research_evidence_recovery.approve_unsent_review(task_id, request))
+
+
+@router.get("/tasks/{task_id}/research-candidate-review",
+            response_model=ResearchEvidenceRecoveryView)
+def research_candidate_review_preview(task_id: str) -> object:
+    return _call(lambda: research_candidate_review.preview(task_id))
+
+
+@router.post("/tasks/{task_id}/research-candidate-review",
+             response_model=ResearchEvidenceRecoveryView)
+def research_candidate_review_execute(
+    task_id: str, request: ResearchCandidateReviewApproval,
+) -> object:
+    return _call(lambda: research_candidate_review.approve_and_execute(task_id, request))
 
 
 @router.post("/tasks/{task_id}/continue", response_model=HarnessOperationResult)

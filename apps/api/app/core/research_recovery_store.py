@@ -39,7 +39,7 @@ def execution_hash() -> str:
     root = Path(__file__).resolve().parents[1]
     return digest({name: hashlib.sha256((root / name).read_bytes()).hexdigest() for name in (
         "core/research_recovery_store.py", "services/research_evidence_recovery.py",
-        "schemas/research_recovery.py",
+        "services/research_candidate_review.py", "schemas/research_recovery.py",
     )})
 
 
@@ -210,6 +210,18 @@ def prepare_claim(db: sqlite3.Connection, task_id: str,
                   approval: dict[str, Any]) -> dict[str, Any]:
     if not approval["actor"].strip() or not approval["reason"].strip():
         raise store.HarnessValidationError("restricted recovery needs an identified reason")
+    if approval.get("candidate_review_only") is True:
+        current = _candidate_review_snapshot(db, task_id)
+        if current["receipt"] is not None:
+            raise store.HarnessConflict("this candidate review permit was already consumed")
+        binding = current["binding"]
+        if (current["binding_hash"] != approval["expected_binding_hash"] or any(
+                approval[key] != binding[key] for key in ("revision_id", "budget_run_id",
+                "work_item_id", "checkpoint_id", "artifact_hash", "review_policy_hash"))):
+            raise store.HarnessConflict("candidate review approval snapshot changed")
+        return {"event_key": _key(binding["work_item_id"]) + ":candidate-review", **current,
+            "approval": approval, "approval_hash": digest(approval), "actor": approval["actor"],
+            "reason": approval["reason"], "recorded_at": datetime.now(UTC).isoformat()}
     current = _snapshot(db, task_id)
     review_only = approval.get("review_only") is True
     if review_only:
@@ -268,3 +280,128 @@ def review_claim_id(work_id: str, claims: list[dict[str, Any]]) -> str | None:
     if len(matches) > 1:
         raise store.HarnessConflict("the restricted claim is no longer unique")
     return matches[0] if matches else None
+
+
+def candidate_review_snapshot(task_id: str) -> dict[str, Any]:
+    with store._read_connection() as db:
+        db.execute("BEGIN")
+        return _candidate_review_snapshot(db, task_id)
+
+
+def _candidate_review_snapshot(db: sqlite3.Connection, task_id: str) -> dict[str, Any]:
+    """A separate, one-shot permission for cp3462; never an author grant."""
+    from app.agent import research
+    from app.services import evidence_review, research_material_cost
+    from app.services import harness_research_checkpoint as checkpoints
+    from app.services.evidence import locate_material
+    from app.services.research_progress import MaterialProgress
+
+    if task_id != _TASK:
+        raise store.HarnessConflict("candidate review only covers the approved course Task")
+    harness_archive.require_live(db, task_id)
+    task = db.execute("SELECT * FROM harness_tasks WHERE task_id=?", (task_id,)).fetchone()
+    if task is None or task["current_revision_id"] != _REVISION:
+        raise store.HarnessConflict("approved candidate Revision changed")
+    revision = store._revision_record(db, _REVISION)
+    work = db.execute("SELECT * FROM harness_work_items WHERE revision_id=? "
+                      "AND work_key='research:material'", (_REVISION,)).fetchone()
+    if work is None:
+        raise store.HarnessConflict("approved Research Work is missing")
+    key = _key(work["work_item_id"]) + ":candidate-review"
+    receipt = _read_event(db, key)
+    if receipt is not None:
+        attempt = db.execute("SELECT * FROM harness_attempts WHERE attempt_id=?",
+                             (receipt["attempt_id"],)).fetchone()
+        return {"binding": receipt["binding"], "binding_hash": receipt["binding_hash"],
+            "receipt": receipt, "result": _read_event(db, key + ":result"),
+            "attempt": store._attempt_record(attempt) if attempt else None}
+    budgets = db.execute("SELECT * FROM harness_budget_runs WHERE task_id=? AND status='active'",
+                          (task_id,)).fetchall()
+    if (task["status"] != "blocked" or task["owner_attempt_id"] is not None
+            or work["status"] != "retry_wait" or len(budgets) != 1
+            or budgets[0]["budget_run_id"] != _RUN
+            or db.execute("SELECT 1 FROM harness_attempts WHERE task_id=? AND status='running'",
+                          (task_id,)).fetchone()):
+        raise store.HarnessConflict("candidate review requires the stopped original Work/Run")
+    row = db.execute("SELECT * FROM harness_checkpoints WHERE work_item_id=? "
+                     "ORDER BY checkpoint_id DESC LIMIT 1", (work["work_item_id"],)).fetchone()
+    if row is None or row["checkpoint_id"] != 3462 or row["artifact_hash"] != (
+            "0e9e28116d6455f2f4f19795ebdb7a7b11d9a02ceaf64c94bb8d25beb252d888"):
+        raise store.HarnessConflict("the specifically approved cp3462 candidate changed")
+    envelope = store._verified_checkpoint(db, row, work)
+    latest = dict(row) | {"envelope": envelope}
+    policy = checkpoints.research_policy_hash(revision["manifest"])
+    compatibility = checkpoints._format_compatibility(
+        dict(work) | {"task_id": task_id}, revision, latest, policy)
+    state = checkpoints._research_checkpoint_state(latest, policy, compatibility)
+    binding = envelope["binding"]
+    progress = MaterialProgress(None, binding["topic"], binding["subtopic"], envelope["context"],
+        restored_state=state, manifest=revision["manifest"])
+    candidate = progress.material()
+    errors = research.validate_material(candidate, set(progress.pages))
+    material, location_errors = locate_material(candidate, progress.pages)
+    if (errors or location_errors or state["phase"] != "repair"
+            or state.get("cost_action_progress", {}).get("research_material", {}).get("stagnant")
+            != 4 or len(state["points"]) != 32 or len(candidate["sources"]) != 6):
+        raise store.HarnessConflict("candidate no longer matches the approved review-only scope")
+    claims = evidence_review.material_review_claims(material)
+    review_policy = evidence_review.material_review_policy_binding(cost_control=True)
+    previous = state.get("material_review_receipt", {})
+    cached = evidence_review._cached_review_items(claims, previous, {
+        **review_policy, "input_hash": digest(claims)},
+        course_mode=False, review_scope="material_cost")
+    pending = [claim for claim in claims if claim["id"] not in cached]
+    attempts = research_material_cost.review_attempts(
+        previous, review_policy["prompt_hash"], review_policy["reviewer"])
+    if research_material_cost.attempts_exhausted(attempts, pending):
+        raise store.HarnessConflict("normal review protocol attempts are exhausted")
+    scope = cost_store._scope(db, "task:" + task_id)
+    accounts = cost_store._accounts(db, scope)
+    balances = {a["account_id"]: [dict(b) for b in db.execute(
+        "SELECT * FROM cost_balances WHERE account_id=? ORDER BY dimension", (a["account_id"],))]
+        for a in accounts}
+    if (not scope["enabled"] or not scope["plan_valid"] or len(accounts) != 3
+            or any(a["obligation_version"] != a["protection_version"] for a in accounts)
+            or any(b["inflight"] for bs in balances.values() for b in bs)
+            or db.execute("SELECT 1 FROM cost_requests WHERE scope_key=? "
+                          "AND state IN ('reserved','dispatching')",
+                          (scope["scope_key"],)).fetchone()):
+        raise store.HarnessConflict("candidate review requires fresh idle cost protection")
+    policy_binding = {"evidence": review_policy,
+        "coverage": research._coverage_review_binding(candidate, envelope["context"])}
+    authority = {"task_id": task_id, "revision_id": _REVISION, "budget_run_id": _RUN,
+        "work_item_id": work["work_item_id"], "owner_epoch": task["owner_epoch"],
+        "checkpoint_id": row["checkpoint_id"], "artifact_ref": row["artifact_ref"],
+        "artifact_hash": row["artifact_hash"], "state_hash": digest(state),
+        "context_hash": digest(envelope["context"]), "manifest_hash": revision["manifest_hash"],
+        "input_fingerprint": work["input_fingerprint"], "research_policy_hash": policy,
+        "compatibility_hash": digest(compatibility), "execution_hash": execution_hash(),
+        "review_policy": policy_binding, "review_policy_hash": digest(policy_binding),
+        "claim_hashes": {claim["id"]: digest(claim) for claim in claims},
+        "reusable_claim_ids": list(cached), "pending_claim_ids": [c["id"] for c in pending],
+        "retained_review_hash": digest(previous), "stagnant": 4,
+        "resource_policy_hash": revision["resource_execution_policy"]["resource_policy_hash"],
+        "cost_policy_handoff_hash": revision["resource_execution_policy"].get("handoff_hash"),
+        "scope_key": scope["scope_key"], "work_version": scope["work_version"],
+        "plan_version": scope["plan_version"], "accounts": {a["account_id"]: {k: a[k] for k in (
+            "version", "obligation_version", "protection_version")} for a in accounts},
+        "periods": {a["account_id"]: {k: a[k] for k in ("period_start", "period_end")}
+                    for a in accounts}, "retained_balances": balances,
+        "allowed_actions": ["review_candidate_coverage", "review_candidate_evidence",
+                            "accept_only_if_all_normal_gates_pass"], "grants": {}}
+    return {"binding": authority, "binding_hash": digest(authority),
+            "receipt": None, "result": None, "attempt": None}
+
+
+def candidate_review_status(work_id: str) -> dict[str, str] | None:
+    """A consumed review permit cannot reopen an unaccepted Work's author loop."""
+    with store._read_connection() as db:
+        key = _key(work_id) + ":candidate-review"
+        receipt = _read_event(db, key)
+        result = _read_event(db, key + ":result") if receipt is not None else None
+    if receipt is None:
+        return None
+    coverage = (result or {}).get("coverage_review") or {}
+    reason = ("research_candidate_coverage_blocked" if coverage.get("status") == "blocked"
+              else "restricted_candidate_review_consumed")
+    return {"authority_hash": digest(receipt), "reason_code": reason}

@@ -37,3 +37,18 @@ class ResearchEvidenceRecoveryView(HarnessSchema):
     pending_review: dict[str, Any] | None = None
     review_receipt: dict[str, Any] | None = None
     created: bool = False
+
+
+class ResearchCandidateReviewApproval(HarnessSchema):
+    """One complete review of a frozen candidate, without an author continuation."""
+    revision_id: str = Field(min_length=1, max_length=100)
+    budget_run_id: str = Field(min_length=1, max_length=100)
+    work_item_id: str = Field(min_length=1, max_length=100)
+    checkpoint_id: int = Field(ge=1)
+    artifact_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
+    review_policy_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
+    expected_binding_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
+    confirmed: Literal[True]
+    idempotency_key: str = Field(min_length=1, max_length=160)
+    actor: str = Field(min_length=1, max_length=200)
+    reason: str = Field(min_length=1, max_length=4000)

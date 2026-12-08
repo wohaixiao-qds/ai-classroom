@@ -18,6 +18,7 @@ from app.core.trace import digest
 from app.schemas.research_recovery import (
     ORACLE_EXCERPT,
     ORACLE_FACT,
+    ResearchCandidateReviewApproval,
     ResearchEvidenceRecoveryApproval,
     ResearchEvidenceRecoveryView,
 )
@@ -54,8 +55,10 @@ def preview(task_id: str) -> ResearchEvidenceRecoveryView:
     return ResearchEvidenceRecoveryView(**current, cost_decision=decision)
 
 
-def _execution(task_id: str, approved: ResearchEvidenceRecoveryApproval,
+def _execution(task_id: str,
+               approved: ResearchEvidenceRecoveryApproval | ResearchCandidateReviewApproval,
                current: ResearchEvidenceRecoveryView, *, review_only: bool = False,
+               candidate_review_only: bool = False,
                ) -> harness_runtime.HarnessExecution:
     binding = current.binding
     revision = harness_store.get_current_revision(task_id)
@@ -75,6 +78,7 @@ def _execution(task_id: str, approved: ResearchEvidenceRecoveryApproval,
         resource_policy_hash=binding["resource_policy_hash"],
         cost_policy_handoff_hash=binding["cost_policy_handoff_hash"],
         research_evidence_recovery=approved.model_dump(mode="json") | (
+            {"candidate_review_only": True} if candidate_review_only else
             {"review_only": True} if review_only else {}))
     identity = HarnessExecutionIdentity(task_id=task_id, revision_id=binding["revision_id"],
         work_item_id=binding["work_item_id"], budget_run_id=binding["budget_run_id"],
@@ -85,7 +89,8 @@ def _execution(task_id: str, approved: ResearchEvidenceRecoveryApproval,
     return harness_runtime.HarnessExecution(attempt={**attempt, "work_item_kind": "research"},
         owner_token=token, ledger=ledger, identity=identity,
         active_time_before=float(ledger.data.get("active_time_seconds", 0)),
-        work_plan={"decision": "restricted_evidence_save", "authority": current.binding_hash})
+        work_plan={"decision": ("review_only" if candidate_review_only else
+                                "restricted_evidence_save"), "authority": current.binding_hash})
 
 
 def _save_and_review(execution: harness_runtime.HarnessExecution,

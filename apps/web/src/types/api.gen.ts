@@ -1390,6 +1390,24 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/harness/tasks/{task_id}/research-candidate-review": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Research Candidate Review Preview */
+        get: operations["research_candidate_review_preview_api_v1_harness_tasks__task_id__research_candidate_review_get"];
+        put?: never;
+        /** Research Candidate Review Execute */
+        post: operations["research_candidate_review_execute_api_v1_harness_tasks__task_id__research_candidate_review_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/harness/tasks/{task_id}/continue": {
         parameters: {
             query?: never;
@@ -6528,6 +6546,37 @@ export interface components {
             /** History */
             history: components["schemas"]["TraceRecord"][];
         };
+        /**
+         * ResearchCandidateReviewApproval
+         * @description One complete review of a frozen candidate, without an author continuation.
+         */
+        ResearchCandidateReviewApproval: {
+            /** Revision Id */
+            revision_id: string;
+            /** Budget Run Id */
+            budget_run_id: string;
+            /** Work Item Id */
+            work_item_id: string;
+            /** Checkpoint Id */
+            checkpoint_id: number;
+            /** Artifact Hash */
+            artifact_hash: string;
+            /** Review Policy Hash */
+            review_policy_hash: string;
+            /** Expected Binding Hash */
+            expected_binding_hash: string;
+            /**
+             * Confirmed
+             * @constant
+             */
+            confirmed: true;
+            /** Idempotency Key */
+            idempotency_key: string;
+            /** Actor */
+            actor: string;
+            /** Reason */
+            reason: string;
+        };
         /** ResearchCost */
         ResearchCost: {
             /** Generation S */
@@ -10978,6 +11027,72 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["ResearchEvidenceRecoveryApproval"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResearchEvidenceRecoveryView"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    research_candidate_review_preview_api_v1_harness_tasks__task_id__research_candidate_review_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                task_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResearchEvidenceRecoveryView"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    research_candidate_review_execute_api_v1_harness_tasks__task_id__research_candidate_review_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                task_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ResearchCandidateReviewApproval"];
             };
         };
         responses: {

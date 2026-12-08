@@ -2219,6 +2219,14 @@ def _work_item_decisions(
                 and local.get("blocking_reason")):
             reason = local["blocking_reason"]
             decision = "inspect" if reason == "local_author_request_unavailable" else "blocked"
+        if item.get("kind") == "research" and item.get("status") != "accepted":
+            from app.core.research_recovery_store import candidate_review_status
+
+            review_status = candidate_review_status(identity)
+            if review_status is not None:
+                source_hashes["candidate_review_authority"] = review_status["authority_hash"]
+                if decision in {"revise", "review_only"} or reason == "content_no_progress":
+                    decision, reason = "blocked", review_status["reason_code"]
         results.append({
             "work_item_id": identity,
             "work_key_hash": digest(item.get("work_key")),
