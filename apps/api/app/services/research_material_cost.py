@@ -358,7 +358,9 @@ def author_decision(progress: Any) -> dict[str, Any]:
     )
     # The same persisted stop applies before recovery as after an action. Old
     # evidence alone cannot reopen a worker that stopped on unchanged actions.
-    actions = state.get("cost_action_progress", {}).get("research_material", {})
+    action_key = ("research_review_repair:" + progress.repair_authority["repair_work_id"]
+                  if progress.repair_authority is not None else "research_material")
+    actions = state.get("cost_action_progress", {}).get(action_key, {})
     if actions.get("stagnant", 0) >= 2:
         decision.update(allowed=False, reason_code="content_no_progress")
     return decision
@@ -373,12 +375,15 @@ def require_author(progress: Any) -> None:
 
 def record_turn(progress: Any, before: str) -> None:
     try:
+        key = ("research_review_repair:" + progress.repair_authority["repair_work_id"]
+               if progress.repair_authority is not None else "research_material")
         business.observe_action(
-            progress.state, "research_material", before, research_cost.fingerprint(progress.state)
+            progress.state, key, before, research_cost.fingerprint(progress.state)
         )
-        progress.budget["no_progress_turns"] = progress.state["cost_action_progress"][
-            "research_material"
-        ]["stagnant"]
+        if progress.repair_authority is None:
+            progress.budget["no_progress_turns"] = progress.state["cost_action_progress"][
+                "research_material"
+            ]["stagnant"]
     finally:
         progress.persist()
 

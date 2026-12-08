@@ -1408,6 +1408,24 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/harness/tasks/{task_id}/research-review-repair": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Research Review Repair Preview */
+        get: operations["research_review_repair_preview_api_v1_harness_tasks__task_id__research_review_repair_get"];
+        put?: never;
+        /** Research Review Repair Execute */
+        post: operations["research_review_repair_execute_api_v1_harness_tasks__task_id__research_review_repair_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/harness/tasks/{task_id}/continue": {
         parameters: {
             query?: never;
@@ -6694,6 +6712,41 @@ export interface components {
             sources: number;
         };
         /**
+         * ResearchReviewRepairApproval
+         * @description A distinct author repair, bound to independent findings and both policies.
+         */
+        ResearchReviewRepairApproval: {
+            /** Revision Id */
+            revision_id: string;
+            /** Budget Run Id */
+            budget_run_id: string;
+            /** Work Item Id */
+            work_item_id: string;
+            /** Checkpoint Id */
+            checkpoint_id: number;
+            /** Artifact Hash */
+            artifact_hash: string;
+            /** Review Policy Hash */
+            review_policy_hash: string;
+            /** Expected Binding Hash */
+            expected_binding_hash: string;
+            /**
+             * Confirmed
+             * @constant
+             */
+            confirmed: true;
+            /** Idempotency Key */
+            idempotency_key: string;
+            /** Actor */
+            actor: string;
+            /** Reason */
+            reason: string;
+            /** Repair Work Id */
+            repair_work_id: string;
+            /** Repair Policy Hash */
+            repair_policy_hash: string;
+        };
+        /**
          * ReviewDue
          * @description 今日复习清单 + 现役复习卡总数。
          */
@@ -11093,6 +11146,72 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["ResearchCandidateReviewApproval"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResearchEvidenceRecoveryView"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    research_review_repair_preview_api_v1_harness_tasks__task_id__research_review_repair_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                task_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResearchEvidenceRecoveryView"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    research_review_repair_execute_api_v1_harness_tasks__task_id__research_review_repair_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                task_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ResearchReviewRepairApproval"];
             };
         };
         responses: {

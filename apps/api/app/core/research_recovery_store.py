@@ -40,6 +40,7 @@ def execution_hash() -> str:
     return digest({name: hashlib.sha256((root / name).read_bytes()).hexdigest() for name in (
         "core/research_recovery_store.py", "services/research_evidence_recovery.py",
         "services/research_candidate_review.py", "schemas/research_recovery.py",
+        "core/research_repair_store.py", "services/research_review_repair.py",
     )})
 
 
@@ -210,6 +211,10 @@ def prepare_claim(db: sqlite3.Connection, task_id: str,
                   approval: dict[str, Any]) -> dict[str, Any]:
     if not approval["actor"].strip() or not approval["reason"].strip():
         raise store.HarnessValidationError("restricted recovery needs an identified reason")
+    if approval.get("review_repair") is True:
+        from app.core.research_repair_store import prepare_claim as repair_claim
+
+        return repair_claim(db, task_id, approval)
     if approval.get("candidate_review_only") is True:
         current = _candidate_review_snapshot(db, task_id)
         if current["receipt"] is not None:
@@ -401,6 +406,15 @@ def candidate_review_status(work_id: str) -> dict[str, str] | None:
         result = _read_event(db, key + ":result") if receipt is not None else None
     if receipt is None:
         return None
+    latest = store.read_latest_checkpoint(work_id)
+    state = latest["envelope"]["state"] if latest else {}
+    repair = state.get("review_repair")
+    if isinstance(repair, dict):
+        action_key = "research_review_repair:" + repair["repair_work_id"]
+        actions = state.get("cost_action_progress", {}).get(action_key, {})
+        return {"authority_hash": digest(repair), "reason_code": (
+            "research_review_repair_no_progress" if actions.get("stagnant", 0) >= 2
+            else "research_review_repair_required")}
     coverage = (result or {}).get("coverage_review") or {}
     reason = ("research_candidate_coverage_blocked" if coverage.get("status") == "blocked"
               else "restricted_candidate_review_consumed")

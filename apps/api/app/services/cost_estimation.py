@@ -265,6 +265,15 @@ def _task_steps(snapshot: dict[str, Any]) -> tuple[list[dict[str, Any]], dict[st
         }
         rows = ([] if key == "outline_compose" or work["kind"] == "publication_preview"
                 else _reviews(snapshot, work))
+        if author and rows is not None and work["kind"] == "research":
+            latest = harness_store.read_latest_checkpoint(work["work_item_id"])
+            state = latest["envelope"]["state"] if latest else {}
+            if state.get("review_repair") and state.get("phase") not in {"review", "completed"}:
+                # A review-derived repair needs an author request before the
+                # projected future review batches. Never substitute the latter
+                # for the actual request's required completion step.
+                model_steps.append({"step_key": key + ":author", "work_key": key,
+                    "single_request": False, "amounts": {"model_requests": 1}})
         if key == "outline_compose" and author:
             model_steps.append(
                 {
@@ -589,13 +598,18 @@ def _material_reviews(
     if any(binding.get(key) != value for key, value in expected.items()):
         raise ValueError("Research completion projection lost current input binding")
     policy = research_policy_hash(snapshot["revision"]["manifest"])
-    compatibility = _format_compatibility(
-        {**work, "task_id": snapshot["task"]["task_id"]},
-        snapshot["revision"],
-        latest,
-        policy,
-    )
-    state = _research_checkpoint_state(latest, policy, compatibility)
+    if binding["policy_hash"] != policy:
+        # Forecast the future review work from the verified saved candidate;
+        # this does not authorize adopting its old policy or dispatching it.
+        # Actual execution still requires the explicit policy/input handoff.
+        from app.services.harness_research_checkpoint import _validated_state
+
+        state = _validated_state(envelope, policy_hash=binding["policy_hash"])
+    else:
+        compatibility = _format_compatibility(
+            {**work, "task_id": snapshot["task"]["task_id"]},
+            snapshot["revision"], latest, policy)
+        state = _research_checkpoint_state(latest, policy, compatibility)
     progress = MaterialProgress(
         None,
         binding["topic"],

@@ -453,7 +453,7 @@ _COVERAGE_PROMPT = """你是课程材料审核员。对照课程约束,判断材
 
 # 覆盖审查按材料内容哈希缓存:同一材料重复交付不再调模型(缺口结论沿用,逼 agent 真改)。
 _COVERAGE_MEMO: dict[str, dict[str, Any]] = {}
-_COVERAGE_RULES_ID = "research-coverage-review-v2-contract-source-decisions"
+_COVERAGE_RULES_ID = "research-coverage-review-v3-material-stage"
 
 
 def _coverage_constraints(context: dict[str, Any]) -> dict[str, Any]:
@@ -490,6 +490,16 @@ def _coverage_constraints(context: dict[str, Any]) -> dict[str, Any]:
             {"id": "applicability", **contract.applicability.model_dump(mode="json")},
         ])
         constraints["required_items"] = requirements
+        constraints["stage_semantics"] = {
+            "stage": "research_material",
+            "required_now": "核查来源材料是否足以支撑后续教学、练习和判分,不评定学习者已掌握",
+            "learner_evidence": "契约中的学习者作答/先修验证在教学与学习环节取证;"
+            "Research须保留这些后续要求并提供可支撑讲解/检查的材料,不能要求尚未产生的作答或捏造记录",
+            "scope": "按契约排除项的完整限定判断越界;来源为某语言API不自动使通用机制事实越界;"
+            "不得将深入边界语义、工程实现或性能基准加入仅基本机制的课程",
+            "teaching_derivation": "允许从引文一般规则明确标为教学推导的例子/反例;"
+            "不把自造例子说成原文实测或学习者实际作答",
+        }
     return constraints
 
 
@@ -1445,10 +1455,12 @@ def _material_loop(
     topic: str, phase: str, *, research_context: dict[str, Any] | None,
     material_filename: str | None, max_turns: int | None,
     on_checkpoint: Callable[[Path], None] | None = None,
+    restored_progress: MaterialProgress | None = None,
 ) -> dict[str, Any]:
     subtopic = phase.removeprefix("material:").split(":gap", 1)[0]
-    progress = MaterialProgress(_checkpoint_path(material_filename) if material_filename else None,
-                                topic, subtopic, research_context, on_checkpoint=on_checkpoint)
+    progress = restored_progress or MaterialProgress(
+        _checkpoint_path(material_filename) if material_filename else None,
+        topic, subtopic, research_context, on_checkpoint=on_checkpoint)
     if progress.pages:
         print(f"📦 从抓取检查点恢复 {len(progress.pages)} 页正文、"
               f"{len(progress.state['points'])} 条要点", flush=True)
@@ -1462,8 +1474,13 @@ def _material_loop(
              "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0}
     calls: list[dict[str, Any]] = []
     history: list[dict[str, Any]] = []
-    checked_hash: str | None = None
-    stage = phase.rsplit(":", 1)[-1] if ":gap" in phase else "main"
+    # The exact rejected candidate already has its independent review. The
+    # distinct repair authority admits an author first, never replays review-only.
+    checked_hash: str | None = (digest(progress.material())
+        if progress.repair_authority is not None and progress.state["phase"] != "review"
+        else None)
+    stage = ("review_repair" if progress.repair_authority is not None else
+             phase.rsplit(":", 1)[-1] if ":gap" in phase else "main")
     turns_budget = progress.stage_limit(stage, turns_budget)
     model_s = 0.0
 

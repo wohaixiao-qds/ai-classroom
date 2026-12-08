@@ -47,6 +47,7 @@ from app.schemas.research_recovery import (
     ResearchCandidateReviewApproval,
     ResearchEvidenceRecoveryApproval,
     ResearchEvidenceRecoveryView,
+    ResearchReviewRepairApproval,
 )
 from app.services import harness_api as service
 from app.services import (
@@ -56,6 +57,7 @@ from app.services import (
     outline_rerun,
     research_candidate_review,
     research_evidence_recovery,
+    research_review_repair,
 )
 
 router = APIRouter(prefix="/api/v1/harness", tags=["harness"])
@@ -210,6 +212,18 @@ def research_candidate_review_execute(
     task_id: str, request: ResearchCandidateReviewApproval,
 ) -> object:
     return _call(lambda: research_candidate_review.approve_and_execute(task_id, request))
+
+
+@router.get("/tasks/{task_id}/research-review-repair",
+            response_model=ResearchEvidenceRecoveryView)
+def research_review_repair_preview(task_id: str) -> object:
+    return _call(lambda: research_review_repair.preview(task_id))
+
+
+@router.post("/tasks/{task_id}/research-review-repair",
+             response_model=ResearchEvidenceRecoveryView)
+def research_review_repair_execute(task_id: str, request: ResearchReviewRepairApproval) -> object:
+    return _call(lambda: research_review_repair.approve_and_execute(task_id, request))
 
 
 @router.post("/tasks/{task_id}/continue", response_model=HarnessOperationResult)

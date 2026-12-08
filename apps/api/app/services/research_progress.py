@@ -105,7 +105,8 @@ class MaterialProgress:
                  context: dict[str, Any] | None, *,
                  on_checkpoint: Callable[[Path], None] | None = None,
                  restored_state: dict[str, Any] | None = None,
-                 manifest: dict[str, Any] | None = None) -> None:
+                 manifest: dict[str, Any] | None = None,
+                 repair_authority: dict[str, Any] | None = None) -> None:
         from app.core.harness_policy import current_manifest
         from app.core.harness_resources import cost_control_enabled
 
@@ -113,6 +114,9 @@ class MaterialProgress:
             manifest if manifest is not None else current_manifest() or {}
         )
         self.cost_control = cost_control_enabled(self._manifest)
+        # Only the normal CAS repair service supplies this capability. Restoring
+        # checkpoint data alone never reopens an author stopped by no-progress.
+        self.repair_authority = copy.deepcopy(repair_authority)
         self.path = path
         self._on_checkpoint = on_checkpoint
         self.topic = topic
@@ -273,6 +277,8 @@ class MaterialProgress:
             if type(author_limit) is not int or author_limit not in (16, 20):
                 raise ValueError("Research显式作者轮次授权无效")
             limits = {"main": author_limit, "gap1": GAP_TURN_LIMIT, "gap2": GAP_TURN_LIMIT}
+            if cost_control and isinstance(state.get("review_repair"), dict):
+                limits["review_repair"] = author_limit
             if (not isinstance(values, dict) or not values.keys() <= limits.keys()
                     or any(type(count) is not int
                            or count < (1 if key == "round_limits" else 0)
@@ -434,6 +440,8 @@ class MaterialProgress:
         return digest(self.material())
 
     def tool_names(self, stage: str, limit: int) -> set[str]:
+        if self.repair_authority is not None:
+            return {"read_snapshot", "save_material_points"}
         if self.cost_control:
             return {"web_search", "fetch_page", "read_snapshot", "save_material_points"}
         names = {"save_material_points"}
@@ -455,6 +463,10 @@ class MaterialProgress:
 
     def claim_tool(self, name: str, args: dict[str, Any], *, saving_only: bool,
                    stage: str = "main") -> str | None:
+        if self.repair_authority is not None and (
+                name not in {"read_snapshot", "save_material_points"}
+                or name == "read_snapshot" and args.get("url") not in self.pages):
+            return "本次修订仅可读取已保存快照并修正具名finding;没有外搜或新增抓取权限"
         if self.cost_control:
             if name in {"web_search", "fetch_page"}:
                 if name == "fetch_page" and args.get("url") in self.pages:
@@ -691,6 +703,18 @@ class MaterialProgress:
                 or not all(isinstance(identifier, str) for identifier in removed)
                 or not (incoming or removed)):
             raise ValueError("每批保存/删除最多12条要点,points/remove_ids 至少一项非空")
+        if self.repair_authority is not None:
+            allowed = set(self.repair_authority["editable_point_ids"])
+            # Newly saved repair points remain part of this same repair Work.
+            original = set(self.repair_authority["original_point_ids"])
+            allowed.update(p["id"] for p in self.state["points"] if p["id"] not in original)
+            if set(removed) - allowed or any(
+                    not isinstance(item, dict) or item.get("id") is not None
+                    and item["id"] not in allowed for item in incoming):
+                raise ValueError("仅可局部修改本次独立finding绑定的稳定point ID")
+            if any(not item.get("id") and item.get("heading") not in
+                   self.repair_authority["editable_headings"] for item in incoming):
+                raise ValueError("新增要点仅可补齐本次finding对应的材料组")
         current = copy.deepcopy(self.state["points"])
         known = {point["id"] for point in current}
         if set(removed) - known:
@@ -814,6 +838,10 @@ class MaterialProgress:
         self.persist()
 
     def next_action(self) -> str:
+        if self.repair_authority is not None:
+            return ("仅修订授权的独立findings;使用现有原文/摘录,明确教学推导和来源事实的边界;"
+                    "不伪造学习者作答或先修验证;保存后完整覆盖审查和独立原文复审。"
+                    + json.dumps(self.state.get("validation_errors", []), ensure_ascii=False))
         if self.state.get("save_failures"):
             return str(self.state["save_failures"][0]["next_action"])
         if any("材料证据不支持:" in error for error in self.state.get("validation_errors", [])):
@@ -874,6 +902,7 @@ class MaterialProgress:
                     "soft_base_author_turns": 20,
                     "counters": self.budget,
                     "continuation": research_material_cost.author_decision(self),
+                    "review_repair": self.repair_authority,
                     "delivery_rule": "新增保存实际excerpt_id;修改沿用稳定point-id。"
                     "保持既定目标;完整独立反馈可首修,同反馈的修订和重审共享原工作;"
                     "跨软份额按证据进展续行,连续两次动作无有效产物/证据变化停止。"

@@ -390,6 +390,11 @@ def _format_compatibility(
 ) -> dict[str, Any] | None:
     from app.core import cost_checkpoint
 
+    if latest["envelope"]["binding"].get("review_repair_authority_hash"):
+        from app.core.research_repair_store import verify_checkpoint_authority
+
+        verify_checkpoint_authority(work, revision, latest, policy)
+        return None  # Exact new policy, with its own semantic handoff receipt.
     implementation = _implementation_compatibility(work, revision, latest, policy)
     if implementation is not None:
         return implementation
@@ -474,7 +479,8 @@ def _validated_state(
     clean = {key: copy.deepcopy(state[key]) for key in _STATE_KEYS}
     for key in ("source_candidates", "review_failure", "material_review_receipt",
                 "coverage_format_repair", "save_failures", "save_errors", "cost_policy_hash",
-                "cost_continuation", "cost_action_progress", "coverage_review_receipt"):
+                "cost_continuation", "cost_action_progress", "coverage_review_receipt",
+                "review_repair"):
         if key in state:
             clean[key] = copy.deepcopy(state[key])
     manifest = research_cost.manifest_for(envelope)
@@ -616,6 +622,13 @@ def _monotonic(previous: dict[str, Any], state: dict[str, Any]) -> None:
     research_cost.validate(state, previous)
     if state.get("cost_policy_hash"):
         research_material_cost.validate_review_history(state, previous)
+    prior_repair = previous.get("review_repair")
+    if prior_repair is not None:
+        current = state.get("review_repair", {})
+        if (any(current.get(key) != value for key, value in prior_repair.items()
+                if key != "admissions") or current.get("admissions", [
+                ])[:len(prior_repair["admissions"])] != prior_repair["admissions"]):
+            raise ValueError("Research repair authority/history cannot change or disappear")
     old, new = previous["budget"], state["budget"]
     if new.get("research_author_round_limit") != old.get("research_author_round_limit"):
         raise ValueError("Research author round authorization cannot change during execution")

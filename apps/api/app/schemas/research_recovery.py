@@ -52,3 +52,9 @@ class ResearchCandidateReviewApproval(HarnessSchema):
     idempotency_key: str = Field(min_length=1, max_length=160)
     actor: str = Field(min_length=1, max_length=200)
     reason: str = Field(min_length=1, max_length=4000)
+
+
+class ResearchReviewRepairApproval(ResearchCandidateReviewApproval):
+    """A distinct author repair, bound to independent findings and both policies."""
+    repair_work_id: str = Field(pattern=r"^[0-9a-f]{64}$")
+    repair_policy_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
