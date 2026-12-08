@@ -361,7 +361,22 @@ def author_decision(progress: Any) -> dict[str, Any]:
     action_key = ("research_review_repair:" + progress.repair_authority["repair_work_id"]
                   if progress.repair_authority is not None else "research_material")
     actions = state.get("cost_action_progress", {}).get(action_key, {})
-    if actions.get("stagnant", 0) >= 2:
+    diagnostic = state.get("diagnostic_action", {})
+    live_ticket = False
+    if diagnostic.get("status") == "consumed":
+        from app.core.call_budget import current_harness_context
+
+        context = current_harness_context()
+        identity = context.identity if context is not None else None
+        live_ticket = bool(identity and diagnostic.get("attempt_id") == identity.attempt_id)
+    diagnostic_waiting = diagnostic.get("status") == "available" or live_ticket
+    if (decision.get("reason_code") in {
+            "progress_required", "continuation_progress_required"}
+            and diagnostic_waiting
+            and decision.get("used", 0) < decision.get("soft_base", 0)):
+        decision.update(allowed=True, reason_code="research_material_diagnostic_once")
+    if (actions.get("stagnant", 0) >= 2
+            and not diagnostic_waiting):
         decision.update(allowed=False, reason_code="content_no_progress")
     return decision
 
@@ -374,18 +389,53 @@ def require_author(progress: Any) -> None:
 
 
 def record_turn(progress: Any, before: str) -> None:
-    try:
-        key = ("research_review_repair:" + progress.repair_authority["repair_work_id"]
-               if progress.repair_authority is not None else "research_material")
-        business.observe_action(
-            progress.state, key, before, research_cost.fingerprint(progress.state)
-        )
-        if progress.repair_authority is None:
-            progress.budget["no_progress_turns"] = progress.state["cost_action_progress"][
-                "research_material"
-            ]["stagnant"]
-    finally:
+    key = ("research_review_repair:" + progress.repair_authority["repair_work_id"]
+           if progress.repair_authority is not None else "research_material")
+    item = progress.state.setdefault("cost_action_progress", {}).setdefault(
+        key, {"observations": [], "stagnant": 0})
+    after = research_cost.fingerprint(progress.state)
+    changed = before != after
+    item["observations"].append({"before": before, "after": after, "changed": changed})
+    item["stagnant"] = 0 if changed else item["stagnant"] + 1
+    if progress.repair_authority is None:
+        progress.budget["no_progress_turns"] = item["stagnant"]
+        diagnostic = progress.state.get("diagnostic_action")
+        if (diagnostic is None and item["stagnant"] >= 2 and not changed):
+            from app.services.research_progress import target_diagnostic
+
+            ticket = target_diagnostic(progress)
+            if ticket is not None:
+                progress.state["diagnostic_action"] = ticket
+            else:
+                progress.state["diagnostic_action"] = {
+                    "status": "failed",
+                    "reason_code": "research_material_diagnostic_target_unavailable",
+                    "target_gap": str((progress.gaps or progress.state.get(
+                        "validation_errors", ["明确内容缺口不可用"]))[0])[:500],
+                    "calls": 0,
+                }
+                progress.persist()
+                from app.core.cost_runtime import stop
+
+                raise stop("content_no_progress",
+                           "无法把诊断授权绑定到明确缺口和原文片段，停止并保留检查点")
+        elif item["stagnant"] >= 2 and diagnostic and diagnostic.get("status") == "consumed":
+            diagnostic["status"] = "failed"
+            progress.persist()
+            from app.core.cost_runtime import stop
+
+            raise stop("content_no_progress",
+                       "单次定向诊断未产生进展；保留原预算、材料与检查点")
+        elif changed and progress.state.get("diagnostic_action", {}).get(
+                "status") == "consumed":
+            progress.state["diagnostic_action"]["status"] = "completed"
+    elif item["stagnant"] >= 2:
         progress.persist()
+        from app.core.cost_runtime import stop
+
+        raise stop("content_no_progress",
+                   "受限修订连续两次未产生进展；保留原预算、材料与检查点")
+    progress.persist()
 
 
 def review_attempts(

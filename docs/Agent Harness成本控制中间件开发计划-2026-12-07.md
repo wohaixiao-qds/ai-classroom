@@ -434,6 +434,15 @@ J1 基础提交为 `d630ca3`，J2～J4 后端接线为 `d96106a`，正常界面�
 - **本片验证与证据**：11个Python文件Ruff/定向strict mypy通过，正常OpenAPI生成与TypeScript通过，diff检查通过；正常API已实证收据/新作者Loop/检查点/逐请求结算/停止/幂等和状态对齐。新政策下独立复审通过、Research接受、Plan、正文和首课预览仍未覆盖；trace观测补线只静态通过，不消费凑验证。证据`.debug/cost-dev-20261208/binary-search-review-repair/`中的`execution-summary.json`、`checkpoint-round-evidence.json`、`final-recovery.json`、`final-repair-view.json`与原始请求/结果。保留继承dirty及另一窗口UI提交，不发布/设active/写学习库或知识库/远程推送。
 - **历史检查与持续限制**：前片4个Python文件Ruff/定向strict mypy及diff检查通过；前片正常OpenAPI生成/TS、CostPanel定向oxlint无error/3项既有effect警告保留。不新增模拟矩阵。旧完整77文件外部frozen_replay类型问题仍按§10.1披露。4b2f尾片真实final缺失的原始原因和所有15秒超界根因仍未完全证实，不宣称建立15秒绝对上界或所有崩溃分支通过。旧证据位于`.debug/cost-dev-20261208/binary-search-tail/`。保留所有继承dirty，不发布/设active/写知识库/远程推送。
 
+### 10.6 Agent Loop 停止/准入/恢复判定收敛（2026-12-08）
+
+- **实现范围**：保留 Research、Prep、Outline 各自循环。Research 的 `curriculum_decision()` 同时供 provider 前与 Harness recovery 使用，分开报告重复报告、作者无进展和独立审查无净改善；经 `_restore_state()` 验证的 ReAct/审查修正收据只放行其绑定的一次纠正动作，不增加原轮数、不绕过独立审查或账户准入。Outline 有效停滞读取当前 provenance 边界，旧累计计数继续留作审计。Prep 在 provider 前与恢复投影共用 `prep_decision_for_state()`；本地成本投影不再漏掉两次动作无进展，常规不可达的 `_grant_plan_turn()` COST_CONTROL 分支已删除，旧非成本路径保留。
+- **Research 材料一次性诊断**：票据在检查点持久化并绑定具名缺口、来源 URL、摘录及（可定位时）稳定要点 ID。领取前为 `available`，开始 Attempt 前耐久置 `consumed`；单次 `save_material_points` 严格限一要点并先持久化 calls=1。真实进展写 `completed` 并恢复普通工具；无进展写 `failed` 并停止；恢复遇到 `consumed` 不重发。缺口无法绑定精确原文时持久失败并保持停止。未消费模型验证该分支。
+- **稳定原因/API/UI**：复用 `_reason_category()` 和现有 `HarnessWorkDecision`、`HarnessRecoveryPlan`、`HarnessWorkView`。已知 content、账户/局部资源、Gate/dependency、execution/protocol reason 显式分类；未知码归 execution/protocol。Recovery item 保留 checkpoint、历史内容、成本、Gate、dependency、execution 与 Attempt terminal 原因；顶层无可派发原因指向实质阻塞项。API TaskDetail 在有停止码时展示整体分类与原 stop_code；阶段明细展示自身分类。
+- **真实链路边界**：没有触发 provider、模型或工具消费，没有派发/恢复首课或写数据库。正常只读 GET 首课 `b6d98014…` 返回 blocked / `research_checkpoint_policy_changed` / execution-protocol，Research 明细保留历史 `research_review_repair_no_progress`、Attempt `review_repair_blocked`；Plan 依赖 Gate 为 `work_item_dependency_not_accepted`，capabilities 只有 cancel。实际原因是该 repair receipt 绑定旧 `research_policy_hash`，当前 `verify_checkpoint_authority()` 抛 `Research repair checkpoint authorization changed`；未加兼容组合或伪造收据。故新 no-progress/一次性诊断行为和继续后的完整下游闭环没有在这门课真实执行验证。
+- **检查**：12 个相关 Python 文件 Ruff 与 strict mypy 通过；23 个稳定 reason 分类断言通过；正常 OpenAPI 生成、前端定向 oxlint、TypeScript/Vite build 与 `git diff --check` 通过。Vite 仅有既存的大 chunk 提示。没有新增模拟测试矩阵。
+- **交付限制**：保留其他窗口继承修改，不触碰 H8 运行清单；没有清空数据库、创建任务/预算、改额度、发布或远程推送。首课仍因 policy receipt mismatch blocked；本节不宣称全链通过。
+
 ## 11. 执行窗口派发约定
 
 一个用户可见的新执行窗口承接全部切片并作为业务代码主写者，工作位置为原项目。可使用只读子代理补漏/复审，但不要让多个窗口同时写 `harness_store`、`harness_runtime`、`call_budget`、Agent 循环及生成类型。

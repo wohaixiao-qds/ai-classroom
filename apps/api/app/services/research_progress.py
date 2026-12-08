@@ -100,6 +100,46 @@ def atomic_json(path: Path, value: dict[str, Any]) -> None:
         temporary.unlink(missing_ok=True)
 
 
+def target_diagnostic(progress: Any) -> dict[str, Any] | None:
+    """Build one persisted diagnostic ticket bound to a concrete gap and source."""
+    state = progress.state
+    gaps = [*progress.gaps, *state.get("validation_errors", [])]
+    if not gaps:
+        return None
+    target_gap = str(gaps[0])[:500]
+    point_ids = re.findall(r"point-[0-9a-f]{20}", target_gap)
+    point = next((item for item in state["points"] if item["id"] in point_ids), None)
+    if point is not None:
+        target_url = point["url"]
+        target_point_id = point["id"]
+        body = normalized_body(progress.pages.get(target_url, ""))
+        excerpt_id = next((identifier for identifier, excerpt in state["excerpts"].items()
+                           if excerpt["url"] == target_url
+                           and point["quote"] in body[excerpt["start"]:excerpt["end"]]), None)
+    else:
+        target_url = next((url for url in progress.pages if url in target_gap), None)
+        target_point_id = None
+        excerpt_id = next((identifier for identifier, excerpt in state["excerpts"].items()
+                           if excerpt["url"] == target_url), None)
+    if target_url not in progress.pages:
+        return None
+    if excerpt_id is None:
+        return None
+    heading = point.get("heading") if point is not None else None
+    return {
+        "status": "available",
+        "reason_code": "research_material_diagnostic_once",
+        "target_gap": target_gap,
+        "target_url": target_url,
+        "target_point_id": target_point_id,
+        "target_excerpt_id": excerpt_id,
+        "target_heading": heading,
+        "target_action": ("revise_bound_point_text" if target_point_id
+                          else "add_one_point_from_bound_excerpt"),
+        "calls": 0,
+    }
+
+
 class MaterialProgress:
     def __init__(self, path: Path | None, topic: str, subtopic: str,
                  context: dict[str, Any] | None, *,
@@ -150,6 +190,32 @@ class MaterialProgress:
                         or text_hash(page["body"]) != page.get("sha256")):
                     raise ValueError("调研快照哈希不匹配,保留原文件并停止恢复")
             self.state.update(loaded)
+        ticket = self.state.get("diagnostic_action")
+        if ticket is not None:
+            unavailable = (isinstance(ticket, dict)
+                           and ticket.get("status") == "failed"
+                           and ticket.get("reason_code")
+                           == "research_material_diagnostic_target_unavailable"
+                           and ticket.get("calls") == 0)
+            if (not isinstance(ticket, dict)
+                    or ticket.get("status") not in {"available", "consumed", "completed", "failed"}
+                    or not isinstance(ticket.get("target_gap"), str)
+                    or type(ticket.get("calls")) is not int
+                    or ticket["calls"] not in (0, 1)
+                    or not unavailable and (
+                        ticket.get("target_url") not in self.pages
+                        or ticket.get("target_excerpt_id") not in self.state["excerpts"]
+                        or self.state["excerpts"][ticket["target_excerpt_id"]]["url"]
+                        != ticket["target_url"]
+                        or ticket.get("target_action") not in {
+                            "revise_bound_point_text", "add_one_point_from_bound_excerpt"}
+                        or (ticket.get("target_point_id") is not None)
+                        != (ticket.get("target_action") == "revise_bound_point_text")
+                        or ticket.get("status") == "completed" and ticket["calls"] != 1
+                        or ticket.get("target_point_id") is not None
+                        and not any(point["id"] == ticket["target_point_id"]
+                                    for point in self.state["points"]))):
+                raise ValueError("一次性诊断票据与缺口/来源检查点不匹配")
         research_cost.bind(self.state, self._manifest, restored=bool(loaded))
         self.state.update(version=3, research_context_hash=digest(context))
         defaults: dict[str, Any] = {
@@ -394,6 +460,16 @@ class MaterialProgress:
         return limits[stage] if self.cost_control else min(limit, limits[stage])
 
     def begin_turn(self, stage: str, turn: int) -> None:
+        diagnostic = self.state.get("diagnostic_action", {})
+        if self.cost_control and diagnostic.get("status") == "available":
+            diagnostic["status"] = "consumed"
+            diagnostic["stage"] = stage
+            diagnostic["turn"] = turn
+            from app.core.call_budget import current_harness_context
+
+            context = current_harness_context()
+            identity = context.identity if context is not None else None
+            diagnostic["attempt_id"] = identity.attempt_id if identity is not None else None
         if not self.cost_control and stage != "main" and turn == 1:
             self.budget["no_progress_turns"] = 0
         self.budget["rounds"][stage] = turn
@@ -417,6 +493,9 @@ class MaterialProgress:
         # missing tail. Keep the existing search/fetch quotas available to switch source.
         needs_new_source = needs_new_source or bool(
             self.gaps and self.budget.get("last_snapshot_read", {}).get("needs_other_source"))
+        ticket = self.state.get("diagnostic_action", {})
+        if self.cost_control:
+            return ticket.get("status") in {"available", "consumed"}
         return (bool(self.pages) and self.budget["no_progress_turns"] >= 2
                 and not needs_new_source)
 
@@ -443,6 +522,9 @@ class MaterialProgress:
         if self.repair_authority is not None:
             return {"read_snapshot", "save_material_points"}
         if self.cost_control:
+            if self.state.get("diagnostic_action", {}).get("status") in {
+                    "available", "consumed"}:
+                return {"save_material_points"}
             return {"web_search", "fetch_page", "read_snapshot", "save_material_points"}
         names = {"save_material_points"}
         if not self.saving_only(stage, limit):
@@ -463,6 +545,40 @@ class MaterialProgress:
 
     def claim_tool(self, name: str, args: dict[str, Any], *, saving_only: bool,
                    stage: str = "main") -> str | None:
+        diagnostic = self.state.get("diagnostic_action", {})
+        if self.cost_control and diagnostic.get("status") in {"available", "consumed"}:
+            points = args.get("points")
+            excerpt_id = points[0].get("excerpt_id") if (
+                isinstance(points, list) and len(points) == 1
+                and isinstance(points[0], dict)) else None
+            excerpt = self.state.get("excerpts", {}).get(excerpt_id, {})
+            bound_url = points[0].get("url") if (
+                isinstance(points, list) and len(points) == 1
+                and isinstance(points[0], dict)) else None
+            existing_point: dict[str, Any] = next((point for point in self.state["points"]
+                                   if isinstance(points, list) and len(points) == 1
+                                   and isinstance(points[0], dict)
+                                   and point["id"] == points[0].get("id")), {})
+            point_url = bound_url or excerpt.get("url") or existing_point.get("url")
+            if (diagnostic.get("status") != "consumed" or name != "save_material_points"
+                    or diagnostic.get("calls", 0) >= 1
+                    or not isinstance(points, list) or len(points) != 1
+                    or args.get("remove_ids", [])
+                    or not isinstance(points[0], dict)
+                    or point_url != diagnostic.get("target_url")):
+                return ("本次持久化诊断只允许一次 save_material_points 调用，"
+                        "且只能提交授权原文中的一个要点")
+            if (diagnostic.get("target_point_id")
+                    and points[0].get("id") != diagnostic["target_point_id"]):
+                return "本次诊断只可修正票据绑定的要点"
+            if diagnostic.get("target_point_id") and set(points[0]) != {"id", "text"}:
+                return "本次诊断只可修改绑定要点的文字，并沿用票据中核对过的原文证据"
+            if (not diagnostic.get("target_point_id")
+                    and (points[0].get("id") is not None
+                         or excerpt_id != diagnostic.get("target_excerpt_id"))):
+                return "本次诊断只可依据票据绑定的原文片段新增一个要点"
+            diagnostic["calls"] = 1
+            self.persist()
         if self.repair_authority is not None and (
                 name not in {"read_snapshot", "save_material_points"}
                 or name == "read_snapshot" and args.get("url") not in self.pages):
@@ -895,6 +1011,20 @@ class MaterialProgress:
                 )
                 if len(source_gap_excerpts) >= 16:
                     break
+            ticket = self.state.get("diagnostic_action", {})
+            diagnostic_evidence = None
+            if ticket.get("status") in {"available", "consumed"}:
+                ref = self.state["excerpts"][ticket["target_excerpt_id"]]
+                body = normalized_body(self.pages[ticket["target_url"]])
+                diagnostic_evidence = {
+                    "gap": ticket["target_gap"],
+                    "action": ticket["target_action"],
+                    "point_id": ticket.get("target_point_id"),
+                    "excerpt_id": ticket["target_excerpt_id"],
+                    "url": ticket["target_url"],
+                    "sha256": ref["sha256"],
+                    "text": body[ref["start"]:ref["end"]],
+                }
             return "程序保存的调研进度(统一成本账户准入,基础份额不是硬上限):\n" + json.dumps(
                 {
                     "phase": self.state["phase"],
@@ -903,6 +1033,14 @@ class MaterialProgress:
                     "counters": self.budget,
                     "continuation": research_material_cost.author_decision(self),
                     "review_repair": self.repair_authority,
+                    "diagnostic_action": self.state.get("diagnostic_action"),
+                    "diagnostic_evidence": diagnostic_evidence,
+                    "diagnostic_instruction": (
+                        "仅可针对诊断票据中的target_gap和target_url，"
+                        "使用target_excerpt_id提交一个要点；这是唯一一次诊断工具调用。"
+                        "若不能据该证据修复该缺口，停止并保留状态。"
+                        if self.state.get("diagnostic_action", {}).get("status")
+                        in {"available", "consumed"} else None),
                     "delivery_rule": "新增保存实际excerpt_id;修改沿用稳定point-id。"
                     "保持既定目标;完整独立反馈可首修,同反馈的修订和重审共享原工作;"
                     "跨软份额按证据进展续行,连续两次动作无有效产物/证据变化停止。"

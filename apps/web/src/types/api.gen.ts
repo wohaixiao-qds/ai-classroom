@@ -4856,6 +4856,8 @@ export interface components {
             next_action: string;
             /** Reason Code */
             reason_code: string | null;
+            /** Reason Category */
+            reason_category: ("content" | "cost/resource" | "gate/dependency" | "execution/protocol") | null;
             /** Local Budget */
             local_budget: {
                 [key: string]: unknown;
@@ -5091,6 +5093,12 @@ export interface components {
             decision: "reuse" | "review_only" | "revise" | "blocked" | "inspect";
             /** Reason Code */
             reason_code: string | null;
+            /** Reason Category */
+            reason_category: ("content" | "cost/resource" | "gate/dependency" | "execution/protocol") | null;
+            /** Reason Sources */
+            reason_sources: {
+                [key: string]: string | null;
+            };
             /** Source Hashes */
             source_hashes: {
                 [key: string]: string | null;
@@ -5120,6 +5128,12 @@ export interface components {
             accepted_hash: string | null;
             /** Stop Code */
             stop_code: string | null;
+            /** Reason Category */
+            reason_category: ("content" | "cost/resource" | "gate/dependency" | "execution/protocol") | null;
+            /** Reason Sources */
+            reason_sources: {
+                [key: string]: string | null;
+            };
         };
         /** JobDetail */
         JobDetail: {

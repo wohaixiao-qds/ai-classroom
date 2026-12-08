@@ -73,6 +73,9 @@ class HarnessHTTPModel(BaseModel):
 HarnessHash = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
 HarnessText = Annotated[str, Field(min_length=1, max_length=2000)]
 HarnessKey = Annotated[str, Field(min_length=1, max_length=128)]
+HarnessReasonCategory = Literal[
+    "content", "cost/resource", "gate/dependency", "execution/protocol"
+]
 
 
 class HarnessWorkDecision(HarnessHTTPModel):
@@ -82,6 +85,8 @@ class HarnessWorkDecision(HarnessHTTPModel):
     status: str
     decision: Literal["reuse", "review_only", "revise", "blocked", "inspect"]
     reason_code: str | None
+    reason_category: HarnessReasonCategory | None
+    reason_sources: dict[str, str | None]
     source_hashes: dict[str, str | None]
     local_resources: dict[str, Any] | None
 
@@ -115,6 +120,7 @@ class HarnessRecoveryPlan(HarnessHTTPModel):
     status: str
     next_action: str
     reason_code: str | None
+    reason_category: HarnessReasonCategory | None
     local_budget: dict[str, Any] | None
     work_items: list[HarnessWorkDecision]
     attempts: list[HarnessPlanAttempt]
@@ -344,6 +350,8 @@ class HarnessWorkView(HarnessHTTPModel):
     candidate_hash: str | None
     accepted_hash: str | None
     stop_code: str | None
+    reason_category: HarnessReasonCategory | None
+    reason_sources: dict[str, str | None]
 
 
 class HarnessBudgetView(HarnessHTTPModel):

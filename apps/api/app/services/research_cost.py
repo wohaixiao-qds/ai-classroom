@@ -157,12 +157,12 @@ def author_decision(state: dict[str, Any], key: str, next_action: str) -> dict[s
         progress=evidence_refs(state),
         review_state="complete" if reviews else "none",
     )
-    if state.get("stagnant_turns", 0) >= 2 or state.get("unchanged", 0) >= 2:
-        result.update(allowed=False, reason_code="content_no_progress")
     return result
 
 
-def curriculum_decision(state: dict[str, Any]) -> dict[str, Any]:
+def curriculum_decision(
+    state: dict[str, Any], *, one_time_correction: bool = False
+) -> dict[str, Any]:
     action = (
         "submit_curriculum_research:按具名反馈修订后提交完整报告"
         if state.get("report")
@@ -171,7 +171,20 @@ def curriculum_decision(state: dict[str, Any]) -> dict[str, Any]:
     external = state.get("cost_continuation", {}).get("curriculum_external", {})
     root = external.get("repair_root", {})
     key = "curriculum_external" if root and not root.get("closed") else "curriculum"
-    return author_decision(state, key, action)
+    result = author_decision(state, key, action)
+    if not result["allowed"]:
+        return result
+    from app.services.curriculum_review import no_progress_count
+
+    if no_progress_count(state) >= 2:
+        result.update(allowed=False, reason_code="curriculum_review_no_net_improvement")
+    elif state.get("unchanged", 0) >= 2 and not one_time_correction:
+        result.update(allowed=False, reason_code="curriculum_duplicate_report")
+    elif (not one_time_correction and (
+            state.get("cost_action_progress", {}).get(key, {}).get("stagnant", 0) >= 2
+            or state.get("stagnant_turns", 0) >= 2)):
+        result.update(allowed=False, reason_code="content_no_progress")
+    return result
 
 
 def curriculum_record(
@@ -367,7 +380,9 @@ def outline_decision(state: dict[str, Any]) -> dict[str, Any]:
                 mode="external_user_first_repair",
                 reason_code="user_rejection" if allowed else "complete_independent_review_first",
             )
-    if state.get("stagnant_turns", 0) >= 2:
+    from app.services.outline_provenance import no_progress
+
+    if result["allowed"] and no_progress(state) >= 2:
         result.update(allowed=False, reason_code="content_no_progress")
     return result
 

@@ -427,12 +427,21 @@ def detail_task(task_id: str) -> dict[str, Any]:
     work_views = []
     for work in snapshot["work_items"]:
         decision = decisions[work["work_item_id"]]
+        prior_attempt = next((row for row in reversed(snapshot["attempts"])
+                              if row.get("work_item_id") == work["work_item_id"]
+                              and row.get("terminal")), None)
+        attempt_terminal = prior_attempt.get("terminal", {}) if prior_attempt else {}
+        terminal_reason = next((attempt_terminal.get(key) for key in (
+            "stop_code", "reason_code", "stage_code") if attempt_terminal.get(key)), None)
         work_views.append({"work_item_id": work["work_item_id"], "work_key": work["work_key"],
             "kind": work["kind"],
             "status": work["status"], "decision": decision["decision"],
             "inherit_reason": decision["reason_code"] or "accepted_bytes_and_receipts_verified",
             "candidate_hash": work["candidate_hash"], "accepted_hash": work["accepted_hash"],
-            "stop_code": _safe_code(work.get("block_reason"))})
+            "stop_code": _safe_code(decision["reason_code"]),
+            "reason_category": decision["reason_category"],
+            "reason_sources": {**decision["reason_sources"],
+                               "attempt_terminal": _safe_code(terminal_reason)}})
     capabilities = []
     artifact_type = str(snapshot["revision"]["manifest"].get("artifact_type", "course"))
     if (plan["status"] == "ready_to_continue" and plan["next_action"] == "continue"):
@@ -487,7 +496,9 @@ def detail_task(task_id: str) -> dict[str, Any]:
     terminal_code = next((_safe_code(terminal.get(key))
         for key in ("stop_code", "reason_code", "stage_code")
         if _safe_code(terminal.get(key))), None)
-    stop_code = terminal_code or _safe_code(plan["reason_code"])
+    stop_code = (_safe_code(plan["reason_code"])
+                 if plan["status"] in {"blocked", "inspect_required", "budget_exhausted"}
+                 else terminal_code or _safe_code(plan["reason_code"]))
     if artifact_type == "system_outline":
         accepted_research = any(w["work_key"] == "curriculum_research"
                                 and w["status"] == "accepted" for w in snapshot["work_items"])

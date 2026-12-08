@@ -549,7 +549,12 @@ def enrich_research_snapshot(snapshot: dict[str, Any]) -> dict[str, Any]:
                         "blocking_reason": research_format_recovery_reason(
                             state, latest["envelope"]),
                     }
-            except (KeyError, TypeError, ValueError, OSError, harness_store.HarnessStoreError):
+            except ValueError as error:
+                reason = ("research_checkpoint_policy_changed"
+                          if "policy" in str(error).lower()
+                          or "authorization" in str(error).lower()
+                          else "research_checkpoint_state_invalid")
+            except (KeyError, TypeError, OSError, harness_store.HarnessStoreError):
                 reason = "research_checkpoint_state_invalid"
         item["checkpoint_reason"] = reason
     return snapshot

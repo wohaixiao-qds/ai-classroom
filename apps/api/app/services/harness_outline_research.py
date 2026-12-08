@@ -465,14 +465,16 @@ def enrich(snapshot: dict[str, Any]) -> dict[str, Any]:
                         and state["phase"] not in {"reviewing", "completed"}):
                     work["checkpoint_reason"] = "curriculum_author_turns_exhausted"
                 if cost_control_enabled(result["revision"]["manifest"]):
-                    admission = research_cost.curriculum_decision(state)
+                    # _restore_state sets these pending flags only after validating
+                    # the exact persisted correction receipt and its checkpoint.
+                    one_time_correction = bool(
+                        state.get("react_correction_pending")
+                        or state.get("review_policy_repair_pending"))
+                    admission = research_cost.curriculum_decision(
+                        state, one_time_correction=one_time_correction)
                     work["business_continuation"] = admission
                     if not admission["allowed"]:
                         work["checkpoint_reason"] = admission["reason_code"]
-                if (review_policy.no_progress_count(state) >= 2 or state.get("unchanged", 0) >= 2
-                        or state.get("stagnant_turns", 0) >= 2
-                        and not state.get("react_correction_pending")):
-                    work["checkpoint_reason"] = "curriculum_no_progress"
             except (KeyError, ValueError, OSError, store.HarnessStoreError):
                 work["checkpoint_reason"] = "curriculum_checkpoint_policy_or_state_changed"
     return result

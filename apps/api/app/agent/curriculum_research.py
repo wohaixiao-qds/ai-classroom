@@ -356,7 +356,10 @@ def run(cp: CurriculumCheckpoint) -> dict[str, Any]:
         while cp.cost_enabled or state["turns"] < state["turn_limit"]:
             ensure_job_active()
             if cp.cost_enabled:
-                cost_business.require(research_cost.curriculum_decision(state))
+                cost_business.require(research_cost.curriculum_decision(
+                    state, one_time_correction=(
+                        state.get("react_correction_pending") is True
+                        or state.get("review_policy_repair_pending") is True)))
             react_correction = state.get("react_correction_pending") is True
             review_repair = state.get("review_policy_repair_pending") is True
             correction_only = react_correction or review_repair
@@ -384,7 +387,8 @@ def run(cp: CurriculumCheckpoint) -> dict[str, Any]:
                     {
                         "author_turns_used": state["turns"],
                         "author_soft_base": state["turn_limit"],
-                        "continuation": research_cost.curriculum_decision(state),
+                        "continuation": research_cost.curriculum_decision(
+                            state, one_time_correction=correction_only),
                     }
                     if cp.cost_enabled
                     else {"remaining_author_turns": state["turn_limit"] - state["turns"]}
@@ -506,14 +510,17 @@ def run(cp: CurriculumCheckpoint) -> dict[str, Any]:
                 if review(cp, intent):
                     return state
             if state["unchanged"] >= 2:
-                raise ValueError("no_progress:同一报告两次无变化，不重复审查")
+                raise ValueError("curriculum_duplicate_report:同一报告两次无变化，不重复审查")
             if review_policy.no_progress_count(state) >= 2:
-                raise ValueError("no_progress:两次修订审查无同源净进展，保留具名问题与原额度")
+                raise ValueError(
+                    "curriculum_review_no_net_improvement:两次修订审查无同源净进展，"
+                    "保留具名问题与原额度")
             state["stagnant_turns"] = (0 if changed or new_observation else
                                        state.get("stagnant_turns", 0) + 1)
             cp.persist()
             if state["stagnant_turns"] >= 2:
-                raise ValueError("no_progress:连续两轮无新增证据/搜索线索/报告变更，停止重复读取")
+                raise ValueError(
+                    "content_no_progress:连续两轮无新增证据/搜索线索/报告变更，停止重复读取")
         state["phase"] = "stopped"
         state["issues"].append(
             f"local_resource_exhausted:已授权{state['turn_limit']}作者轮已用完，不自动补轮或重建Task")

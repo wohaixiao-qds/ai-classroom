@@ -74,6 +74,47 @@ class RecoveryPlanError(RuntimeError):
     """A plan is incomplete, stale, or cannot safely authorize execution."""
 
 
+def _reason_category(reason: str | None) -> str | None:
+    if reason is None:
+        return None
+    if reason in {"local_author_request_unavailable", "local_review_identity_unknown"}:
+        return "execution/protocol"
+    if reason.startswith(("content_", "outline_no_progress")) or reason in {
+        "no_progress", "candidate_unchanged", "curriculum_no_progress",
+        "curriculum_duplicate_report", "curriculum_review_no_net_improvement",
+        "research_review_repair_no_progress", "progress_required",
+        "continuation_progress_required",
+    }:
+        return "content"
+    if (reason.startswith(("cost_", "insufficient_", "continuation_resources_"))
+            or reason in {
+        "budget_exhausted", "shared_resource_exhausted", "resource_denied",
+        "cost_permission_required", "local_budget_exhausted",
+        "curriculum_author_turns_exhausted",
+        "account_not_authorized", "period_not_authorized", "scope_not_enabled",
+        "scope_binding_changed", "resource_policy_binding_changed",
+        "completion_plan_stale", "completion_step_stale", "step_inflight",
+        "dimension_not_authorized", "limit_exceeded", "activity_tail_unproven",
+        "cash_currency_conflict", "cash_projection_stale", "future_cash_unknown",
+        "upper_bound_invalid", "future_obligations_stale",
+        "local_resource_exhausted", "local_section_time_exhausted",
+        "local_review_retry_exhausted", "local_logical_calls_exhausted",
+        "local_attempts_exhausted", "local_token_units_exhausted",
+        "local_transport_retry_exhausted", "local_budget_integrity_unknown",
+    }):
+        return "cost/resource"
+    if (reason in {
+            "continuation_review_proof_required", "continuation_review_root_required",
+            "complete_independent_review_first",
+            "research_candidate_coverage_blocked", "outline_requires_revision",
+            "outline_confirmed_handoff_not_implemented",
+            "candidate_requires_gate_or_semantic_review",
+    } or reason == "quality_rejected"
+            or any(part in reason for part in ("gate", "dependency", "review", "confirmation"))):
+        return "gate/dependency"
+    return "execution/protocol"
+
+
 @dataclass(frozen=True)
 class ExistingAttempt:
     """An idempotent replay result that must not start a second worker."""
@@ -2141,6 +2182,10 @@ def _work_item_decisions(
             "review_report": item.get("review_report_hash"),
             "dependencies": digest(item.get("dependencies", [])),
             "checkpoint": checkpoint_source(item.get("checkpoint")),
+            "checkpoint_reason": item.get("checkpoint_reason"),
+            "inspection_reason": inspection_reason,
+            "content_continuation": digest(item.get("content_continuation")),
+            "business_continuation": digest(item.get("business_continuation")),
             "research_policy": item.get("research_policy"),
             "research_format_policy": item.get("research_format_policy"),
             "research_format_compatibility": item.get("research_format_compatibility"),
@@ -2225,8 +2270,25 @@ def _work_item_decisions(
             review_status = candidate_review_status(identity)
             if review_status is not None:
                 source_hashes["candidate_review_authority"] = review_status["authority_hash"]
+                review_status_reason = review_status["reason_code"]
                 if decision in {"revise", "review_only"} or reason == "content_no_progress":
                     decision, reason = "blocked", review_status["reason_code"]
+            else:
+                review_status_reason = None
+        else:
+            review_status_reason = None
+        # Domain stop detail and account admission are separate evidence. Keep
+        # the domain decision under its own key; expose only actual resource
+        # admission failures as cost reasons.
+        continuation = (item.get("content_continuation")
+                        or item.get("business_continuation") or {})
+        local_resources = item.get("local_resources") or {}
+        local_reason = local_resources.get("blocking_reason")
+        cost_reason = item.get("cost_reason_code")
+        if not cost_reason and _reason_category(local_reason) == "cost/resource":
+            cost_reason = local_reason
+        if not cost_reason and continuation.get("mode") in {"cost", "resource", "deny"}:
+            cost_reason = continuation.get("reason_code")
         results.append({
             "work_item_id": identity,
             "work_key_hash": digest(item.get("work_key")),
@@ -2234,6 +2296,23 @@ def _work_item_decisions(
             "status": item.get("status"),
             "decision": decision,
             "reason_code": reason,
+            "reason_category": _reason_category(reason),
+            "reason_sources": {
+                "checkpoint": item.get("checkpoint_reason"),
+                "inspection": inspection_reason,
+                "gate": item.get("block_reason"),
+                "domain": item.get("domain_block_reason"),
+                "content": ((continuation.get("reason_code")
+                             if continuation.get("mode") != "cost" else None)
+                            or review_status_reason),
+                "cost": cost_reason,
+                "dependency": ("work_item_dependency_not_accepted"
+                               if reason == "work_item_dependency_not_accepted"
+                               else item.get("dependency_block_reason")),
+                "execution": (local_reason
+                              if _reason_category(local_reason) == "execution/protocol"
+                              else None),
+            },
             "source_hashes": source_hashes,
             "local_resources": local,
         })
@@ -2394,6 +2473,7 @@ def build_recovery_plan(
                     if outline_decision.get("status") == "confirmed"
                     else "outline_requires_revision"
                 )
+            item["reason_category"] = _reason_category(item["reason_code"])
     outline_preview_waiting = (
         artifact_type == "system_outline"
         and task.get("owner_attempt_id") is None
@@ -2416,13 +2496,15 @@ def build_recovery_plan(
     if task_status in _TERMINAL_TASK_STATES:
         status, next_action, reason = "blocked", "inspect", "task_terminal"
         work_decisions = [
-            {**item, "decision": "blocked", "reason_code": "task_terminal"}
+            {**item, "decision": "blocked", "reason_code": "task_terminal",
+             "reason_category": _reason_category("task_terminal")}
             for item in work_decisions
         ]
     elif legacy_cost_handoff and task_status not in {"ready_to_preview", "awaiting_user"}:
         status, next_action, reason = "inspect_required", "inspect", "cost_handoff_required"
         work_decisions = [
-            {**item, "decision": "blocked", "reason_code": "cost_handoff_required"}
+            {**item, "decision": "blocked", "reason_code": "cost_handoff_required",
+             "reason_category": _reason_category("cost_handoff_required")}
             if item["decision"] in {"revise", "review_only"} else item
             for item in work_decisions
         ]
@@ -2440,11 +2522,22 @@ def build_recovery_plan(
         # is a human-only decision boundary, never a generic continuation.
         status, next_action, reason = "awaiting_user", "await_user_confirmation", None
     elif cost_view and cost_view["decision"]["decision"] in {"wait", "deny"}:
-        status, next_action, reason = "blocked", "inspect", "cost_permission_required"
+        blockers = cost_view["decision"].get("blockers", [])
+        cost_reason = next((row.get("reason_code") for row in blockers
+                            if row.get("reason_code")), "cost_permission_required")
+        status, next_action, reason = "blocked", "inspect", cost_reason
+        work_decisions = [
+            ({**item, "decision": "blocked", "reason_code": cost_reason,
+              "reason_category": _reason_category(cost_reason),
+              "reason_sources": {**item["reason_sources"], "cost": cost_reason}}
+             if item["decision"] in {"revise", "review_only"} else item)
+            for item in work_decisions
+        ]
     elif not is_cost and remaining <= 0:
         status, next_action, reason = "budget_exhausted", "new_budget_required", "budget_exhausted"
         work_decisions = [
-            {**item, "decision": "blocked", "reason_code": "budget_exhausted"}
+            {**item, "decision": "blocked", "reason_code": "budget_exhausted",
+             "reason_category": _reason_category("budget_exhausted")}
             if item["decision"] in {"revise", "review_only"} else item
             for item in work_decisions
         ]
@@ -2458,7 +2551,18 @@ def build_recovery_plan(
         local_reason = next((item["reason_code"] for item in work_decisions
                              if str(item.get("reason_code", "")).startswith("local_")), None)
         status, next_action = "blocked", "inspect"
-        reason = local_reason or "no_dispatchable_work_item"
+        reason = local_reason or next((
+            item["reason_code"] for item in work_decisions
+            if item.get("decision") in {"blocked", "inspect"}
+            and item.get("reason_code")
+            and item.get("reason_code") != "work_item_dependency_not_accepted"
+        ), None) or next((item["reason_code"] for item in work_decisions
+                          if item.get("decision") in {"blocked", "inspect"}
+                          and item.get("reason_code")), None) or "no_dispatchable_work_item"
+    # Keep category paired with the final public reason after top-level status
+    # precedence has rewritten individual work decisions.
+    for item in work_decisions:
+        item["reason_category"] = _reason_category(item.get("reason_code"))
 
     payload = {
         "schema_version": 1,
@@ -2481,6 +2585,7 @@ def build_recovery_plan(
         "status": status,
         "next_action": next_action,
         "reason_code": reason,
+        "reason_category": _reason_category(reason),
         "work_items": work_decisions,
         "attempts": [
             {
@@ -2808,9 +2913,16 @@ class HarnessExecution:
                 local_revision = final_handback = plan_handback = False
                 reason = next((row["reason_code"] for row in choices
                     if row["work_item_id"] == self.identity.work_item_id), "") or ""
-                terminal = {**(terminal or {}), "reason_code": "autonomy_no_dispatchable_work",
-                            "stop_code": ("continuation_resources_insufficient"
-                                if "insufficient_" in reason else "content_no_progress")}
+                category = _reason_category(reason)
+                stop_code = {
+                    "content": "content_no_progress",
+                    "cost/resource": "continuation_resources_insufficient",
+                    "gate/dependency": "gate_dependency_blocked",
+                    "execution/protocol": "execution_protocol_blocked",
+                }.get(category or "execution/protocol", "execution_protocol_blocked")
+                terminal = {**(terminal or {}),
+                            "reason_code": reason or "autonomy_no_dispatchable_work",
+                            "stop_code": stop_code}
         return harness_store.finish_attempt(
             attempt_id=attempt_id,
             owner_token=self._owner_token,

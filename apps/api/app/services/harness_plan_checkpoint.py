@@ -802,6 +802,22 @@ def enrich_plan_snapshot(snapshot: dict[str, Any]) -> dict[str, Any]:
                     raise ValueError("Prep checkpoint changed during inspection")
                 envelope = latest["envelope"]
                 _validate_state(envelope["state"], envelope["context"], kind=kind)
+                from app.core.harness_resources import cost_control_enabled
+
+                if (kind in {"plan", "section"}
+                        and cost_control_enabled(snapshot["revision"]["manifest"])):
+                    from app.core.cost_business import prep_decision_for_state
+
+                    work = {**item, "task_id": snapshot["task"]["task_id"]}
+                    projected = effective_prep_state(
+                        latest, work=work, revision=snapshot["revision"])
+                    runtime = (projected or envelope["state"])["runtime"]
+                    stage = ("plan" if kind == "plan" else
+                             "section:" + str(envelope["context"]["section_id"]))
+                    content = prep_decision_for_state(runtime, stage)
+                    item["content_continuation"] = content
+                    if not content["allowed"]:
+                        reason = content["reason_code"]
                 work = {**item, "task_id": snapshot["task"]["task_id"]}
                 compatibility = (_budget_compatibility(work, snapshot["revision"], latest, policy)
                                  if kind == "plan" else section_resource_continuation(

@@ -333,7 +333,7 @@ def prep_decision(
         review_state = "complete" if exact else "unverified" if independent else "none"
     observations = state.get("cost_action_progress", {}).get(key, {}).get("observations", [])
     progress = [row["after"] for row in observations[-1:] if row["changed"]]
-    return decision(
+    result = decision(
         state,
         key=key,
         used=used,
@@ -343,6 +343,45 @@ def prep_decision(
         review_state=review_state,
         pending_review=bool(state.get("candidate_section")),
     )
+    if (result["allowed"]
+            and state.get("cost_action_progress", {}).get(key, {}).get("stagnant", 0) >= 2):
+        result.update(
+            allowed=False,
+            mode="content_stop",
+            reason_code="content_no_progress",
+            next_action="provide_new_evidence_or_authorized_revision",
+        )
+    return result
+
+
+def prep_decision_for_state(state: dict[str, Any], stage: str) -> dict[str, Any]:
+    """Compute the canonical Prep continuation decision from its durable state."""
+    if stage.startswith("section:"):
+        sid = stage.removeprefix("section:")
+        budget = dict(state.get("section_budgets", {}).get(
+            sid, {"writes": 3, "turns": 5}))
+        for _grant in state.get("autonomy", {}).get("section_grants", {}).get(sid, []):
+            budget["writes"] += 1
+            budget["turns"] += 1
+        used: int | dict[str, int] = {
+            "writes": state["write_attempts"].get(sid, 0),
+            "content_calls": content_calls(state, stage),
+        }
+        base: int | dict[str, int] = {
+            "writes": budget["writes"], "content_calls": budget["turns"],
+        }
+    else:
+        used = content_calls(state, "plan") + content_calls(state, "plan_repair")
+        base = state.get("planning_policy", {}).get("base_calls", 3)
+    return prep_decision(state, stage, used=used, base=base)
+
+
+def content_calls(state: dict[str, Any], stage: str) -> int:
+    """Count authored calls once for Prep admission and recovery projection."""
+    return max(0, int(state["stage_calls"].get(stage, 0)
+                      - state["transport_retries"].get(stage, 0)
+                      - state.get("protocol_retries", {}).get(stage, 0)
+                      - (state.get("plan_lookups", 0) if stage == "plan" else 0)))
 
 
 def prep_guard(

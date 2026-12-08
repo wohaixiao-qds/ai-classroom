@@ -164,10 +164,7 @@ def _transport_failure(failure: dict[str, Any]) -> bool:
 
 
 def _content_calls(state: dict[str, Any], stage: str) -> int:
-    return max(0, int(state["stage_calls"].get(stage, 0)
-                      - state["transport_retries"].get(stage, 0)
-                      - state.get("protocol_retries", {}).get(stage, 0)
-                      - (state.get("plan_lookups", 0) if stage == "plan" else 0)))
+    return cost_business.content_calls(state, stage)
 
 
 def _section_argument_error(arguments: dict[str, Any]) -> dict[str, Any] | None:
@@ -577,16 +574,7 @@ def _record_cost_plan_review(
 
 
 def _cost_prep_decision(state: dict[str, Any], stage: str) -> dict[str, Any]:
-    if stage.startswith("section:"):
-        sid = stage.removeprefix("section:")
-        budget = _section_budget(state, sid)
-        used: int | dict[str, int] = {"writes": state["write_attempts"].get(sid, 0),
-                                     "content_calls": _content_calls(state, stage)}
-        base: int | dict[str, int] = {"writes": budget["writes"], "content_calls": budget["turns"]}
-    else:
-        used = _content_calls(state, "plan") + _content_calls(state, "plan_repair")
-        base = MAX_PLAN_TURNS
-    return cost_business.prep_decision(state, stage, used=used, base=base)
+    return cost_business.prep_decision_for_state(state, stage)
 
 
 def _cost_action_hash(state: dict[str, Any], stage: str) -> str:
@@ -622,10 +610,6 @@ def _grant_plan_turn(
     alternative_evidence: str | None = None,
 ) -> bool:
     policy = state["planning_policy"]
-    if cost_control_enabled():
-        result = _cost_prep_decision(state, "plan")
-        policy["decision"] = result["reason_code"]
-        return bool(result["allowed"])
     history, grants = policy["reviews"], policy["grants"]
     draft = state["planning_draft"]
 
