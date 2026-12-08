@@ -40,6 +40,44 @@ class CostBlocker(BaseModel):
     resolution: str
 
 
+class CostActivityTailCorrection(BaseModel):
+    original_id: str
+    request_id: str
+    reason: str
+
+
+class CostActivityTailRiskReceipt(BaseModel):
+    event_key: str
+    created: bool
+    actor: str
+    principal: Literal["self"]
+    recorded_at: str
+    task_id: str
+    revision_id: str
+    budget_run_id: str
+    original_request_ids: list[str]
+    request_ids: list[str]
+    corrections: list[CostActivityTailCorrection]
+    snapshot_hash: str
+    # Explicit CAS bindings kept on the immutable receipt.  The nested maps
+    # preserve the three account levels and the original cycle/request state
+    # without making the receipt depend on a later scope rendering.
+    child_work_version: int
+    child_plan_version: int
+    parent_task_id: str
+    parent_revision_id: str
+    parent_budget_run_id: str
+    parent_work_version: int
+    parent_plan_version: int
+    account_versions: dict[str, dict[str, int]]
+    original_period_snapshots: dict[str, list[dict[str, str]]]
+    request_versions: dict[str, int]
+    request_bindings: dict[str, dict[str, Any]]
+    metering_generation: str
+    reason: str
+    semantics: str
+
+
 class CostDecision(BaseModel):
     decision: Literal["allow", "wait", "replan", "deny"]
     evaluated_at: str
@@ -54,6 +92,12 @@ class CostDecision(BaseModel):
     blockers: list[CostBlocker] = Field(default_factory=list)
     retry: dict[str, Any] = Field(default_factory=dict)
     evaluation_complete: bool = True
+    activity_tail_risk: CostActivityTailRiskReceipt | None = None
+
+
+class CostEvaluation(BaseModel):
+    decision: CostDecision
+    authority_hash: str
 
 
 Nonnegative = Annotated[int, Field(strict=True, ge=0)]
@@ -220,11 +264,21 @@ class CostMonitoringView(BaseModel):
     windows: list[CostMonitoringWindow]
 
 
+class CostMeteringBoundary(BaseModel):
+    generation_id: str
+    cutover_at: str
+    timezone: Literal["Asia/Shanghai"]
+    cycle: Literal["month"]
+    policy: Literal["exclude_pre_cutover"]
+    note: str
+
+
 class CostStatusView(BaseModel):
     policy_version: str
     enabled_scopes: int
     accounts: list[CostAccountView]
     history: bool = False
+    metering: CostMeteringBoundary | None = None
     cash_status: str = "费用未知；现金硬控未启用"
     coverage: str = "显式配置/交接；创建范围或执行批次不会授予额度"
     monitoring: CostMonitoringView
@@ -306,6 +360,12 @@ class CostEnableResult(BaseModel):
     created: bool
 
 
+class CostProtectionRefreshRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    expected_work_version: Nonnegative
+    reason: str = Field(min_length=1, max_length=4000)
+
+
 class CostAuthorizationRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     idempotency_key: str = Field(min_length=1, max_length=200)
@@ -325,6 +385,57 @@ class CostReconcileRequest(BaseModel):
     reason: str = Field(min_length=1, max_length=4000)
 
 
+class CostActivityBoundReviewRequest(BaseModel):
+    """Explicit operator review; it changes no measured amounts or allowances."""
+
+    model_config = ConfigDict(extra="forbid")
+    breach_event_key: str = Field(min_length=1, max_length=400)
+    expected_event_hash: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
+    expected_version: Nonnegative
+    correction: Literal[
+        "half-slice-renewal-v2", "installed-plan-renewal-v3", "independent-activity-stop-v4",
+        "activity-preflight-stop-v5", "activity-checkpoint-stop-v6",
+        "durable-activity-partial-v7",
+    ]
+    actor: Literal["self", "Codex 代理（获用户授权）"] = "self"
+    reason: str = Field(min_length=1, max_length=4000)
+
+
+class CostActivityBoundReviewReceipt(BaseModel):
+    event_key: str
+    created: bool
+    request_id: str
+    request_version: Nonnegative
+    actor: str = "self"
+    principal: Literal["self"] = "self"
+    recorded_at: str | None = None
+    evidence: dict[str, Any] = Field(default_factory=dict)
+
+
+class CostActivityTailRiskSnapshot(BaseModel):
+    task_id: str
+    revision_id: str
+    budget_run_id: str
+    request_ids: list[str]
+    snapshot_hash: str
+    evidence: dict[str, Any]
+
+
+class CostActivityTailRiskRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    idempotency_key: str = Field(min_length=1, max_length=200)
+    revision_id: str = Field(pattern=r"^[a-f0-9]{32}$")
+    budget_run_id: str = Field(pattern=r"^[a-f0-9]{32}$")
+    request_ids: list[Annotated[str, Field(pattern=r"^[a-f0-9]{32}$")]] = Field(
+        min_length=6, max_length=6)
+    original_request_ids: list[Annotated[str, Field(min_length=1, max_length=64)]] = Field(
+        min_length=6, max_length=6)
+    snapshot_hash: str = Field(pattern=r"^[a-f0-9]{64}$")
+    actor: Literal["Codex 代理（获用户授权）"]
+    authorization: str = Field(min_length=1, max_length=2000)
+    reason: str = Field(min_length=1, max_length=4000)
+
+
 class CostScopeView(BaseModel):
     scope_key: str
     kind: ScopeKind
@@ -340,10 +451,12 @@ class CostScopeView(BaseModel):
     authorizations: list[CostAuthorizationReceipt]
     completion_plan: CostCompletionPlanView | None = None
     history: bool = False
+    metering: CostMeteringBoundary | None = None
     request_limit: int = 100
     cash_status: str = "费用未知；现金硬控未启用"
     coverage: str = "按显式账户/范围启用；未交接的旧任务不自动迁移"
     legacy_pending: list[CostBlocker] = Field(default_factory=list)
+    activity_tail_risk: CostActivityTailRiskReceipt | None = None
 
 class CostOperationView(BaseModel):
     operation_id: str
@@ -718,6 +831,7 @@ class CostUnmeteredEvidence(BaseModel):
 
 
 class CostHistoryCoverage(BaseModel):
+    metering: CostMeteringBoundary | None = None
     cycle: Literal["day", "month"]
     period: list[str]
     items: list[CostHistoryCoverageItem]

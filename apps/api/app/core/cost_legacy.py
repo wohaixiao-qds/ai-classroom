@@ -360,6 +360,10 @@ def _historical_account(db: sqlite3.Connection, *, level: str, subject: str,
 def import_sources(db: sqlite3.Connection, *, scope_key: str, cycle: str,
                    sources: list[dict[str, Any]], pending: list[dict[str, Any]]) -> list[str]:
     """Project an observed source once, irrespective of its business storage format."""
+    from app.core import cost_epoch
+
+    if cost_epoch.receipt(db) is not None:
+        raise store.HarnessConflict("本部署已固定旧费用不结转边界；旧账仅供只读审计，不能导入新账")
     imported: list[str] = []
     for source in sources:
         event_key = "legacy-source:" + source["source_key"]

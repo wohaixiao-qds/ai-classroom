@@ -327,14 +327,20 @@ def _safe_code(value: Any) -> str | None:
             and re.fullmatch(r"[a-z][a-z0-9_]{0,127}", value) else None)
 
 
-def _resources(task: dict[str, Any], plan: dict[str, Any]) -> dict[str, Any]:
+def _resources(task: dict[str, Any], plan: dict[str, Any],
+               policy: dict[str, Any]) -> dict[str, Any]:
     budgets = store.list_budget_runs(task["task_id"])
+    is_cost = policy.get("version") == "cost-control-v1"
     views, logical, requests, reserved, unknown = [], 0, 0, 0.0, False
     model_requests = 0
     for budget in budgets:
         used = budget["used"]
+        budget_is_cost = (budget["authorization"].get("resource_policy") or {}).get(
+            "version") == "cost-control-v1"
         views.append({"budget_run_id": budget["budget_run_id"], "ordinal": budget["ordinal"],
-            "status": budget["status"], "authorized_seconds": budget["active_time_limit_seconds"],
+            "status": budget["status"],
+            "authority": "cost_accounts" if budget_is_cost else "legacy_runs",
+            "authorized_seconds": None if budget_is_cost else budget["active_time_limit_seconds"],
             "used_seconds": float(used["active_time_seconds"]),
             "unknown_worker_attempts": int(used["usage_unknown_worker_attempts"])})
         ledger, error = runtime._load_ledger_snapshot(settings.data_dir / "harness-ledgers",
@@ -351,19 +357,21 @@ def _resources(task: dict[str, Any], plan: dict[str, Any]) -> dict[str, Any]:
             reserved += sum(float(row.get("reserved_active_seconds") or 0)
                 for key in ("attempts", "tool_actions") for row in ledger.get(key, [])
                 if row.get("status") == "started")
-    return {"current_budget_run_id": plan["budget_run_id"],
-        "current_authorized_seconds": plan["budget_time_limit_seconds"] or 0,
+    return {"authority": "cost_accounts" if is_cost else "legacy_runs",
+        "resource_policy_version": policy.get("version", "legacy-default"),
+        "current_budget_run_id": plan["budget_run_id"],
+        "current_authorized_seconds": None if is_cost else plan["budget_time_limit_seconds"] or 0,
         "current_used_seconds": float(plan["budget_time_used_seconds"] or 0),
-        "remaining_active_seconds": float(plan["remaining_active_seconds"]),
-        "task_authorized_seconds": sum(row["authorized_seconds"] for row in views),
+        "remaining_active_seconds": None if is_cost else float(plan["remaining_active_seconds"]),
+        "task_authorized_seconds": None if is_cost else sum(
+            row["authorized_seconds"] or 0 for row in views),
         "task_used_seconds": float(task["usage"]["active_time_seconds"]),
         "reserved_active_seconds": reserved, "logical_calls": logical,
         "request_attempts": requests, "model_request_attempts": model_requests,
         "usage_unknown": unknown,
-        "balance_verified": plan["status"] != "inspect_required" and not unknown,
+        "balance_verified": not is_cost and plan["status"] != "inspect_required" and not unknown,
         "call_limit": None,
-        "attempt_limit": (budgets[0]["authorization"].get("resource_policy") or {}).get(
-            "model_attempts") if budgets else None,
+        "attempt_limit": None if is_cost else policy.get("model_attempts"),
         "budgets": views}
 
 
@@ -404,7 +412,7 @@ def detail_task(task_id: str) -> dict[str, Any]:
     task_view["artifact_type"] = manifest.get("artifact_type", "course")
     outline_decision = snapshot.get("system_outline_decision")
     task_view["outline_decision_status"] = outline_decision["status"] if outline_decision else None
-    plan = runtime.preview_recovery_plan(task_id)
+    plan = runtime.recovery_plan_from_snapshot(snapshot)
     if (plan["expected_owner_epoch"] != task["owner_epoch"]
             or plan["revision_id"] != task["current_revision_id"]
             or plan["task_status"] != task["status"]):
@@ -552,7 +560,9 @@ def detail_task(task_id: str) -> dict[str, Any]:
 
     return {"task": task_view,
         "contract": task["contract"], "plan": plan, "work_items": work_views,
-        "resources": _resources(task, plan), "capabilities": capabilities,
+        "resources": _resources(task, plan,
+            snapshot["revision"]["resource_execution_policy"]["resource_policy"]),
+        "capabilities": capabilities,
         "cost_view": (cost_store.scope_view("task:" + task_id).model_dump(mode="json")
             if cost_store.scope_exists("task:" + task_id) else None),
         "stop_code": stop_code, "next_step": next_step, "preview": preview,

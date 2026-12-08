@@ -207,6 +207,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/cost/scopes/{kind}/{scope_id}/protection-refresh": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Refresh Protection */
+        post: operations["refresh_protection_api_v1_cost_scopes__kind___scope_id__protection_refresh_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/cost/accounts/{account_id}/authorizations": {
         parameters: {
             query?: never;
@@ -252,6 +269,41 @@ export interface paths {
         put?: never;
         /** Reconcile */
         post: operations["reconcile_api_v1_cost_requests__request_id__reconciliations_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/cost/requests/{request_id}/activity-bound-reviews": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Review Activity Bound */
+        post: operations["review_activity_bound_api_v1_cost_requests__request_id__activity_bound_reviews_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/cost/scopes/task/{task_id}/activity-tail-risk": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Activity Tail Risk Snapshot */
+        get: operations["activity_tail_risk_snapshot_api_v1_cost_scopes_task__task_id__activity_tail_risk_get"];
+        put?: never;
+        /** Accept Activity Tail Risk */
+        post: operations["accept_activity_tail_risk_api_v1_cost_scopes_task__task_id__activity_tail_risk_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1886,6 +1938,181 @@ export interface components {
             /** Authorizations */
             authorizations?: components["schemas"]["CostAuthorizationReceipt"][];
         };
+        /** CostActivityBoundReviewReceipt */
+        CostActivityBoundReviewReceipt: {
+            /** Event Key */
+            event_key: string;
+            /** Created */
+            created: boolean;
+            /** Request Id */
+            request_id: string;
+            /** Request Version */
+            request_version: number;
+            /**
+             * Actor
+             * @default self
+             */
+            actor: string;
+            /**
+             * Principal
+             * @default self
+             * @constant
+             */
+            principal: "self";
+            /** Recorded At */
+            recorded_at?: string | null;
+            /** Evidence */
+            evidence?: {
+                [key: string]: unknown;
+            };
+        };
+        /**
+         * CostActivityBoundReviewRequest
+         * @description Explicit operator review; it changes no measured amounts or allowances.
+         */
+        CostActivityBoundReviewRequest: {
+            /** Breach Event Key */
+            breach_event_key: string;
+            /** Expected Event Hash */
+            expected_event_hash?: string | null;
+            /** Expected Version */
+            expected_version: number;
+            /**
+             * Correction
+             * @enum {string}
+             */
+            correction: "half-slice-renewal-v2" | "installed-plan-renewal-v3" | "independent-activity-stop-v4" | "activity-preflight-stop-v5" | "activity-checkpoint-stop-v6" | "durable-activity-partial-v7";
+            /**
+             * Actor
+             * @default self
+             * @enum {string}
+             */
+            actor: "self" | "Codex 代理（获用户授权）";
+            /** Reason */
+            reason: string;
+        };
+        /** CostActivityTailCorrection */
+        CostActivityTailCorrection: {
+            /** Original Id */
+            original_id: string;
+            /** Request Id */
+            request_id: string;
+            /** Reason */
+            reason: string;
+        };
+        /** CostActivityTailRiskReceipt */
+        CostActivityTailRiskReceipt: {
+            /** Event Key */
+            event_key: string;
+            /** Created */
+            created: boolean;
+            /** Actor */
+            actor: string;
+            /**
+             * Principal
+             * @constant
+             */
+            principal: "self";
+            /** Recorded At */
+            recorded_at: string;
+            /** Task Id */
+            task_id: string;
+            /** Revision Id */
+            revision_id: string;
+            /** Budget Run Id */
+            budget_run_id: string;
+            /** Original Request Ids */
+            original_request_ids: string[];
+            /** Request Ids */
+            request_ids: string[];
+            /** Corrections */
+            corrections: components["schemas"]["CostActivityTailCorrection"][];
+            /** Snapshot Hash */
+            snapshot_hash: string;
+            /** Child Work Version */
+            child_work_version: number;
+            /** Child Plan Version */
+            child_plan_version: number;
+            /** Parent Task Id */
+            parent_task_id: string;
+            /** Parent Revision Id */
+            parent_revision_id: string;
+            /** Parent Budget Run Id */
+            parent_budget_run_id: string;
+            /** Parent Work Version */
+            parent_work_version: number;
+            /** Parent Plan Version */
+            parent_plan_version: number;
+            /** Account Versions */
+            account_versions: {
+                [key: string]: {
+                    [key: string]: number;
+                };
+            };
+            /** Original Period Snapshots */
+            original_period_snapshots: {
+                [key: string]: {
+                    [key: string]: string;
+                }[];
+            };
+            /** Request Versions */
+            request_versions: {
+                [key: string]: number;
+            };
+            /** Request Bindings */
+            request_bindings: {
+                [key: string]: {
+                    [key: string]: unknown;
+                };
+            };
+            /** Metering Generation */
+            metering_generation: string;
+            /** Reason */
+            reason: string;
+            /** Semantics */
+            semantics: string;
+        };
+        /** CostActivityTailRiskRequest */
+        CostActivityTailRiskRequest: {
+            /** Idempotency Key */
+            idempotency_key: string;
+            /** Revision Id */
+            revision_id: string;
+            /** Budget Run Id */
+            budget_run_id: string;
+            /** Request Ids */
+            request_ids: string[];
+            /** Original Request Ids */
+            original_request_ids: string[];
+            /** Snapshot Hash */
+            snapshot_hash: string;
+            /**
+             * Actor
+             * @constant
+             */
+            actor: "Codex 代理（获用户授权）";
+            /** Authorization */
+            authorization: string;
+            /** Reason */
+            reason: string;
+        };
+        /** CostActivityTailRiskSnapshot */
+        CostActivityTailRiskSnapshot: {
+            /** Task Id */
+            task_id: string;
+            /** Revision Id */
+            revision_id: string;
+            /** Budget Run Id */
+            budget_run_id: string;
+            /** Request Ids */
+            request_ids: string[];
+            /** Snapshot Hash */
+            snapshot_hash: string;
+            /** Evidence */
+            evidence: {
+                [key: string]: unknown;
+            };
+        };
         /** CostAuthorizationReceipt */
         CostAuthorizationReceipt: {
             /** Authorization Id */
@@ -2119,6 +2346,7 @@ export interface components {
              * @default true
              */
             evaluation_complete: boolean;
+            activity_tail_risk?: components["schemas"]["CostActivityTailRiskReceipt"] | null;
         };
         /** CostEnableRequest */
         CostEnableRequest: {
@@ -2147,6 +2375,12 @@ export interface components {
         /** CostErrorResponse */
         CostErrorResponse: {
             detail: components["schemas"]["CostErrorDetail"];
+        };
+        /** CostEvaluation */
+        CostEvaluation: {
+            decision: components["schemas"]["CostDecision"];
+            /** Authority Hash */
+            authority_hash: string;
         };
         /** CostEvidenceImportReceipt */
         CostEvidenceImportReceipt: {
@@ -2275,6 +2509,7 @@ export interface components {
         };
         /** CostHistoryCoverage */
         CostHistoryCoverage: {
+            metering?: components["schemas"]["CostMeteringBoundary"] | null;
             /**
              * Cycle
              * @enum {string}
@@ -2650,6 +2885,30 @@ export interface components {
             blockers: components["schemas"]["CostLegacyPending"][];
             /** Latest Reconciliation Id */
             latest_reconciliation_id: string | null;
+        };
+        /** CostMeteringBoundary */
+        CostMeteringBoundary: {
+            /** Generation Id */
+            generation_id: string;
+            /** Cutover At */
+            cutover_at: string;
+            /**
+             * Timezone
+             * @constant
+             */
+            timezone: "Asia/Shanghai";
+            /**
+             * Cycle
+             * @constant
+             */
+            cycle: "month";
+            /**
+             * Policy
+             * @constant
+             */
+            policy: "exclude_pre_cutover";
+            /** Note */
+            note: string;
         };
         /** CostMetrics */
         CostMetrics: {
@@ -3101,6 +3360,13 @@ export interface components {
             evidence: components["schemas"]["CostPriceEvidence"];
             verification: components["schemas"]["CostCashVerification"];
         };
+        /** CostProtectionRefreshRequest */
+        CostProtectionRefreshRequest: {
+            /** Expected Work Version */
+            expected_work_version: number;
+            /** Reason */
+            reason: string;
+        };
         /** CostReconcileEvidence */
         CostReconcileEvidence: {
             /** Source Event Key */
@@ -3374,6 +3640,7 @@ export interface components {
              * @default false
              */
             history: boolean;
+            metering?: components["schemas"]["CostMeteringBoundary"] | null;
             /**
              * Request Limit
              * @default 100
@@ -3391,6 +3658,7 @@ export interface components {
             coverage: string;
             /** Legacy Pending */
             legacy_pending?: components["schemas"]["CostBlocker"][];
+            activity_tail_risk?: components["schemas"]["CostActivityTailRiskReceipt"] | null;
         };
         /** CostStatusView */
         CostStatusView: {
@@ -3405,6 +3673,7 @@ export interface components {
              * @default false
              */
             history: boolean;
+            metering?: components["schemas"]["CostMeteringBoundary"] | null;
             /**
              * Cash Status
              * @default 费用未知；现金硬控未启用
@@ -4343,8 +4612,13 @@ export interface components {
             ordinal: number;
             /** Status */
             status: string;
+            /**
+             * Authority
+             * @enum {string}
+             */
+            authority: "cost_accounts" | "legacy_runs";
             /** Authorized Seconds */
-            authorized_seconds: number;
+            authorized_seconds: number | null;
             /** Used Seconds */
             used_seconds: number;
             /** Unknown Worker Attempts */
@@ -4523,10 +4797,7 @@ export interface components {
             snapshot_hash: string;
             /** Plan Hash */
             plan_hash: string;
-            /** Cost */
-            cost?: {
-                [key: string]: unknown;
-            } | null;
+            cost?: components["schemas"]["CostEvaluation"] | null;
             /** Resource Policy Hash */
             resource_policy_hash?: string | null;
             /** Cost Policy Handoff Hash */
@@ -4579,16 +4850,23 @@ export interface components {
         };
         /** HarnessResources */
         HarnessResources: {
+            /**
+             * Authority
+             * @enum {string}
+             */
+            authority: "cost_accounts" | "legacy_runs";
+            /** Resource Policy Version */
+            resource_policy_version: string;
             /** Current Budget Run Id */
             current_budget_run_id: string | null;
             /** Current Authorized Seconds */
-            current_authorized_seconds: number;
+            current_authorized_seconds: number | null;
             /** Current Used Seconds */
             current_used_seconds: number;
             /** Remaining Active Seconds */
-            remaining_active_seconds: number;
+            remaining_active_seconds: number | null;
             /** Task Authorized Seconds */
-            task_authorized_seconds: number;
+            task_authorized_seconds: number | null;
             /** Task Used Seconds */
             task_used_seconds: number;
             /** Reserved Active Seconds */
@@ -7617,6 +7895,69 @@ export interface operations {
             };
         };
     };
+    refresh_protection_api_v1_cost_scopes__kind___scope_id__protection_refresh_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                kind: "task" | "conversation" | "job";
+                scope_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CostProtectionRefreshRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CostScopeView"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CostErrorResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CostErrorResponse"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CostErrorResponse"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CostErrorResponse"];
+                };
+            };
+        };
+    };
     authorize_api_v1_cost_accounts__account_id__authorizations_post: {
         parameters: {
             query?: never;
@@ -7759,6 +8100,192 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CostReconcileReceipt"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CostErrorResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CostErrorResponse"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CostErrorResponse"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CostErrorResponse"];
+                };
+            };
+        };
+    };
+    review_activity_bound_api_v1_cost_requests__request_id__activity_bound_reviews_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                request_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CostActivityBoundReviewRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CostActivityBoundReviewReceipt"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CostErrorResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CostErrorResponse"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CostErrorResponse"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CostErrorResponse"];
+                };
+            };
+        };
+    };
+    activity_tail_risk_snapshot_api_v1_cost_scopes_task__task_id__activity_tail_risk_get: {
+        parameters: {
+            query: {
+                revision_id: string;
+                budget_run_id: string;
+                request_ids: string[];
+            };
+            header?: never;
+            path: {
+                task_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CostActivityTailRiskSnapshot"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CostErrorResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CostErrorResponse"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CostErrorResponse"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CostErrorResponse"];
+                };
+            };
+        };
+    };
+    accept_activity_tail_risk_api_v1_cost_scopes_task__task_id__activity_tail_risk_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                task_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CostActivityTailRiskRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CostActivityTailRiskReceipt"];
                 };
             };
             /** @description Not Found */

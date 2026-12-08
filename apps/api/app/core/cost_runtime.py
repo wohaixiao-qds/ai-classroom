@@ -20,11 +20,12 @@ from dataclasses import dataclass, field
 from typing import Any
 from uuid import uuid4
 
-from app.core import cost_store, harness_store
+from app.core import cost_activity, cost_store, harness_store
 from app.core.trace import digest
 from app.schemas.cost import CostDecision, CostPriceBound
 
 LOGGER = logging.getLogger(__name__)
+ACTIVITY_RENEWAL_POLICY = "durable-activity-partial-v7"
 
 
 class CostControlStop(BaseException):
@@ -64,6 +65,42 @@ _CONTEXT: ContextVar[CostContext | None] = ContextVar("cost_context", default=No
 _STEP: ContextVar[str | None] = ContextVar("cost_step", default=None)
 _EVIDENCE: ContextVar[dict[str, Any] | None] = ContextVar("cost_step_evidence", default=None)
 _ACTIVITY: ContextVar[ActivityChannel | None] = ContextVar("cost_activity", default=None)
+
+
+@dataclass
+class CallFailure:
+    """A stop shared by a deadline call or one explicit parallel review group."""
+
+    lock: threading.Lock = field(default_factory=threading.Lock)
+    error: BaseException | None = None
+
+    def record(self, error: BaseException) -> None:
+        with self.lock:
+            if self.error is None:
+                self.error = error
+
+    def check(self) -> None:
+        with self.lock:
+            error = self.error
+        if error is not None:
+            raise error
+
+
+_CALL_FAILURE: ContextVar[CallFailure | None] = ContextVar("cost_call_failure", default=None)
+
+
+@contextmanager
+def call_failure(failure: CallFailure | None = None) -> Iterator[CallFailure]:
+    failure = failure or _CALL_FAILURE.get() or CallFailure()
+    token = _CALL_FAILURE.set(failure)
+    try:
+        failure.check()
+        yield failure
+    except CostControlStop as error:
+        failure.record(error)
+        raise
+    finally:
+        _CALL_FAILURE.reset(token)
 
 
 def controlled() -> bool:
@@ -142,90 +179,110 @@ def _admit(
     from app.services.cost_estimation import refresh_completion_plans
 
     try:
-        for retry in range(2):
-            refresh_completion_plans(context.scope_key, force_current=retry > 0)
-            snapshot = cost_store.plan_snapshot(context.scope_key)
-            # Heartbeat and dispatch use the same local lock order: channel,
-            # then SQLite. A stored accounting stop must win before send rights.
-            with _dispatch_guard(), cost_store.transaction("admit_and_claim") as db:
-                decision = cost_store.reserve_request(
-                    context.scope_key,
-                    idempotency_key=key,
-                    logical_id=logical_id,
-                    kind=kind,
-                    route=route,
-                    request_hash=request_hash,
-                    amounts=amounts,
-                    binding=context.binding,
-                    step_key=step_key,
-                    expected_work_version=snapshot["work_version"],
-                    expected_plan_version=snapshot["plan_version"],
-                    expected_accounts=snapshot["accounts"],
-                    evidence=evidence,
-                    cash_bound=cash_bound,
-                    connection=db,
-                )
-                if (
-                    kind == "activity"
-                    and decision.decision in {"wait", "deny"}
-                    and decision.blockers
-                    and all(
-                        item.reason_code == "limit_exceeded"
-                        and item.dimension == "active_microseconds"
-                        for item in decision.blockers
+        force_current = False
+        for retry in range(3):
+            try:
+                check_activity()
+                refresh_completion_plans(context.scope_key, force_current=force_current)
+                check_activity()
+                snapshot = cost_store.plan_snapshot(context.scope_key)
+                check_activity()
+                with cost_store.transaction("admit_and_claim") as db:
+                    check_activity()
+                    decision = cost_store.reserve_request(
+                        context.scope_key,
+                        idempotency_key=key,
+                        logical_id=logical_id,
+                        kind=kind,
+                        route=route,
+                        request_hash=request_hash,
+                        amounts=amounts,
+                        binding=context.binding,
+                        step_key=step_key,
+                        expected_work_version=snapshot["work_version"],
+                        expected_plan_version=snapshot["plan_version"],
+                        expected_accounts=snapshot["accounts"],
+                        evidence=evidence,
+                        cash_bound=cash_bound,
+                        connection=db,
                     )
-                ):
-                    short = min(int(item.available or 0) for item in decision.blockers)
-                    if 0 < short < amounts["active_microseconds"]:
-                        decision = cost_store.reserve_request(
-                            context.scope_key,
-                            idempotency_key=key,
-                            logical_id=logical_id,
-                            kind=kind,
-                            route=route,
-                            request_hash=request_hash,
-                            amounts={"active_microseconds": short},
-                            binding=context.binding,
-                            step_key=step_key,
-                            expected_work_version=snapshot["work_version"],
-                            expected_plan_version=snapshot["plan_version"],
-                            expected_accounts=snapshot["accounts"],
-                            evidence=evidence,
-                            connection=db,
+                    if (
+                        kind == "activity"
+                        and decision.decision in {"wait", "deny"}
+                        and decision.blockers
+                        and all(
+                            item.reason_code == "limit_exceeded"
+                            and item.dimension == "active_microseconds"
+                            for item in decision.blockers
                         )
-                if decision.decision == "allow":
-                    request_id = str(decision.reservation)
-                    if not cost_store.claim_dispatch(request_id, connection=db):
-                        raise stop(
-                            "dispatch_already_claimed",
-                            "读取原请求状态；禁止重复发送",
-                            scope_key=context.scope_key,
-                        )
-                    actual = {
-                        row["dimension"]: row["reserved"]
-                        for row in db.execute(
-                            "SELECT dimension,reserved FROM cost_request_dimensions WHERE "
-                            "request_id=?",
-                            (request_id,),
-                        )
-                    }
-                    return request_id, actual
-            if decision.decision != "replan" or retry:
-                raise CostControlStop(decision)
+                    ):
+                        short = min(int(item.available or 0) for item in decision.blockers)
+                        if 0 < short < amounts["active_microseconds"]:
+                            decision = cost_store.reserve_request(
+                                context.scope_key,
+                                idempotency_key=key,
+                                logical_id=logical_id,
+                                kind=kind,
+                                route=route,
+                                request_hash=request_hash,
+                                amounts={"active_microseconds": short},
+                                binding=context.binding,
+                                step_key=step_key,
+                                expected_work_version=snapshot["work_version"],
+                                expected_plan_version=snapshot["plan_version"],
+                                expected_accounts=snapshot["accounts"],
+                                evidence=evidence,
+                                connection=db,
+                            )
+                    if decision.decision == "allow":
+                        request_id = str(decision.reservation)
+                        check_activity()
+                        if not cost_store.claim_dispatch(request_id, connection=db):
+                            raise stop(
+                                "dispatch_already_claimed",
+                                "读取原请求状态；禁止重复发送",
+                                scope_key=context.scope_key,
+                            )
+                        actual = {
+                            row["dimension"]: row["reserved"]
+                            for row in db.execute(
+                                "SELECT dimension,reserved FROM cost_request_dimensions WHERE "
+                                "request_id=?",
+                                (request_id,),
+                            )
+                        }
+                        return request_id, actual
+                if decision.decision != "replan" or retry == 2:
+                    raise CostControlStop(decision)
+                force_current = True
+            except harness_store.HarnessOwnerLost:
+                raise
+            except harness_store.HarnessConflict:
+                if retry == 2:
+                    raise
+                # Recompute from the new graph and account versions. Another
+                # installer may already have supplied a valid plan.
+                force_current = False
         raise CostControlStop(decision)
+    except CostControlStop as error:
+        with _failure_guard():
+            raise error
     except harness_store.HarnessOwnerLost as error:
-        raise stop("owner_invalid", str(error), scope_key=context.scope_key) from error
+        with _failure_guard():
+            raise stop("owner_invalid", str(error), scope_key=context.scope_key) from error
     except (harness_store.HarnessConflict, harness_store.HarnessNotFound) as error:
-        raise stop(
-            "cost_plan_changed", str(error), scope_key=context.scope_key, decision="replan"
-        ) from error
+        with _failure_guard():
+            raise stop(
+                "cost_plan_changed", str(error), scope_key=context.scope_key, decision="replan"
+            ) from error
     except sqlite3.OperationalError as error:
-        raise stop(
-            "ledger_busy",
-            "账本暂不可用，稍后重新取得许可",
-            scope_key=context.scope_key,
-            decision="wait",
-        ) from error
+        with _failure_guard():
+            raise stop(
+                "ledger_busy",
+                "账本暂不可用，稍后重新取得许可",
+                scope_key=context.scope_key,
+                decision="wait",
+            ) from error
 
 
 def _usage(value: Any) -> dict[str, int]:
@@ -387,59 +444,63 @@ def provider_attempt(
             cache_read_tokens=size,
             cache_write_tokens=size,
         )
-    with active_work(operation=kind, on_stop=on_stop):
-        request_id, _amounts = _admit(
-            context,
-            kind=kind,
-            key=key,
-            logical_id=logical_id or key,
-            request_hash=digest(request),
-            route=route,
-            amounts=amounts,
-            step_key=_STEP.get() or work_key(context) + ":author",
-            evidence=_EVIDENCE.get(),
-            cash_bound=cash_bound,
-        )
-        attempt = ProviderAttempt(request_id, kind)
-        error = None
+    with suspend_activity():
+        activity_token = _ACTIVITY.set(None)
         try:
-            # Estimation/admission can outlast a heartbeat. No provider code has
-            # run yet, so this boundary has positive evidence of non-dispatch.
-            check_activity()
-            yield attempt
-        except BaseException as caught:
-            error = caught
-            raise
-        finally:
+            request_id, _amounts = _admit(
+                context,
+                kind=kind,
+                key=key,
+                logical_id=logical_id or key,
+                request_hash=digest(request),
+                route=route,
+                amounts=amounts,
+                step_key=_STEP.get() or work_key(context) + ":author",
+                evidence=_EVIDENCE.get(),
+                cash_bound=cash_bound,
+            )
+            attempt = ProviderAttempt(request_id, kind)
+            error = None
             try:
-                if attempt.started:
-                    settle_provider(
-                        request_id,
-                        kind=kind,
-                        response=attempt.response,
-                        error=error,
-                        complete=attempt.complete,
-                    )
-                else:
-                    cost_store.settle_request(
-                        request_id,
-                        values={},
-                        evidence={"not_sent_proof": {
-                            "boundary": "transport_not_entered",
-                            "owner_boot": cost_store.PROCESS_BOOT,
-                        }},
-                        event_key="not-entered:" + request_id,
-                        not_sent=True,
-                    )
-            except BaseException as settlement_error:
-                LOGGER.exception("provider evidence pending request=%s", request_id)
-                if error is None or isinstance(error, Exception):
-                    raise stop(
-                        "settlement_pending",
-                        "先核账该请求，禁止继续派发",
-                        scope_key=context.scope_key,
-                        decision="wait",
-                    ) from settlement_error
+                with active_work(operation=kind, on_stop=on_stop):
+                    check_activity()
+                    yield attempt
+            except BaseException as caught:
+                error = caught
+                raise
+            finally:
+                try:
+                    if attempt.started:
+                        settle_provider(
+                            request_id,
+                            kind=kind,
+                            response=attempt.response,
+                            error=error,
+                            complete=attempt.complete,
+                        )
+                    else:
+                        cost_store.settle_request(
+                            request_id,
+                            values={},
+                            evidence={"not_sent_proof": {
+                                "boundary": "transport_not_entered",
+                                "owner_boot": cost_store.PROCESS_BOOT,
+                            }},
+                            event_key="not-entered:" + request_id,
+                            not_sent=True,
+                        )
+                except BaseException as settlement_error:
+                    LOGGER.exception("provider evidence pending request=%s", request_id)
+                    if error is None or isinstance(error, Exception):
+                        raise stop(
+                            "settlement_pending",
+                            "先核账该请求，禁止继续派发",
+                            scope_key=context.scope_key,
+                            decision="wait",
+                        ) from settlement_error
+
+        finally:
+            _ACTIVITY.reset(activity_token)
 
 
 def provider_call[Result](
@@ -460,6 +521,7 @@ def provider_call[Result](
         attempt.before_send()
         result = function()
         attempt.response = result
+        attempt.complete = True
         return result
 
 
@@ -471,8 +533,13 @@ class ActivityChannel:
     channel_id: str = field(default_factory=lambda: uuid4().hex)
     owner_thread: int = field(default_factory=threading.get_ident)
     lock: threading.RLock = field(default_factory=threading.RLock)
+    # This lock protects only local state. A writer wait must never prevent the
+    # watchdog, business exit, or before_send from observing the committed lease.
+    state_lock: threading.RLock = field(default_factory=threading.RLock)
     stop_event: threading.Event = field(default_factory=threading.Event)
+    state_changed: threading.Event = field(default_factory=threading.Event)
     error: BaseException | None = None
+    failure_published: bool = False
     interrupts: dict[str, Callable[[], None]] = field(default_factory=dict)
     request_id: str | None = None
     started: float = 0.0
@@ -480,48 +547,141 @@ class ActivityChannel:
     paused: int = 0
     thread: threading.Thread | None = None
     slice_seconds: float = 15.0
-    final_cumulative: int | None = None
+    ended_at: float | None = None
+    call_failure: CallFailure | None = field(default_factory=_CALL_FAILURE.get)
+
+    def _retain_stop(self, error: BaseException) -> BaseException:
+        """Latch a stop under state_lock before a later send can observe a renewal."""
+        if self.error is None:
+            self.error = error
+        self.stop_event.set()
+        self.state_changed.set()
+        return self.error
+
+    def _deadline_error(self) -> BaseException | None:
+        """Called under state_lock, including at the last transport boundary."""
+        if self.error is not None:
+            return self.error
+        endpoint = self.ended_at if self.ended_at is not None else time.perf_counter()
+        if self.request_id is not None and endpoint - self.started >= self.slice_seconds:
+            return self._retain_stop(stop(
+                "activity_upper_bound",
+                "活动片到期；停止派发及提交，保留实际尾段后核账",
+                scope_key=self.context.scope_key,
+            ))
+        return None
+
+    def fail(self, error: BaseException) -> BaseException:
+        if isinstance(error, Exception):
+            pending = stop(
+                "activity_accounting_pending",
+                "先核账当前活动片，再重新取得派发许可",
+                scope_key=self.context.scope_key,
+                decision="wait",
+            )
+            pending.__cause__ = error
+            error = pending
+        with self.state_lock:
+            retained = self._retain_stop(error)
+            interrupts = list(self.interrupts.values()) if not self.failure_published else []
+            self.failure_published = True
+        if self.call_failure is not None:
+            self.call_failure.record(retained)
+        # close() can block too. Publish the first stop before cancellation and
+        # never hold either in-memory lock through a transport call.
+        if interrupts:
+            def cancel() -> None:
+                for interrupt in interrupts:
+                    try:
+                        interrupt()
+                    except Exception:
+                        LOGGER.exception("cost stop transport cancellation failed")
+
+            threading.Thread(target=cancel, name="cost-cancel", daemon=True).start()
+        return retained
+
+    def freeze_end(self) -> None:
+        # Select and publish E together: a heartbeat sampled after this point
+        # must not confirm more than the actual business interval.
+        with self.state_lock:
+            if self.ended_at is None:
+                self.ended_at = time.perf_counter()
+            self.state_changed.set()
 
     def _open(self) -> None:
-        self.sequence += 1
-        key = f"{self.channel_id}:{self.sequence}"
+        next_sequence = self.sequence + 1
+        key = f"{self.channel_id}:{next_sequence}"
         request_id, amounts = _admit(
             self.context,
             kind="activity",
             logical_id=self.channel_id,
             key=key,
-            request_hash=digest([self.channel_id, self.sequence]),
+            request_hash=digest([self.channel_id, next_sequence]),
             amounts={"active_microseconds": int(self.slice_seconds * 1_000_000)},
             route={
                 "channel_id": self.channel_id,
-                "sequence": self.sequence,
+                "sequence": next_sequence,
                 "operation": self.operation,
+                "owner_boot": cost_store.PROCESS_BOOT,
             },
             step_key=self.step_key,
         )
-        self.request_id = request_id
-        self.slice_seconds = amounts["active_microseconds"] / 1_000_000
-        self.started = time.perf_counter()
+        with self.state_lock:
+            self.sequence = next_sequence
+            self.request_id = request_id
+            self.slice_seconds = amounts["active_microseconds"] / 1_000_000
+            self.started = time.perf_counter()
+            self.ended_at = None
+            self.state_changed.set()
+        self._persist_start()
+
+    def _persist_start(self, *, renewal_from: str | None = None) -> None:
+        assert self.request_id is not None
+        cost_activity.start(
+            self.request_id, scope_key=self.context.scope_key, binding=self.context.binding,
+            channel_id=self.channel_id, sequence=self.sequence,
+            owner_boot=cost_store.PROCESS_BOOT, started=self.started,
+            renewal_from=renewal_from,
+        )
 
     def _close(self) -> None:
-        if self.request_id is not None:
-            cost_store.activity_heartbeat(
-                self.request_id,
-                cumulative=(
-                    self.final_cumulative if self.final_cumulative is not None else
-                    max(0, int((time.perf_counter() - self.started) * 1_000_000))
-                ),
-                final=True,
-            )
-            self.request_id = None
+        self.freeze_end()
+        with self.state_lock:
+            request_id = self.request_id
+            endpoint = self.ended_at
+            assert endpoint is not None
+            cumulative = max(0, int((endpoint - self.started) * 1_000_000))
+        if request_id is not None:
+            self._final_heartbeat(request_id, endpoint=endpoint, cumulative=cumulative)
+            with self.state_lock:
+                self.request_id = None
+                self.state_changed.set()
+
+    def _final_heartbeat(
+        self, request_id: str, *, endpoint: float, cumulative: int,
+        connection: sqlite3.Connection | None = None,
+    ) -> None:
+        try:
+            cost_activity.finish(request_id, started=self.started, ended=endpoint)
+        except OSError:
+            # A missing/unwritable recovery file must not discard a measured
+            # final when SQLite is healthy. Integrity conflicts still stop.
+            LOGGER.exception("cost durable activity final unavailable request=%s", request_id)
+        cost_store.activity_heartbeat(
+            request_id, cumulative=cumulative, final=True, connection=connection,
+        )
 
     def _renew(self) -> None:
-        from app.services.cost_estimation import necessary_steps, refresh_completion_plans
+        from app.core.cost_pricing import completion_prices_stale
+        from app.services.cost_estimation import refresh_completion_plans
 
-        if self.request_id is None:
-            raise stop("activity_closed", "活动通道已关闭", scope_key=self.context.scope_key)
-        old_id = self.request_id
-        next_sequence = self.sequence + 1
+        with self.state_lock:
+            if self.ended_at is not None or self.paused:
+                return
+            if self.request_id is None:
+                raise stop("activity_closed", "活动通道已关闭", scope_key=self.context.scope_key)
+            old_id = self.request_id
+            next_sequence = self.sequence + 1
         intent = {
             "old_request_id": old_id,
             "channel_id": self.channel_id,
@@ -533,13 +693,21 @@ class ActivityChannel:
         event_key = f"activity-renew:{old_id}:{next_sequence}"
         scope_key = self.context.scope_key
 
-        # Each retry is a complete rollback + fresh estimate. Never transplant a
-        # stale estimate onto versions produced by someone else's transaction.
+        # Reuse unchanged necessary-work facts; refresh stale work/prices outside
+        # the writer. Every retry still checks all current account/period versions.
+        force_current = False
         for retry in range(2):
             try:
-                refresh_completion_plans(scope_key)
+                with self.state_lock:
+                    if self.ended_at is not None or self.paused:
+                        return
+                # The heartbeat runs on a different thread from the business
+                # owner, so check this channel directly before expensive work.
+                self.check()
+                refresh_completion_plans(scope_key, force_current=force_current)
+                self.check()
                 snapshot = cost_store.plan_snapshot(scope_key)
-                steps, basis = necessary_steps(scope_key)
+                self.check()
                 with cost_store.transaction("renew_activity") as db:
                     scope = cost_store._scope(db, scope_key)
                     cost_store.binding_valid(db, scope, self.context.binding)
@@ -576,6 +744,28 @@ class ActivityChannel:
                             raise harness_store.HarnessConflict(
                                 "activity estimate snapshot changed"
                             )
+                        stored_plan = db.execute(
+                            "SELECT * FROM cost_completion_plans WHERE scope_key=?", (scope_key,)
+                        ).fetchone()
+                        plan = json.loads(stored_plan["plan_json"]) if stored_plan else {}
+                        if (
+                            not scope["plan_valid"]
+                            or not stored_plan
+                            or stored_plan["payload_hash"] != digest(plan)
+                            or plan.get("scope_key") != scope_key
+                            or plan.get("work_version") != scope["work_version"]
+                            or stored_plan["work_version"] != scope["work_version"]
+                            or plan.get("version") != stored_plan["version"]
+                            or stored_plan["version"] > scope["plan_version"]
+                            or plan.get("policy_version") != cost_store.POLICY_VERSION
+                            or completion_prices_stale(db, scope_key)
+                        ):
+                            raise harness_store.HarnessConflict(
+                                "activity necessary-work plan is no longer valid"
+                            )
+                        # plan_version also advances for live conversions. The
+                        # installed estimate remains valid while work is unchanged.
+                        steps, basis = plan["steps"], plan["basis"]
                         old = db.execute(
                             "SELECT * FROM cost_requests WHERE request_id=?", (old_id,)
                         ).fetchone()
@@ -605,10 +795,29 @@ class ActivityChannel:
                                 (old_id,),
                             )
                         }
-                        boundary = time.perf_counter()
-                        cumulative = max(
-                            dimension["confirmed"], int((boundary - self.started) * 1_000_000)
-                        )
+                        with self.state_lock:
+                            # Pause/exit may happen while estimation or writer
+                            # acquisition is waiting. No new interval is needed.
+                            if self.ended_at is not None:
+                                return
+                            if (error := self._deadline_error()) is not None:
+                                raise error
+                            boundary = time.perf_counter()
+                            started = self.started
+                            cumulative = max(
+                                dimension["confirmed"],
+                                int((boundary - started) * 1_000_000),
+                            )
+                        # Keep the observed boundary even if COMMIT later blocks
+                        # or the next admission rolls back. This is not a final:
+                        # the old slice still covers its actual exit on failure.
+                        cost_activity.partial(old_id, started=started, ended=boundary)
+                        if cumulative > dimension["reserved"]:
+                            raise stop(
+                                "activity_upper_bound",
+                                "活动片已超界；保存实测下界并停止，核账后再恢复",
+                                scope_key=scope_key,
+                            )
                         final = cost_store.settle_request(
                             old_id,
                             values={"active_microseconds": cumulative},
@@ -669,6 +878,8 @@ class ActivityChannel:
                                 "channel_id": self.channel_id,
                                 "sequence": next_sequence,
                                 "operation": self.operation,
+                                "owner_boot": cost_store.PROCESS_BOOT,
+                                "renewal_from": old_id,
                             },
                             "request_hash": digest([self.channel_id, next_sequence]),
                             "binding": self.context.binding,
@@ -723,18 +934,28 @@ class ActivityChannel:
                             event_key,
                             old_id,
                             "activity_renewal",
-                            {"intent": intent, "receipt": receipt},
+                            {"intent": intent, "receipt": receipt,
+                             "policy": ACTIVITY_RENEWAL_POLICY,
+                             "estimate_plan_hash": stored_plan["payload_hash"]},
                         )
                 # Adoption happens only after COMMIT. Failure retains old_id and
                 # old start, so _close records actual elapsed time with no refund.
-                self.request_id = str(receipt["request_id"])
-                self.sequence = int(receipt["sequence"])
-                self.started = float(receipt["started"])
-                self.slice_seconds = int(receipt["reserved_microseconds"]) / 1_000_000
+                with self.state_lock:
+                    # lock serializes all durable lease transitions. Even when
+                    # E or the first stop was published during COMMIT, adopt this
+                    # receipt before finalization; E and the stop stay intact.
+                    self.request_id = str(receipt["request_id"])
+                    self.sequence = int(receipt["sequence"])
+                    self.started = float(receipt["started"])
+                    self.slice_seconds = int(receipt["reserved_microseconds"]) / 1_000_000
+                    self.state_changed.set()
+                self._persist_start(renewal_from=old_id)
+                self.check()
                 return
             except CostControlStop as error:
                 if error.decision.decision != "replan" or retry:
                     raise
+                force_current = True
             except harness_store.HarnessOwnerLost as error:
                 raise stop("owner_invalid", str(error), scope_key=scope_key) from error
             except (harness_store.HarnessConflict, harness_store.HarnessNotFound) as error:
@@ -742,6 +963,9 @@ class ActivityChannel:
                     raise stop(
                         "cost_plan_changed", str(error), scope_key=scope_key, decision="replan"
                     ) from error
+                # A concurrent channel may already have installed the current
+                # necessary-work facts. Reuse that winner after a CAS conflict.
+                force_current = False
             except sqlite3.OperationalError as error:
                 raise stop(
                     "ledger_busy",
@@ -750,45 +974,73 @@ class ActivityChannel:
                     decision="wait",
                 ) from error
 
+    def _watchdog(self) -> None:
+        """Watch the last COMMITTED lease without touching the accounting lock/DB."""
+        while not self.stop_event.is_set():
+            with self.state_lock:
+                error = self._deadline_error()
+                active = self.request_id is not None and self.ended_at is None and not self.paused
+                remaining = self.started + self.slice_seconds - time.perf_counter()
+                wait_seconds = min(0.2, max(0.001, remaining)) if active else 0.2
+            if error is not None:
+                self.fail(error)
+                return
+            self.state_changed.wait(wait_seconds)
+            self.state_changed.clear()
+
     def _heartbeat(self) -> None:
-        while not self.stop_event.wait(min(1.0, max(0.001, self.slice_seconds / 4))):
-            interrupts: list[Callable[[], None]] = []
+        while not self.stop_event.is_set():
+            with self.state_lock:
+                renew_at = max(0.001, self.slice_seconds / 2)
+                remaining = renew_at - (time.perf_counter() - self.started)
+                inactive = self.paused or self.request_id is None or self.ended_at is not None
+                wait_seconds = 1.0 if inactive else min(1.0, max(0.001, remaining))
+            if self.stop_event.wait(wait_seconds):
+                return
             with self.lock:
-                if self.stop_event.is_set() or self.paused or self.error or self.request_id is None:
-                    continue
+                with self.state_lock:
+                    if (self.stop_event.is_set() or self.paused or self.error
+                            or self.request_id is None or self.ended_at is not None):
+                        continue
+                    request_id = self.request_id
+                    endpoint = time.perf_counter()
+                    elapsed = endpoint - self.started
                 try:
-                    elapsed = time.perf_counter() - self.started
-                    if elapsed >= max(0.001, self.slice_seconds - 1):
+                    # Preserve each observed lower bound without waiting for a
+                    # SQLite COMMIT every second. The full reservation remains
+                    # occupied until atomic renewal or final settlement.
+                    cost_activity.partial(request_id, started=self.started, ended=endpoint)
+                    self.check()
+                    if self.call_failure is not None:
+                        self.call_failure.check()
+                    if elapsed >= renew_at:
                         self._renew()
-                    else:
-                        cost_store.activity_heartbeat(
-                            self.request_id, cumulative=max(0, int(elapsed * 1_000_000))
-                        )
                 except BaseException as error:
-                    if isinstance(error, Exception):
-                        pending = stop(
-                            "activity_accounting_pending",
-                            "先核账当前活动片，再重新取得派发许可",
-                            scope_key=self.context.scope_key,
-                            decision="wait",
-                        )
-                        pending.__cause__ = error
-                        self.error = pending
-                    else:
-                        self.error = error
-                    self.stop_event.set()
-                    interrupts = list(self.interrupts.values())
-            # Never close transports while holding the accounting lock. The
-            # retained stop wins even when cancellation only yields an I/O error.
-            for interrupt in interrupts:
-                try:
-                    interrupt()
-                except Exception:
-                    LOGGER.exception("cost stop transport cancellation failed")
+                    self.fail(error)
+                    LOGGER.warning(
+                        "cost activity stopped request=%s channel=%s",
+                        self.request_id, self.channel_id, exc_info=True,
+                    )
+                    # Keep the measured lower bound, even when the business
+                    # worker is still cancelling. This lock orders it before
+                    # the owner's final; E may be frozen without waiting here.
+                    with self.state_lock:
+                        pending_id = self.request_id
+                        endpoint = (self.ended_at if self.ended_at is not None
+                                    else time.perf_counter())
+                    if pending_id is not None:
+                        try:
+                            cost_activity.partial(
+                                pending_id, started=self.started, ended=endpoint)
+                        except Exception:
+                            LOGGER.exception("cost stop activity evidence pending")
+                    return
 
     def check(self) -> None:
-        if self.error is not None:
-            raise self.error
+        with self.state_lock:
+            error = self._deadline_error()
+        if error is not None:
+            raise self.fail(error)
 
 
 @contextmanager
@@ -796,6 +1048,7 @@ def _active_work(*, operation: str) -> Iterator[None]:
     if not controlled():
         yield
         return
+    check_activity()
     existing = _ACTIVITY.get()
     if existing and existing.context != require_context():
         with suspend_activity():
@@ -813,21 +1066,32 @@ def _active_work(*, operation: str) -> Iterator[None]:
         return
     context = require_context()
     channel = ActivityChannel(context, operation, work_key(context) + ":activity")
-    channel._open()
-    channel.thread = threading.Thread(
-        target=copy_context().run, args=(channel._heartbeat,), name="cost-activity", daemon=True
-    )
     token = _ACTIVITY.set(channel)
-    channel.thread.start()
     original_error: BaseException | None = None
     try:
+        try:
+            channel._open()
+            channel.thread = threading.Thread(
+                target=copy_context().run, args=(channel._heartbeat,),
+                name="cost-activity", daemon=True,
+            )
+            threading.Thread(target=channel._watchdog, name="cost-lease", daemon=True).start()
+            channel.thread.start()
+        except Exception as error:
+            # Admission may already have committed. Persist/threads failing
+            # must latch a cost stop, never become an ordinary provider retry.
+            channel.freeze_end()
+            raise channel.fail(error) from error
         yield
+        channel.freeze_end()
         channel.check()
     except BaseException as error:
         original_error = error
         raise
     finally:
+        channel.freeze_end()
         channel.stop_event.set()
+        channel.state_changed.set()
         try:
             with channel.lock:
                 channel._close()
@@ -854,26 +1118,37 @@ def _active_work(*, operation: str) -> Iterator[None]:
 def active_work(
     *, operation: str, on_stop: Callable[[], None] | None = None
 ) -> Iterator[None]:
-    with _active_work(operation=operation):
-        channel = _ACTIVITY.get()
-        if channel is None:
-            yield
-            return
-        key = uuid4().hex
-        with channel.lock:
-            channel.check()
-            if on_stop is not None:
-                channel.interrupts[key] = on_stop
-        try:
-            yield
-        except Exception:
-            # A failed renewal/owner guard cannot turn into a recoverable
-            # transport exception and trigger another provider attempt.
-            channel.check()
-            raise
-        finally:
-            with channel.lock:
-                channel.interrupts.pop(key, None)
+    try:
+        with _active_work(operation=operation):
+            channel = _ACTIVITY.get()
+            if channel is None:
+                yield
+                return
+            key = uuid4().hex
+            with channel.state_lock:
+                if on_stop is not None:
+                    channel.interrupts[key] = on_stop
+            try:
+                channel.check()
+                yield
+            except CostControlStop as error:
+                failure = _CALL_FAILURE.get()
+                if failure is not None:
+                    failure.record(error)
+                raise
+            except Exception:
+                # A failed renewal/owner guard cannot turn into a recoverable
+                # transport exception and trigger another provider attempt.
+                channel.check()
+                raise
+            finally:
+                with channel.state_lock:
+                    channel.interrupts.pop(key, None)
+    except CostControlStop as error:
+        failure = _CALL_FAILURE.get()
+        if failure is not None:
+            failure.record(error)
+        raise
 
 
 @contextmanager
@@ -887,20 +1162,21 @@ def terminal_activity() -> Iterator[Callable[[sqlite3.Connection], None]]:
     channel = _ACTIVITY.get()
     if channel is None or channel.owner_thread != threading.get_ident():
         raise RuntimeError("terminal activity requires this thread's active channel")
-    channel.stop_event.set()
     with channel.lock:
         channel.check()
 
         def finalize(db: sqlite3.Connection) -> None:
-            if channel.request_id is None:
-                raise RuntimeError("terminal activity slice is already closed")
-            if channel.final_cumulative is None:
-                channel.final_cumulative = max(
-                    0, int((time.perf_counter() - channel.started) * 1_000_000)
-                )
-            cost_store.activity_heartbeat(
-                channel.request_id, cumulative=channel.final_cumulative,
-                final=True, connection=db,
+            channel.freeze_end()
+            channel.check()
+            with channel.state_lock:
+                if channel.request_id is None:
+                    raise RuntimeError("terminal activity slice is already closed")
+                assert channel.ended_at is not None
+                request_id = channel.request_id
+                endpoint = channel.ended_at
+                cumulative = max(0, int((channel.ended_at - channel.started) * 1_000_000))
+            channel._final_heartbeat(
+                request_id, endpoint=endpoint, cumulative=cumulative, connection=db,
             )
 
         yield finalize
@@ -913,14 +1189,19 @@ def suspend_activity() -> Iterator[None]:
     if channel is None or channel.owner_thread != threading.get_ident():
         yield
         return
-    with channel.lock:
-        channel.check()
+    channel.check()
+    with channel.state_lock:
         channel.paused += 1
+        first = channel.paused == 1
+        if first:
+            channel.freeze_end()
+    with channel.lock:
         try:
-            if channel.paused == 1:
+            if first:
                 channel._close()
         except BaseException as error:
-            channel.paused -= 1
+            with channel.state_lock:
+                channel.paused -= 1
             _accounting_stop(channel, error)
     resume = False
     try:
@@ -931,8 +1212,10 @@ def suspend_activity() -> Iterator[None]:
         raise
     finally:
         with channel.lock:
-            channel.paused -= 1
-            if channel.paused == 0 and resume:
+            with channel.state_lock:
+                channel.paused -= 1
+                reopen = channel.paused == 0 and resume
+            if reopen:
                 channel.check()
                 try:
                     channel._open()
@@ -942,18 +1225,7 @@ def suspend_activity() -> Iterator[None]:
 
 def _accounting_stop(channel: ActivityChannel, error: BaseException) -> None:
     """Retain a failed pause/resume so ordinary tool error handling cannot continue."""
-    if channel.error is None:
-        if isinstance(error, Exception):
-            channel.error = stop(
-                "activity_accounting_pending",
-                "先核账当前活动片，再重新取得派发许可",
-                scope_key=channel.context.scope_key,
-                decision="wait",
-            )
-            channel.error.__cause__ = error
-        else:
-            channel.error = error
-    channel.stop_event.set()
+    channel.fail(error)
     channel.check()
 
 
@@ -961,17 +1233,46 @@ def _accounting_stop(channel: ActivityChannel, error: BaseException) -> None:
 def _dispatch_guard() -> Iterator[None]:
     channel = _ACTIVITY.get()
     if channel is None or channel.owner_thread != threading.get_ident():
+        with _failure_guard():
+            yield
+        return
+    channel.check()
+    with channel.state_lock:
+        error = channel._deadline_error()
+        if error is None:
+            with _failure_guard():
+                yield
+            return
+    raise channel.fail(error)
+
+
+@contextmanager
+def _failure_guard() -> Iterator[None]:
+    failure = _CALL_FAILURE.get()
+    if failure is None:
         yield
         return
-    with channel.lock:
-        channel.check()
-        yield
+    with failure.lock:
+        if failure.error is not None:
+            raise failure.error
+        try:
+            yield
+        except CostControlStop as error:
+            # The terminal admission decision and transport entry share this
+            # lock. Publish before activity cleanup can wait on the writer.
+            failure.error = error
+            raise
 
 
 def check_activity() -> None:
     channel = _ACTIVITY.get()
     if channel and channel.owner_thread == threading.get_ident():
         channel.check()
+    failure = _CALL_FAILURE.get()
+    # The final failure read needs no dispatch linearization. An expired channel
+    # can publish under failure.lock; dispatch guards must never perform DB work.
+    if failure is not None and failure.error is not None:
+        raise failure.error
 
 
 def require_content_owner(*, connection: sqlite3.Connection | None = None) -> None:

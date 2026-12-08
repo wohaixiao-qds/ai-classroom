@@ -5,7 +5,7 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.schemas.cost import CostScopeView, ResourcePolicyVersion
+from app.schemas.cost import CostEvaluation, CostScopeView, ResourcePolicyVersion
 from app.schemas.harness import HarnessExecutionPolicy, LearningContract
 from app.schemas.outline_harness import CurriculumResearchView, OutlineCandidateView, OutlineIntent
 
@@ -120,7 +120,7 @@ class HarnessRecoveryPlan(HarnessHTTPModel):
     attempts: list[HarnessPlanAttempt]
     snapshot_hash: str
     plan_hash: HarnessHash
-    cost: dict[str, Any] | None = None
+    cost: CostEvaluation | None = None
     resource_policy_hash: HarnessHash | None = None
     cost_policy_handoff_hash: HarnessHash | None = None
 
@@ -350,17 +350,20 @@ class HarnessBudgetView(HarnessHTTPModel):
     budget_run_id: str
     ordinal: int
     status: str
-    authorized_seconds: int
+    authority: Literal["cost_accounts", "legacy_runs"]
+    authorized_seconds: int | None
     used_seconds: float
     unknown_worker_attempts: int
 
 
 class HarnessResources(HarnessHTTPModel):
+    authority: Literal["cost_accounts", "legacy_runs"]
+    resource_policy_version: str
     current_budget_run_id: str | None
-    current_authorized_seconds: int
+    current_authorized_seconds: int | None
     current_used_seconds: float
-    remaining_active_seconds: float
-    task_authorized_seconds: int
+    remaining_active_seconds: float | None
+    task_authorized_seconds: int | None
     task_used_seconds: float
     reserved_active_seconds: float
     logical_calls: int

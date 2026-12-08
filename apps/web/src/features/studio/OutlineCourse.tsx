@@ -26,20 +26,25 @@ export function OutlineCourse({ taskId, onChildRead }: {
   const url = `/api/v1/harness/tasks/${taskId}/outline-course`;
   useEffect(() => {
     let stopped = false;
+    let reading = false;
+    const controller = new AbortController();
     async function read() {
+      if (stopped || reading) return;
+      reading = true;
       try {
-        const value = await harnessRequest<View>(`${url}?resource_policy_version=${resourcePolicy}`);
+        const value = await harnessRequest<View>(`${url}?resource_policy_version=${resourcePolicy}`, { signal: controller.signal });
         if (!stopped) { setView(value); setError(null); }
-        if (value.child_task_id) {
-          const detail = await harnessRequest<Detail>(`/api/v1/harness/tasks/${value.child_task_id}`);
+        if (!stopped && value.child_task_id) {
+          const detail = await harnessRequest<Detail>(`/api/v1/harness/tasks/${value.child_task_id}`, { signal: controller.signal });
           if (!stopped) { setChild(detail); onChildRead?.(taskId, detail); }
         }
       }
       catch (cause) { if (!stopped) setError(harnessErrorMessage(cause)); }
+      finally { reading = false; }
     }
     void read();
-    const timer = setInterval(() => { void read(); }, 5000);
-    return () => { stopped = true; clearInterval(timer); };
+    const timer = setInterval(() => { if (!document.hidden) void read(); }, 5000);
+    return () => { stopped = true; controller.abort(); clearInterval(timer); };
   }, [url, taskId, onChildRead, resourcePolicy]);
   async function authorize() {
     if (!view || busy) return;

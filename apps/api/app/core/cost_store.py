@@ -10,6 +10,7 @@ import hmac
 import json
 import logging
 import os
+import re
 import sqlite3
 import time
 import uuid
@@ -126,16 +127,28 @@ def migrate(connection: sqlite3.Connection) -> None:
             )
 
 
+def migrate_read_indexes(connection: sqlite3.Connection) -> None:
+    """Keep per-request evidence reads bounded inside consistent account snapshots."""
+    connection.execute(
+        "CREATE INDEX cost_events_target_operation "
+        "ON cost_events(target,operation,created_at DESC,event_key)"
+    )
+
+
 @contextmanager
 def transaction(operation: str) -> Iterator[sqlite3.Connection]:
     """Busy timeout is part of the bounded total, with no unbounded outer retry."""
     started = time.perf_counter()
     acquired: float | None = None
+    body_ended: float | None = None
     outcome = "ok"
     try:
         with store._Transaction() as connection:
             acquired = time.perf_counter()
-            yield connection
+            try:
+                yield connection
+            finally:
+                body_ended = time.perf_counter()
     except sqlite3.OperationalError as error:
         outcome = "busy" if "locked" in str(error) or "busy" in str(error) else "failed"
         raise
@@ -144,12 +157,18 @@ def transaction(operation: str) -> Iterator[sqlite3.Connection]:
         raise
     finally:
         ended = time.perf_counter()
-        LOGGER.info(
-            "cost_transaction operation=%s wait_ms=%.3f hold_ms=%.3f total_ms=%.3f "
+        # Harness workers use the default WARNING threshold. Keep slow successful
+        # writers visible too, so a queued renewal can be diagnosed from its log.
+        log = LOGGER.warning if ended - started > 0.1 else LOGGER.info
+        log(
+            "cost_transaction operation=%s wait_ms=%.3f hold_ms=%.3f "
+            "body_ms=%.3f exit_ms=%.3f total_ms=%.3f "
             "outcome=%s retries=0",
             operation,
             ((acquired or ended) - started) * 1000,
             (ended - (acquired or ended)) * 1000,
+            ((body_ended or acquired or ended) - (acquired or ended)) * 1000,
+            (ended - (body_ended or ended)) * 1000,
             (ended - started) * 1000,
             outcome,
         )
@@ -404,7 +423,7 @@ def scope_exists(scope_key: str) -> bool:
 
 
 def scope_view(scope_key: str, *, history: bool = False, limit: int = 100) -> CostScopeView:
-    from app.core import cost_legacy, cost_pricing
+    from app.core import cost_epoch, cost_legacy, cost_pricing, cost_tail_policy
 
     limit = min(200, max(1, limit))
     with store._read_connection() as db:
@@ -467,6 +486,8 @@ def scope_view(scope_key: str, *, history: bool = False, limit: int = 100) -> Co
                 "completion_plan": _public_plan(plan),
                 "legacy_pending": cost_legacy.unresolved_blockers(db, scope_key, set(DIMENSIONS)),
                 "history": history,
+                "metering": cost_epoch.public(db),
+                "activity_tail_risk": cost_tail_policy.public(db, scope),
                 "request_limit": limit,
                 "cash_status": cost_pricing.status(
                     [account.model_dump(mode="json") for account in accounts]
@@ -485,7 +506,11 @@ def control_active(
     if connection is None:
         with store._read_connection() as db:
             return control_active(db, deployment=deployment, actor=actor)
+    from app.core import cost_epoch
+
     return bool(
+        (deployment == "local" and actor == "self" and cost_epoch.receipt(connection))
+        or
         connection.execute(
             "SELECT 1 FROM cost_scopes WHERE enabled=1 AND deployment=? AND actor=? LIMIT 1",
             (deployment, actor),
@@ -794,6 +819,105 @@ def _protection(db: sqlite3.Connection, account: sqlite3.Row) -> bool:
     return True
 
 
+def refresh_protection(scope_key: str, *, expected_work_version: int, reason: str) -> None:
+    """Publish one coherent projection; never grant, settle or dispatch anything."""
+    from app.core.cost_runtime import CostControlStop
+
+    with transaction("refresh_protection") as db:
+        scope = _trusted_scope(db, scope_key)
+        if not scope["enabled"] or scope["work_version"] != expected_work_version:
+            raise store.HarnessConflict(
+                "scope changed or is not enabled; refresh before replanning")
+        scopes = db.execute(
+            "SELECT * FROM cost_scopes WHERE enabled=1 AND deployment=? AND actor=? "
+            "ORDER BY scope_key", (scope["deployment"], scope["actor"]),
+        ).fetchall()
+        if any(not row["plan_valid"] for row in scopes):
+            raise store.HarnessConflict("necessary work changed; replan required")
+        accounts = {}
+        for row in scopes:
+            current = _accounts(db, row)
+            blockers = _account_blockers(db, row, current)
+            if blockers:
+                raise CostControlStop(_decision(row, decision="deny", blockers=blockers))
+            accounts.update({account["account_id"]: account for account in current})
+        versions = {}
+        for key, account in accounts.items():
+            if not _protection(db, account):
+                raise store.HarnessConflict("shared necessary work changed; replan required")
+            versions[key] = {"version": account["version"],
+                             "obligation_version": account["obligation_version"],
+                             "protection_version": account["obligation_version"]}
+        _event(db, "protection-refresh:" + uuid.uuid4().hex, scope_key, "protection_refresh", {
+            "actor": scope["actor"], "reason": reason, "work_version": scope["work_version"],
+            "plan_versions": {row["scope_key"]: row["plan_version"] for row in scopes},
+            "accounts": versions,
+        })
+
+
+def _account_blockers(
+    db: sqlite3.Connection, scope: sqlite3.Row, accounts: list[sqlite3.Row],
+) -> list[dict[str, Any]]:
+    """Every configured cycle remains a constraint; rollover never grants resources."""
+    blockers: list[dict[str, Any]] = []
+    levels = {row["level"] for row in accounts}
+    for level in sorted({"deployment", "user", "scope"} - levels):
+        blockers.append(
+            {"reason_code": "account_not_authorized", "resolution": f"明确{level}当前周期限额"}
+        )
+    configured = db.execute(
+        "SELECT DISTINCT level,cycle FROM cost_accounts WHERE "
+        "(level='scope' AND subject=?) OR (level='user' AND subject=?) "
+        "OR (level='deployment' AND subject=?)",
+        (scope["scope_key"], scope["actor"], scope["deployment"]),
+    ).fetchall()
+    for row in configured:
+        if not any(a["level"] == row["level"] and a["cycle"] == row["cycle"] for a in accounts):
+            blockers.append({
+                "reason_code": "period_not_authorized",
+                "resolution": f"明确{row['level']}的{row['cycle']}新周期限额；周期切换不自动发额度",
+            })
+    return blockers
+
+
+def _activity_tail_blockers(
+    db: sqlite3.Connection, scope: sqlite3.Row, binding: dict[str, Any] | None = None,
+) -> list[dict[str, Any]]:
+    """An unproved execution tail is distinct from its retained numeric reservation.
+
+    Match original shared account subjects across scopes AND periods. Neither a
+    rollover, a zero remaining reservation, nor an ordinary estimate/bound-ack
+    proves a stopped channel's total. A verified complete final may resolve it.
+    """
+    from app.core import cost_tail_policy
+
+    accepted = cost_tail_policy.accepted_tails(db, scope, binding)
+    # Exclude only an exact applicable immutable bundle, before the bounded result
+    # limit. Accepted old rows must never hide a later unproved tail.
+    exclude = "AND r.request_id NOT IN (" + ",".join("?" for _ in accepted) + ") " \
+        if accepted else ""
+    rows = db.execute(
+        "SELECT e.event_key,r.request_id,d.confirmed,d.unknown FROM cost_events e "
+        "JOIN cost_requests r ON r.request_id=e.target "
+        "JOIN cost_request_dimensions d ON d.request_id=r.request_id "
+        "AND d.dimension='active_microseconds' "
+        "WHERE e.operation='activity_tail_unproven' AND d.status!='confirmed' "
+        "AND EXISTS(SELECT 1 FROM cost_request_accounts ra JOIN cost_accounts a "
+        "ON a.account_id=ra.account_id WHERE ra.request_id=r.request_id AND "
+        "((a.level='deployment' AND a.subject=?) OR (a.level='user' AND a.subject=?) "
+        "OR (a.level='scope' AND a.subject=?))) " + exclude + "ORDER BY e.event_key LIMIT 20",
+        (scope["deployment"], scope["actor"], scope["scope_key"], *accepted),
+    ).fetchall()
+    return [{
+        "reason_code": "activity_tail_unproven", "source_key": row["event_key"],
+        "dimension": "active_microseconds", "confirmed": row["confirmed"],
+        "unknown": row["unknown"],
+        "resolution": "活动尾片缺完整计量；数值仅为已预占残余，不是实际用量上界。"
+        "需完整可信final或明确的尾片核账政策决定；普通估算/超界确认不能解除："
+        + row["request_id"],
+    } for row in rows]
+
+
 def _decision(
     scope: sqlite3.Row | None,
     *,
@@ -930,26 +1054,8 @@ def reserve_request(
                     "resolution": "账户义务已变化，重新取得工作与账户快照",
                 }
             )
-        levels = {row["level"] for row in accounts}
-        for level in {"deployment", "user", "scope"} - levels:
-            blockers.append(
-                {"reason_code": "account_not_authorized", "resolution": f"明确{level}当前周期限额"}
-            )
-        configured = db.execute(
-            "SELECT DISTINCT level,cycle FROM cost_accounts WHERE "
-            "(level='scope' AND subject=?) OR (level='user' AND subject=?) "
-            "OR (level='deployment' AND subject=?)",
-            (scope_key, scope["actor"], scope["deployment"]),
-        ).fetchall()
-        for row in configured:
-            if not any(a["level"] == row["level"] and a["cycle"] == row["cycle"] for a in accounts):
-                blockers.append(
-                    {
-                        "reason_code": "period_not_authorized",
-                        "resolution": f"明确{row['level']}的{row['cycle']}新周期限额；"
-                        "周期切换不自动发额度",
-                    }
-                )
+        blockers.extend(_account_blockers(db, scope, accounts))
+        blockers.extend(_activity_tail_blockers(db, scope, binding))
         for breach in db.execute(
             "SELECT event_key FROM cost_events e WHERE target=? "
             "AND operation='upper_bound_breach' AND NOT EXISTS (SELECT 1 FROM cost_events a "
@@ -1234,6 +1340,7 @@ def reserve_request(
 
 def claim_dispatch(request_id: str, *, connection: sqlite3.Connection | None = None) -> bool:
     from app.core import cost_pricing
+    from app.core.cost_runtime import CostControlStop
 
     with _write("claim_dispatch", connection) as db:
         row = db.execute("SELECT * FROM cost_requests WHERE request_id=?", (request_id,)).fetchone()
@@ -1242,7 +1349,10 @@ def claim_dispatch(request_id: str, *, connection: sqlite3.Connection | None = N
         if row["state"] != "reserved":
             return False
         scope = _scope(db, row["scope_key"])
-        binding_valid(db, scope, json.loads(row["binding_json"]))
+        binding = json.loads(row["binding_json"])
+        binding_valid(db, scope, binding)
+        if blockers := _activity_tail_blockers(db, scope, binding):
+            raise CostControlStop(_decision(scope, decision="wait", blockers=blockers))
         from app.core import cost_legacy
 
         if cost_legacy.unresolved_blockers(
@@ -1331,6 +1441,7 @@ def settle_request(
     event_key: str,
     not_sent: bool = False,
     expected_version: int | None = None,
+    unknown_totals: dict[str, int] | None = None,
     connection: sqlite3.Connection | None = None,
 ) -> dict[str, Any]:
     """Dimension evidence replaces its previous projection, always in original periods.
@@ -1342,6 +1453,13 @@ def settle_request(
         _amounts(values)
     unknown = unknown or set()
     estimated = estimated or set()
+    unknown_totals = unknown_totals or {}
+    if unknown_totals:
+        _amounts(unknown_totals)
+        if (not set(unknown_totals) <= unknown or expected_version is None
+                or not evidence.get("worker_stopped")
+                or not evidence.get("stopped_observation_event")):
+            raise store.HarnessValidationError("unknown envelope requires stopped-worker evidence")
     if not (unknown | estimated) <= DIMENSIONS or not estimated <= set(values):
         raise store.HarnessValidationError(
             "unknown/estimated dimensions must match supplied evidence"
@@ -1353,6 +1471,8 @@ def settle_request(
         "evidence": evidence,
         "not_sent": not_sent,
     }
+    if unknown_totals:
+        payload["unknown_totals"] = unknown_totals
     if not evidence or set(values) & unknown:
         raise store.HarnessValidationError("dimension settlement requires disjoint evidence")
     with _write("settle_request", connection) as db:
@@ -1437,7 +1557,9 @@ def settle_request(
             if partial and ((not_sent) or (status == "confirmed" and amount < partial)):
                 raise store.HarnessConflict("activity evidence cannot erase confirmed time")
             retained = max(
-                max(0, amount - partial), max(0, old["reserved"] - partial) if old else 0
+                max(0, amount - partial), max(0, old["reserved"] - partial) if old else 0,
+                max(0, unknown_totals.get(dimension, 0) - partial),
+                old["unknown"] if old and status == "unknown" else 0,
             )
             if status == "estimated":
                 assert old is not None
@@ -2378,12 +2500,20 @@ def activity_heartbeat(
             or request["state"] != "dispatching"
             or dim["status"] != "reserved"
             or cumulative < dim["confirmed"]
-            or cumulative > dim["reserved"]
         ):
             raise store.HarnessConflict(
-                "activity slice is closed or measurement is nonmonotone/out of bounds"
+                "activity slice is closed or measurement is nonmonotone"
             )
         delta = cumulative - dim["confirmed"]
+        retained_inflight = max(0, dim["reserved"] - dim["confirmed"])
+        if cumulative > dim["reserved"]:
+            _event(db, f"bound-partial:{request_id}:active_microseconds:{cumulative}",
+                   request["scope_key"], "upper_bound_breach", {
+                       "request_id": request_id, "dimension": "active_microseconds",
+                       "reserved": dim["reserved"], "actual_lower_bound": cumulative,
+                       "measurement": "partial", "route": json.loads(request["route_json"]),
+                       "guarantee": "suspended_pending_upper_bound_review",
+                   })
         if delta == 0:
             return
         from app.core.cost_monitoring import observe_activity
@@ -2395,7 +2525,7 @@ def activity_heartbeat(
             db.execute(
                 "UPDATE cost_balances SET inflight=inflight-?,confirmed=confirmed+? "
                 "WHERE account_id=? AND dimension='active_microseconds'",
-                (delta, delta, account["account_id"]),
+                (min(delta, retained_inflight), delta, account["account_id"]),
             )
             db.execute(
                 "UPDATE cost_accounts SET version=version+1 WHERE account_id=?",
@@ -2414,6 +2544,312 @@ def activity_heartbeat(
             "activity_checkpoint",
             {"cumulative_microseconds": cumulative},
         )
+        if cumulative > dim["reserved"]:
+            db.execute(
+                "UPDATE cost_scopes SET plan_valid=0,plan_version=plan_version+1 "
+                "WHERE scope_key=?", (request["scope_key"],),
+            )
+            for account in db.execute(
+                "SELECT a.* FROM cost_request_accounts r JOIN cost_accounts a "
+                "ON a.account_id=r.account_id WHERE request_id=?", (request_id,),
+            ).fetchall():
+                db.execute(
+                    "UPDATE cost_accounts SET obligation_version=obligation_version+1 "
+                    "WHERE account_id=?", (account["account_id"],),
+                )
+                _protection(db, account)
+
+
+def _recover_activity_partial(
+    db: sqlite3.Connection, request_id: str, *, cumulative: int, evidence: dict[str, Any],
+) -> bool:
+    """Merge a trusted stopped channel's lower bound without releasing its tail.
+
+    Full finals use settle_request; a partial only moves the measured part of
+    inflight/unknown/estimated to confirmed, in the request's original accounts.
+    """
+    if type(cumulative) is not int or cumulative < 0 or not evidence:
+        raise store.HarnessValidationError("nonnegative bound activity evidence required")
+    key = f"durable-activity-partial:{request_id}:{cumulative}"
+    source = {"cumulative_microseconds": cumulative, "evidence": evidence}
+    prior = db.execute("SELECT * FROM cost_events WHERE event_key=?", (key,)).fetchone()
+    if prior:
+        payload = json.loads(prior["payload_json"])
+        if (prior["target"] != request_id or prior["operation"] != "durable_activity_partial"
+                or prior["payload_hash"] != digest(payload) or payload.get("source") != source):
+            raise store.HarnessConflict("durable activity partial receipt changed")
+        return False  # Compare immutable source before rebuilding state-derived evidence.
+    row = db.execute("SELECT * FROM cost_requests WHERE request_id=?", (request_id,)).fetchone()
+    dim = db.execute(
+        "SELECT * FROM cost_request_dimensions WHERE request_id=? "
+        "AND dimension='active_microseconds'", (request_id,),
+    ).fetchone()
+    if (not row or row["kind"] != "activity" or not row["dispatched_at"]
+            or row["state"] not in {"dispatching", "unknown", "settled"} or not dim
+            or dim["status"] not in {"reserved", "unknown", "estimated", "confirmed"}):
+        raise store.HarnessConflict("partial recovery requires an originally dispatched channel")
+    if dim["status"] == "confirmed" and cumulative > dim["confirmed"]:
+        raise store.HarnessConflict("partial conflicts with complete activity evidence")
+    confirmed = max(dim["confirmed"], cumulative)
+    delta = confirmed - dim["confirmed"]
+    bucket = {"reserved": "inflight", "unknown": "unknown", "estimated": "estimated"}.get(
+        dim["status"])
+    tail = (max(0, dim["reserved"] - dim["confirmed"]) if bucket == "inflight"
+            else dim[bucket] if bucket is not None else 0)
+    consumed_tail = min(delta, tail)
+    accounts = db.execute(
+        "SELECT a.*,b.confirmed AS activity_confirmed,b.inflight AS activity_inflight,"
+        "b.unknown AS activity_unknown,b.estimated AS activity_estimated "
+        "FROM cost_request_accounts ra JOIN cost_accounts a USING(account_id) "
+        "JOIN cost_balances b USING(account_id) "
+        "WHERE ra.request_id=? AND b.dimension='active_microseconds' ORDER BY a.account_id",
+        (request_id,),
+    ).fetchall()
+    count = db.execute("SELECT COUNT(*) FROM cost_request_accounts WHERE request_id=?",
+                       (request_id,)).fetchone()[0]
+    if (not accounts or len(accounts) != count or any(
+        a["activity_confirmed"] < dim["confirmed"]
+        or (bucket is not None and a["activity_" + bucket] < tail) for a in accounts
+    )):
+        raise store.HarnessConflict("original activity account projection changed")
+    if delta:
+        assert bucket is not None
+        for account in accounts:
+            if db.execute(
+                f"UPDATE cost_balances SET {bucket}={bucket}-?,confirmed=confirmed+? "
+                f"WHERE account_id=? AND dimension='active_microseconds' AND {bucket}=? "
+                "AND confirmed=?",
+                (consumed_tail, delta, account["account_id"], account["activity_" + bucket],
+                 account["activity_confirmed"]),
+            ).rowcount != 1 or db.execute(
+                "UPDATE cost_accounts SET version=version+1 WHERE account_id=? AND version=?",
+                (account["account_id"], account["version"]),
+            ).rowcount != 1:
+                raise store.HarnessConflict("activity partial account CAS changed")
+        new_unknown = dim["unknown"] - consumed_tail if bucket == "unknown" else dim["unknown"]
+        new_estimated = (dim["estimated"] - consumed_tail if bucket == "estimated"
+                         else dim["estimated"])
+        if db.execute(
+            "UPDATE cost_request_dimensions SET confirmed=?,unknown=?,estimated=? "
+            "WHERE request_id=? AND dimension='active_microseconds' AND status=? "
+            "AND confirmed=? AND unknown=? AND estimated=?",
+            (confirmed, new_unknown, new_estimated, request_id, dim["status"],
+             dim["confirmed"], dim["unknown"], dim["estimated"]),
+        ).rowcount != 1 or db.execute(
+            "UPDATE cost_requests SET version=version+1 WHERE request_id=? AND version=?",
+            (request_id, row["version"]),
+        ).rowcount != 1:
+            raise store.HarnessConflict("activity partial request CAS changed")
+        if cumulative > dim["reserved"]:
+            _event(db, f"bound-partial:{request_id}:active_microseconds:{cumulative}",
+                   row["scope_key"], "upper_bound_breach", {
+                       "request_id": request_id, "dimension": "active_microseconds",
+                       "reserved": dim["reserved"], "actual_lower_bound": cumulative,
+                       "measurement": "partial", "route": json.loads(row["route_json"]),
+                       "guarantee": "suspended_pending_upper_bound_review",
+                   })
+            db.execute(
+                "UPDATE cost_scopes SET plan_valid=0,plan_version=plan_version+1 WHERE scope_key=?",
+                (row["scope_key"],),
+            )
+            for account in accounts:
+                db.execute("UPDATE cost_accounts SET obligation_version=obligation_version+1 "
+                           "WHERE account_id=?", (account["account_id"],))
+                _protection(db, account)
+    after = db.execute("SELECT * FROM cost_request_dimensions WHERE request_id=? "
+                       "AND dimension='active_microseconds'", (request_id,)).fetchone()
+    _event(db, key, request_id, "durable_activity_partial", {
+        "source": source, "dimension_before": dict(dim), "dimension_after": dict(after),
+        "request_version_before": row["version"],
+        "request_version_after": row["version"] + bool(delta),
+        "accounts_before": [dict(a) for a in accounts],
+        "policy": "measured-lower-bound-retain-original-tail-v1",
+    })
+    return True
+
+
+def _recovery_binding_valid(
+    db: sqlite3.Connection, scope: sqlite3.Row, binding: dict[str, Any], expected_pid: int,
+) -> sqlite3.Row:
+    """A dead terminal worker may settle costs, never regain dispatch/content rights."""
+    from app.core import cost_legacy
+
+    attempt_id = binding.get("worker_attempt_id")
+    row = db.execute(
+        "SELECT a.*,r.task_id AS work_task,w.revision_id AS work_revision,"
+        "b.task_id AS run_task FROM harness_attempts a "
+        "JOIN harness_work_items w USING(work_item_id) "
+        "JOIN harness_revisions r ON r.revision_id=w.revision_id "
+        "JOIN harness_budget_runs b USING(budget_run_id) WHERE a.attempt_id=?",
+        (attempt_id,),
+    ).fetchone()
+    if (
+        not row or scope["kind"] != "task" or scope["actor"] != "self"
+        or scope["deployment"] != "local" or scope["scope_id"] != row["task_id"]
+        or row["pid"] != expected_pid
+        or any(binding.get(key) != row[key] for key in (
+            "task_id", "revision_id", "work_item_id", "budget_run_id", "owner_epoch"))
+        or row["work_task"] != row["task_id"] or row["run_task"] != row["task_id"]
+        or row["work_revision"] != row["revision_id"]
+    ):
+        raise store.HarnessConflict("stopped worker recovery identity changed")
+    if row["status"] == "running":
+        binding_valid(db, scope, binding, allow_archived=True)
+    elif row["status"] not in {"succeeded", "failed", "blocked", "cancelled", "interrupted"} \
+            or not row["ended_at"]:
+        raise store.HarnessConflict("stopped worker has no durable terminal boundary")
+    run = db.execute("SELECT scope_key FROM cost_runs WHERE run_key=?",
+                     (row["budget_run_id"],)).fetchone()
+    if not run or run["scope_key"] != scope["scope_key"]:
+        raise store.HarnessConflict("stopped worker Run scope changed")
+    recorded = cost_legacy._event_payload(db, "attempt-cost-binding:" + str(attempt_id))
+    if recorded is None:
+        raise store.HarnessConflict("stopped worker has no immutable cost binding")
+    cost_legacy.require_attempt_binding(db, str(attempt_id), binding)
+    return cast(sqlite3.Row, row)
+
+
+def _retain_unproved_activity_tail(
+    db: sqlite3.Connection, row: sqlite3.Row, *, source_key: str, source_hash: str,
+) -> None:
+    """A retained reservation is not evidence of the channel's execution upper bound."""
+    key = "activity-tail:" + row["request_id"]
+    prior = db.execute("SELECT * FROM cost_events WHERE event_key=?", (key,)).fetchone()
+    binding_hash = digest(json.loads(row["binding_json"]))
+    policy = "retained-reservation-not-execution-bound-v1"
+    if prior:
+        saved = json.loads(prior["payload_json"])
+        if (prior["target"] != row["request_id"]
+                or prior["operation"] != "activity_tail_unproven"
+                or prior["payload_hash"] != digest(saved)
+                or saved.get("binding_hash") != binding_hash or saved.get("policy") != policy):
+            raise store.HarnessConflict("unproved activity tail receipt changed")
+        return
+    _event(db, key, row["request_id"], "activity_tail_unproven", {
+               "source_key": source_key, "source_hash": source_hash,
+               "binding_hash": binding_hash, "policy": policy,
+           })
+    db.execute(
+        "UPDATE cost_requests SET review_state='pending_review',review_at=NULL,"
+        "review_reason='activity_tail_unproven' WHERE request_id=?",
+        (row["request_id"],),
+    )
+
+
+def _correct_recovery_envelope(
+    db: sqlite3.Connection, row: sqlite3.Row, stopped: dict[str, Any],
+) -> bool:
+    """Correct only the exact obsolete recovery projection, keeping its evidence.
+
+    The original accounts/periods receive the delta. Confirmed time stays intact;
+    even a zero retained reservation leaves an independent unproved-tail blocker.
+    """
+    worker = stopped["worker_attempt_id"]
+    events = db.execute(
+        "SELECT * FROM cost_events WHERE target=? AND operation='settle' ORDER BY event_key",
+        (row["request_id"],),
+    ).fetchall()
+    candidates = [event for event in events if event["event_key"].startswith(
+        f"task-recovery:{worker}:{row['request_id']}:")
+        and json.loads(event["payload_json"]).get("evidence", {}).get("activity_envelope")]
+    if not candidates:
+        return False
+    if len(candidates) != 1:
+        raise store.HarnessConflict("ambiguous activity recovery projection")
+    original = candidates[0]
+    key = "activity-envelope-correction:" + original["payload_hash"]
+    prior = db.execute("SELECT * FROM cost_events WHERE event_key=?", (key,)).fetchone()
+    if prior:
+        if (prior["target"] != row["request_id"]
+                or prior["operation"] != "activity_envelope_correction"
+                or prior["payload_hash"] != digest(json.loads(prior["payload_json"]))):
+            raise store.HarnessConflict("activity correction receipt changed")
+        return False
+    payload = json.loads(original["payload_json"])
+    span = (datetime.fromisoformat(stopped["observed_dead_at"])
+            - datetime.fromisoformat(row["dispatched_at"]))
+    micros = (span.days * 86400 + span.seconds) * 1_000_000 + span.microseconds
+    expected = {
+        "values": {}, "unknown": ["active_microseconds"], "estimated": [],
+        "not_sent": False, "unknown_totals": {"active_microseconds": micros},
+        "evidence": {
+            "worker_stopped": True, "worker_attempt_id": worker, "pid": stopped["pid"],
+            "stopped_observation_event": "worker-stopped:" + worker,
+            "activity_envelope": {
+                "dispatched_at_lower_bound": row["dispatched_at"],
+                "observed_dead_at": stopped["observed_dead_at"],
+                "total_microseconds_upper_bound": micros,
+                "measurement": "conservative_unknown_not_confirmed",
+            },
+        },
+    }
+    dim = db.execute(
+        "SELECT * FROM cost_request_dimensions WHERE request_id=? "
+        "AND dimension='active_microseconds'", (row["request_id"],),
+    ).fetchone()
+    if (len(events) != 1 or payload != expected or micros < 0
+            or original["payload_hash"] != digest(payload)
+            or not original["event_key"].rsplit(":", 1)[-1].isdigit()
+            or int(original["event_key"].rsplit(":", 1)[-1]) >= row["version"]
+            or row["state"] != "unknown" or not dim or dim["status"] != "unknown"
+            or dim["estimated"] or dim["unknown"] != max(
+                0, dim["reserved"] - dim["confirmed"], micros - dim["confirmed"])):
+        raise store.HarnessConflict("activity recovery projection has independent changes")
+    retained = max(0, dim["reserved"] - dim["confirmed"])
+    delta = dim["unknown"] - retained
+    accounts = db.execute(
+        "SELECT a.*,b.unknown AS activity_unknown FROM cost_request_accounts ra "
+        "JOIN cost_accounts a USING(account_id) JOIN cost_balances b USING(account_id) "
+        "WHERE ra.request_id=? AND b.dimension='active_microseconds' ORDER BY a.account_id",
+        (row["request_id"],),
+    ).fetchall()
+    account_count = db.execute(
+        "SELECT COUNT(*) FROM cost_request_accounts WHERE request_id=?", (row["request_id"],),
+    ).fetchone()[0]
+    if (not accounts or len(accounts) != account_count
+            or any(a["activity_unknown"] < dim["unknown"] for a in accounts)):
+        raise store.HarnessConflict("original activity account projection changed")
+    for account in accounts:
+        changed = db.execute(
+            "UPDATE cost_accounts SET version=version+1,obligation_version=obligation_version+1 "
+            "WHERE account_id=? AND version=? AND obligation_version=?",
+            (account["account_id"], account["version"], account["obligation_version"]),
+        ).rowcount
+        if changed != 1 or db.execute(
+            "UPDATE cost_balances SET unknown=unknown-? WHERE account_id=? "
+            "AND dimension='active_microseconds' AND unknown=?",
+            (delta, account["account_id"], account["activity_unknown"]),
+        ).rowcount != 1:
+            raise store.HarnessConflict("activity correction account CAS changed")
+    if db.execute(
+        "UPDATE cost_requests SET version=version+1 WHERE request_id=? AND version=?",
+        (row["request_id"], row["version"]),
+    ).rowcount != 1:
+        raise store.HarnessConflict("activity correction request CAS changed")
+    if db.execute(
+        "UPDATE cost_request_dimensions SET unknown=? WHERE request_id=? "
+        "AND dimension='active_microseconds' AND reserved=? AND confirmed=? AND estimated=0 "
+        "AND unknown=? AND status='unknown'",
+        (retained, row["request_id"], dim["reserved"], dim["confirmed"], dim["unknown"]),
+    ).rowcount != 1:
+        raise store.HarnessConflict("activity correction dimension CAS changed")
+    _event(db, key, row["request_id"], "activity_envelope_correction", {
+        "original_event_key": original["event_key"],
+        "original_event_hash": original["payload_hash"], "original_payload": payload,
+        "request_version_before": row["version"], "request_version_after": row["version"] + 1,
+        "dimension_before": dict(dim), "dimension_after": dict(dim) | {"unknown": retained},
+        "accounts_before": [dict(account) for account in accounts],
+        "accounts_after": [{"account_id": a["account_id"], "version": a["version"] + 1,
+                            "obligation_version": a["obligation_version"] + 1,
+                            "activity_unknown": a["activity_unknown"] - delta} for a in accounts],
+        "policy": "exclude-discovery-wait-retain-unproved-tail-v1",
+    })
+    _retain_unproved_activity_tail(db, row, source_key=key, source_hash=digest(payload))
+    db.execute("UPDATE cost_scopes SET plan_valid=0,plan_version=plan_version+1 WHERE scope_key=?",
+               (row["scope_key"],))
+    for account in accounts:
+        _protection(db, account)
+    return True
 
 
 def recover_requests(
@@ -2434,20 +2870,37 @@ def recover_requests(
         scope = _scope(db, scope_key)
         if scope["kind"] != "task" or scope["scope_id"] != binding.get("task_id"):
             raise store.HarnessConflict("recovery Task scope changed")
-        binding_valid(db, scope, binding, allow_archived=True)
-        attempt = db.execute(
-            "SELECT pid FROM harness_attempts WHERE attempt_id=?",
-            (worker,),
-        ).fetchone()
-        if not attempt or attempt["pid"] != expected_pid:
-            raise store.HarnessConflict("stopped worker PID changed")
+        attempt = _recovery_binding_valid(db, scope, binding, expected_pid)
         require_stopped()
+        stopped_key = "worker-stopped:" + str(worker)
+        stopped_row = db.execute(
+            "SELECT * FROM cost_events WHERE event_key=?", (stopped_key,),
+        ).fetchone()
+        if stopped_row:
+            stopped = json.loads(stopped_row["payload_json"])
+            if (stopped_row["operation"] != "worker_stopped"
+                    or stopped_row["target"] != worker
+                    or stopped_row["payload_hash"] != digest(stopped)
+                    or stopped["pid"] != expected_pid
+                    or stopped["binding_hash"] != digest(binding)):
+                raise store.HarnessConflict("stopped worker observation changed")
+        else:
+            stopped = {
+                "worker_attempt_id": worker, "pid": expected_pid,
+                "binding_hash": digest(binding),
+                "observed_dead_at": datetime.now(UTC).isoformat(timespec="microseconds"),
+                "method": "exact_worker_process_absent_or_zombie",
+            }
+            _event(db, stopped_key, str(worker), "worker_stopped", stopped)
         rows = db.execute(
             "SELECT r.* FROM cost_requests r WHERE r.scope_key=? "
             "AND json_extract(r.binding_json,'$.worker_attempt_id')=? "
-            "AND r.state IN ('reserved','dispatching','unknown') "
-            "AND EXISTS(SELECT 1 FROM cost_request_dimensions d "
-            "WHERE d.request_id=r.request_id AND d.status='reserved') ORDER BY r.request_id",
+            "AND r.state IN ('reserved','dispatching','unknown','settled') "
+            "AND (EXISTS(SELECT 1 FROM cost_request_dimensions d "
+            "WHERE d.request_id=r.request_id AND d.status='reserved') OR "
+            "(r.kind='activity' AND EXISTS(SELECT 1 FROM cost_request_dimensions d "
+            "WHERE d.request_id=r.request_id AND d.status IN ('unknown','estimated')))) "
+            "ORDER BY r.request_id",
             (scope_key, worker),
         ).fetchall()
         recovered: list[str] = []
@@ -2460,9 +2913,58 @@ def recover_requests(
             "owner_epoch",
         )
         for row in rows:
+            changed = False
             saved = json.loads(row["binding_json"])
-            if any(saved.get(key) != binding.get(key) for key in fields):
+            if (any(saved.get(key) != binding.get(key) for key in fields)
+                    or any(saved.get(key) != attempt[key]
+                           for key in ("action_id", "trace_run_id"))):
                 raise store.HarnessConflict("stopped worker request binding changed")
+            _recovery_binding_valid(db, scope, saved, expected_pid)
+            if row["kind"] == "activity":
+                from app.core import cost_activity
+
+                if cost_activity.recover(db, row):
+                    recovered.append(str(row["request_id"]))
+                    continue
+                changed = _correct_recovery_envelope(db, row, stopped)
+                row = db.execute("SELECT * FROM cost_requests WHERE request_id=?",
+                                 (row["request_id"],)).fetchone()
+                changed = cost_activity.recover_partial(db, row) or changed
+                row = db.execute("SELECT * FROM cost_requests WHERE request_id=?",
+                                 (row["request_id"],)).fetchone()
+                measured = db.execute(
+                    "SELECT status FROM cost_request_dimensions WHERE request_id=? "
+                    "AND dimension='active_microseconds'", (row["request_id"],),
+                ).fetchone()
+                if measured and measured["status"] == "confirmed":
+                    if changed:
+                        recovered.append(str(row["request_id"]))
+                    continue
+            terminal = json.loads(attempt["terminal_json"] or "{}")
+            # A prior renewal rolled back its final, but its server terminal
+            # decision retains the exact measured bound. Restore it as PARTIAL.
+            if row["kind"] == "activity" and row["state"] == "dispatching":
+                for blocker in terminal.get("cost_decision", {}).get("blockers", []):
+                    match = re.search(
+                        r"bound:([a-f0-9]{32}):active_microseconds:([0-9]+)$",
+                        blocker.get("resolution", ""))
+                    if match and match[1] == row["request_id"]:
+                        measured = db.execute(
+                            "SELECT confirmed FROM cost_request_dimensions WHERE request_id=? "
+                            "AND dimension='active_microseconds'", (row["request_id"],),
+                        ).fetchone()
+                        if int(match[2]) > measured["confirmed"]:
+                            activity_heartbeat(
+                                row["request_id"], cumulative=int(match[2]), connection=db)
+                            changed = True
+                        _event(db, "terminal-measurement:" + row["request_id"], row["request_id"],
+                               "terminal_activity_measurement", {
+                                   "attempt_id": worker, "terminal_hash": digest(terminal),
+                                   "cumulative_lower_bound": int(match[2]),
+                               })
+                        row = db.execute("SELECT * FROM cost_requests WHERE request_id=?",
+                                         (row["request_id"],)).fetchone()
+                        break
             unresolved = {
                 str(dim["dimension"])
                 for dim in db.execute(
@@ -2472,7 +2974,15 @@ def recover_requests(
                 )
             }
             never_claimed = row["state"] == "reserved" and not row["dispatched_at"]
-            proof = {"worker_stopped": True, "worker_attempt_id": worker, "pid": expected_pid}
+            proof = {"worker_stopped": True, "worker_attempt_id": worker, "pid": expected_pid,
+                     "stopped_observation_event": stopped_key}
+            if not unresolved:
+                if row["kind"] == "activity":
+                    _retain_unproved_activity_tail(
+                        db, row, source_key=stopped_key, source_hash=digest(stopped))
+                if changed:
+                    recovered.append(str(row["request_id"]))
+                continue
             if never_claimed:
                 proof["never_claimed"] = True
             result = settle_request(
@@ -2486,6 +2996,13 @@ def recover_requests(
                 connection=db,
             )
             if result["created"]:
+                if row["kind"] == "activity" and not never_claimed:
+                    _retain_unproved_activity_tail(
+                        db, row,
+                        source_key=f"task-recovery:{worker}:{row['request_id']}:{row['version']}",
+                        source_hash=digest(proof),
+                    )
+            if result["created"] or changed:
                 recovered.append(str(row["request_id"]))
         require_stopped()
         return recovered
@@ -2620,15 +3137,21 @@ def recover_operation_requests(
         ).fetchone()
         if not event:
             raise store.HarnessNotFound("trusted operation recovery receipt not found")
-        receipt = json.loads(event["payload_json"])["receipt"]
+        payload = json.loads(event["payload_json"])
+        if event["payload_hash"] != digest(payload):
+            raise store.HarnessConflict("operation recovery receipt changed")
+        receipt = payload["receipt"]
+        recovery_hash = event["payload_hash"]
         rows = db.execute(
             "SELECT r.request_id FROM cost_requests r WHERE r.scope_key=? "
             "AND json_extract(r.binding_json,'$.operation_id')=? "
             "AND json_extract(r.binding_json,'$.operation_version')=? "
             "AND json_extract(r.binding_json,'$.input_hash')=? "
-            "AND r.state IN ('reserved','dispatching','unknown') AND r.request_id>? "
-            "AND EXISTS (SELECT 1 FROM cost_request_dimensions d "
-            "WHERE d.request_id=r.request_id AND d.status='reserved') "
+            "AND r.state IN ('reserved','dispatching','unknown','settled') AND r.request_id>? "
+            "AND (EXISTS (SELECT 1 FROM cost_request_dimensions d "
+            "WHERE d.request_id=r.request_id AND d.status='reserved') OR "
+            "(r.kind='activity' AND EXISTS (SELECT 1 FROM cost_request_dimensions d "
+            "WHERE d.request_id=r.request_id AND d.status IN ('unknown','estimated')))) "
             "ORDER BY r.request_id LIMIT ?",
             (
                 receipt["scope_key"],
@@ -2643,10 +3166,11 @@ def recover_operation_requests(
     for item in rows:
         request_id = str(item["request_id"])
         with transaction("recover_operation_request") as db:
+            changed = False
             row = db.execute(
                 "SELECT * FROM cost_requests WHERE request_id=?", (request_id,)
             ).fetchone()
-            if not row or row["state"] not in {"reserved", "dispatching", "unknown"}:
+            if not row or row["state"] not in {"reserved", "dispatching", "unknown", "settled"}:
                 continue  # a late stronger result has already settled it
             binding = json.loads(row["binding_json"])
             if (
@@ -2657,6 +3181,23 @@ def recover_operation_requests(
                 or digest(binding.get("operation_owner")) != receipt["owner_token_hash"]
             ):
                 raise store.HarnessConflict("request does not match stopped operation binding")
+            if row["kind"] == "activity":
+                from app.core import cost_activity
+
+                if cost_activity.recover(db, row):
+                    settled.append(request_id)
+                    continue
+                changed = cost_activity.recover_partial(db, row)
+                row = db.execute("SELECT * FROM cost_requests WHERE request_id=?",
+                                 (request_id,)).fetchone()
+                measured = db.execute(
+                    "SELECT status FROM cost_request_dimensions WHERE request_id=? "
+                    "AND dimension='active_microseconds'", (request_id,),
+                ).fetchone()
+                if measured and measured["status"] == "confirmed":
+                    if changed:
+                        settled.append(request_id)
+                    continue
             unresolved = {
                 str(d["dimension"])
                 for d in db.execute(
@@ -2666,6 +3207,11 @@ def recover_operation_requests(
                 )
             }
             if not unresolved:
+                if row["kind"] == "activity":
+                    _retain_unproved_activity_tail(
+                        db, row, source_key=recovery_event_key, source_hash=recovery_hash)
+                if changed:
+                    settled.append(request_id)
                 continue
             proof = {
                 "operation_stopped": True,
@@ -2693,6 +3239,10 @@ def recover_operation_requests(
                     connection=db,
                 )
             if outcome["created"]:
+                if row["kind"] == "activity" and row["dispatched_at"]:
+                    _retain_unproved_activity_tail(
+                        db, row, source_key=recovery_event_key, source_hash=recovery_hash)
+            if outcome["created"] or changed:
                 settled.append(request_id)
     return {
         "recovered": settled,
@@ -2708,7 +3258,7 @@ def evaluate_scope(scope_key: str, *, task_binding: dict[str, Any] | None = None
         db.execute("BEGIN")
         scope = _scope(db, scope_key)
         accounts = _accounts(db, scope)
-        from app.core import cost_legacy
+        from app.core import cost_legacy, cost_tail_policy
 
         blockers = cost_legacy.unresolved_blockers(
             db, scope_key, cost_legacy.controlled_dimensions(db, scope_key))
@@ -2723,10 +3273,16 @@ def evaluate_scope(scope_key: str, *, task_binding: dict[str, Any] | None = None
             run = db.execute(
                 "SELECT * FROM cost_runs WHERE run_key=?", (task_binding.get("budget_run_id"),)
             ).fetchone()
+            active_runs = db.execute(
+                "SELECT budget_run_id FROM harness_budget_runs WHERE task_id=? AND status='active'",
+                (scope["scope_id"],),
+            ).fetchall()
             if (
                 scope["kind"] != "task"
                 or not task
                 or not run
+                or len(active_runs) != 1
+                or active_runs[0][0] != task_binding.get("budget_run_id")
                 or run["scope_key"] != scope_key
                 or task["current_revision_id"] != task_binding.get("revision_id")
                 or task["owner_epoch"] != task_binding.get("owner_epoch")
@@ -2744,24 +3300,9 @@ def evaluate_scope(scope_key: str, *, task_binding: dict[str, Any] | None = None
             except store.HarnessOwnerLost:
                 blockers.append({"reason_code": "resource_policy_binding_changed",
                                  "resolution": "刷新资源政策交接及原Task恢复计划"})
-        levels = {row["level"] for row in accounts}
-        for level in {"deployment", "user", "scope"} - levels:
-            blockers.append(
-                {"reason_code": "account_not_authorized", "resolution": f"明确{level}当前周期限额"}
-            )
-        configured = db.execute(
-            "SELECT DISTINCT level,cycle FROM cost_accounts WHERE (level='scope' AND subject=?) "
-            "OR (level='user' AND subject=?) OR (level='deployment' AND subject=?)",
-            (scope_key, scope["actor"], scope["deployment"]),
-        ).fetchall()
-        for row in configured:
-            if not any(a["level"] == row["level"] and a["cycle"] == row["cycle"] for a in accounts):
-                blockers.append(
-                    {
-                        "reason_code": "period_not_authorized",
-                        "resolution": "新周期需显式授权；不自动发额度",
-                    }
-                )
+        blockers.extend(_account_blockers(db, scope, accounts))
+        blockers.extend(_activity_tail_blockers(db, scope, task_binding))
+        risk = cost_tail_policy.public(db, scope, task_binding)
         snapshots = []
         for account in accounts:
             balances = [
@@ -2870,6 +3411,7 @@ def evaluate_scope(scope_key: str, *, task_binding: dict[str, Any] | None = None
                 "requests": requests,
                 "obligations": obligations,
                 "breaches": breaches,
+                "activity_tail_risk": risk,
             }
         )
         replan = blockers and all(row["reason_code"] == "completion_plan_stale" for row in blockers)
@@ -2886,6 +3428,8 @@ def evaluate_scope(scope_key: str, *, task_binding: dict[str, Any] | None = None
             },
         )
         result.evaluation_complete = False
+        result.activity_tail_risk = cost_schema.CostActivityTailRiskReceipt.model_validate(
+            risk) if risk else None
         return {"decision": result.model_dump(mode="json"), "authority_hash": fingerprint}
 
 
@@ -2955,7 +3499,8 @@ def attempt_usage(
         model_request_attempts=len(model),
         tool_request_attempts=len([row for row in sent if row["kind"] == "tool"]),
         active_time_unknown_seconds=sum(
-            d["unknown"] + (d["reserved"] - d["confirmed"] if d["status"] == "reserved" else 0)
+            d["unknown"] + (max(0, d["reserved"] - d["confirmed"])
+                            if d["status"] == "reserved" else 0)
             for d in activity
         )
         / 1_000_000,
@@ -3266,7 +3811,7 @@ def _public_plan(row: sqlite3.Row | None) -> cost_schema.CostCompletionPlanView 
 
 
 def status_view(*, history: bool = False, limit: int = 100) -> cost_schema.CostStatusView:
-    from app.core import cost_evidence, cost_monitoring, cost_pricing
+    from app.core import cost_epoch, cost_evidence, cost_monitoring, cost_pricing
 
     limit = min(200, max(1, limit))
     with store._read_connection() as db:
@@ -3289,6 +3834,8 @@ def status_view(*, history: bool = False, limit: int = 100) -> cost_schema.CostS
             ).fetchone()[0],
             accounts=accounts,
             history=history,
+            metering=(cost_schema.CostMeteringBoundary.model_validate(boundary)
+                      if (boundary := cost_epoch.public(db)) is not None else None),
             cash_status=cost_pricing.status(
                 [account.model_dump(mode="json") for account in accounts]
             ),
@@ -3312,6 +3859,113 @@ def authorize_public(
             connection=db,
         )
         return _public_authorization(receipt, created=receipt["created"])
+
+
+def review_activity_bound(
+    request_id: str, request: cost_schema.CostActivityBoundReviewRequest,
+) -> cost_schema.CostActivityBoundReviewReceipt:
+    """Review one repaired activity breach; never clear its costs or unknown tail."""
+    from app.core.cost_runtime import ACTIVITY_RENEWAL_POLICY
+
+    submitted = {"request_id": request_id, "actor": request.actor,
+                 **request.model_dump(mode="json", exclude_none=True)}
+    key = "bound-ack:" + request.breach_event_key
+    with transaction("review_activity_bound") as db:
+        row = db.execute("SELECT * FROM cost_requests WHERE request_id=?",
+                         (request_id,)).fetchone()
+        if row is None:
+            raise store.HarnessNotFound("cost request not found")
+        scope = _trusted_scope(db, row["scope_key"])
+        prior = db.execute("SELECT * FROM cost_events WHERE event_key=?", (key,)).fetchone()
+        if prior:
+            payload = json.loads(prior["payload_json"])
+            if (prior["operation"] != "upper_bound_review"
+                    or prior["target"] != row["scope_key"]
+                    or prior["payload_hash"] != digest(payload)
+                    or payload.get("submitted") != submitted
+                    or (request.expected_event_hash is not None
+                        and payload.get("breach_hash") != request.expected_event_hash)):
+                raise store.HarnessConflict("upper-bound review was already recorded differently")
+            return cost_schema.CostActivityBoundReviewReceipt.model_validate(
+                payload["receipt"]).model_copy(update={"created": False})
+        if (row["version"] != request.expected_version or row["kind"] != "activity"
+                or row["state"] not in {"unknown", "settled"}
+                or request.correction != ACTIVITY_RENEWAL_POLICY
+                or not request.reason.strip()):
+            raise store.HarnessConflict("review needs a stopped, reconciled activity snapshot")
+        breach = db.execute(
+            "SELECT * FROM cost_events WHERE event_key=? AND target=? "
+            "AND operation='upper_bound_breach'",
+            (request.breach_event_key, row["scope_key"]),
+        ).fetchone()
+        detail = json.loads(breach["payload_json"]) if breach else {}
+        dimension = db.execute(
+            "SELECT * FROM cost_request_dimensions WHERE request_id=? "
+            "AND dimension='active_microseconds'", (request_id,),
+        ).fetchone()
+        if (not breach or breach["payload_hash"] != digest(detail)
+                or (request.expected_event_hash is not None
+                    and breach["payload_hash"] != request.expected_event_hash)
+                or detail.get("request_id") != request_id
+                or detail.get("dimension") != "active_microseconds"
+                or not dimension or dimension["status"] == "reserved"
+                or dimension["confirmed"] < detail.get(
+                    "actual", detail.get("actual_lower_bound", 0))):
+            raise store.HarnessConflict("exact breach measurement must remain in confirmed costs")
+        binding = json.loads(row["binding_json"])
+        worker = binding.get("worker_attempt_id")
+        stopped = db.execute(
+            "SELECT * FROM cost_events WHERE event_key=? AND operation='worker_stopped'",
+            ("worker-stopped:" + str(worker),),
+        ).fetchone()
+        observation = json.loads(stopped["payload_json"]) if stopped else {}
+        # Recovery observes the worker identity, without request-local action or
+        # trace fields. Reconstruct exactly that immutable stopping boundary.
+        canonical = {key: binding.get(key) for key in (
+            "task_id", "revision_id", "work_item_id", "budget_run_id", "owner_epoch",
+            "resource_policy_hash", "cost_policy_handoff_hash", "worker_attempt_id")}
+        if (not worker or not stopped or stopped["target"] != worker
+                or stopped["payload_hash"] != digest(observation)
+                or observation.get("worker_attempt_id") != worker
+                or observation.get("binding_hash") != digest(canonical)
+                or type(observation.get("pid")) is not int):
+            raise store.HarnessConflict("activity review requires exact stopped-worker recovery")
+        _recovery_binding_valid(db, scope, canonical, observation["pid"])
+        # Capture the review transaction's versions and original economic periods.
+        # This snapshot does not replace the later plan/protection/reservation CAS.
+        accounts = [dict(account) for account in db.execute(
+            "SELECT a.* FROM cost_request_accounts r JOIN cost_accounts a USING(account_id) "
+            "WHERE r.request_id=? ORDER BY a.account_id", (request_id,))]
+        for account in accounts:
+            account["balances"] = [dict(balance) for balance in db.execute(
+                "SELECT * FROM cost_balances WHERE account_id=? ORDER BY dimension",
+                (account["account_id"],))]
+        evidence = {
+            "request_binding": binding, "binding_hash": digest(binding),
+            "worker_binding": canonical,
+            "scope_versions": [dict(item) for item in db.execute(
+                "SELECT scope_key,work_version,plan_version,plan_valid FROM cost_scopes "
+                "WHERE (enabled=1 AND deployment=? AND actor=?) OR scope_key=? "
+                "ORDER BY scope_key", (scope["deployment"], scope["actor"], scope["scope_key"]))],
+            "original_accounts": accounts,
+            "breach_event_key": breach["event_key"], "breach_hash": breach["payload_hash"],
+            "stopped_observation_event": stopped["event_key"],
+            "stopped_observation_hash": stopped["payload_hash"],
+            "retained_dimension": dict(dimension),
+        }
+        receipt = cost_schema.CostActivityBoundReviewReceipt(
+            event_key=key, created=True, request_id=request_id, request_version=row["version"],
+            actor=request.actor, principal="self", recorded_at=store._now(), evidence=evidence,
+        )
+        _event(db, key, row["scope_key"], "upper_bound_review", {
+            "principal": "self", "actor": request.actor, "recorded_at": receipt.recorded_at,
+            "submitted": submitted, "breach_hash": breach["payload_hash"],
+            "stopped_observation_event": stopped["event_key"],
+            "retained_dimension": dict(dimension),
+            "correction": ACTIVITY_RENEWAL_POLICY,
+            "receipt": receipt.model_dump(mode="json"),
+        })
+        return receipt
 
 
 def reconcile_public(

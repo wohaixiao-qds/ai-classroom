@@ -21,12 +21,7 @@ def required(connection: sqlite3.Connection | None = None) -> bool:
         return True
     if connection is None:
         return cost_store.control_active()
-    return bool(
-        connection.execute(
-            "SELECT 1 FROM cost_scopes WHERE enabled=1 AND deployment='local' AND actor='self' "
-            "LIMIT 1"
-        ).fetchone()
-    )
+    return cost_store.control_active(connection=connection)
 
 
 def _identity(kind: str, target: str) -> str:

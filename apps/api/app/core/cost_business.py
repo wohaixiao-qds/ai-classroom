@@ -23,11 +23,12 @@ def record_review(
     policy: dict[str, Any],
     scope: dict[str, Any],
     receipt: dict[str, Any],
+    review_identity: dict[str, Any],
     issues: dict[str, int],
     source: dict[str, Any],
-) -> None:
+) -> dict[str, Any]:
     """Called after the adapter verifies exact claims, policy and receipt completeness."""
-    if not candidate_hash or not input_hash or not policy or not scope or not receipt or not source:
+    if not all((candidate_hash, input_hash, policy, scope, receipt, review_identity, source)):
         raise ValueError("complete bound independent review proof required")
     if any(
         not isinstance(cid, str) or type(rank) is not int or rank not in (1, 2, 3)
@@ -39,8 +40,11 @@ def record_review(
     item = stages.setdefault(key, {"version": 1, "scope_hash": scope_hash, "reviews": []})
     if item.get("version") != 1 or item.get("scope_hash") != scope_hash:
         raise ValueError("continuation scope changed; explicit policy/input handoff required")
+    legacy_key = digest([scope_hash, candidate_hash, input_hash, policy_hash])
+    identity_hash = digest(review_identity)
     row = {
-        "review_key": digest([scope_hash, candidate_hash, input_hash, policy_hash]),
+        "review_key": digest([legacy_key, identity_hash]),
+        "review_identity_hash": identity_hash,
         "candidate_hash": candidate_hash,
         "review_input_hash": input_hash,
         "policy_hash": policy_hash,
@@ -51,12 +55,22 @@ def record_review(
         "complete": True,
     }
     history = item["reviews"]
-    same = next((old for old in history if old["review_key"] == row["review_key"]), None)
+    same = next((old for old in history if old["review_key"] == row["review_key"] or (
+        old["review_key"] == legacy_key and (
+            old["receipt_hash"] == row["receipt_hash"]
+            or (
+                review_identity.get("kind") == "provider_response"
+                and old["source"].get("kind") == "independent_coverage"
+                and all(old["source"].get(field) == review_identity.get(field)
+                        for field in ("request_hash", "response_hash"))
+            )
+        )
+    )), None)
     if same is not None:
         # A repeated compatible result is a replay, not another improvement/failure.
         if same["issues"] != row["issues"]:
-            raise ValueError("conflicting complete review of identical claims and policy")
-        return
+            raise ValueError("conflicting complete review of identical review identity")
+        return dict(same)
     history.append(row)
     root = item.get("repair_root")
     if issues and (root is None or root.get("closed")):
@@ -70,6 +84,7 @@ def record_review(
     elif not issues and root is not None:
         root["closed"] = True
         root["accepted_review_key"] = row["review_key"]
+    return dict(row)
 
 
 def validate(state: dict[str, Any], previous: dict[str, Any] | None = None) -> None:
@@ -95,6 +110,10 @@ def validate(state: dict[str, Any], previous: dict[str, Any] | None = None) -> N
                 or not isinstance(row.get("source"), dict)
                 or not row["source"]
                 or not isinstance(row.get("issues"), dict)
+                or ("review_identity_hash" in row and (
+                    not isinstance(row["review_identity_hash"], str)
+                    or len(row["review_identity_hash"]) != 64
+                ))
                 or any(
                     not isinstance(row.get(field), str) or len(row[field]) != 64
                     for field in (
@@ -203,14 +222,24 @@ def decision(
         if len(indexes) != 1:
             reason = "repair_origin_missing_or_ambiguous"
         else:
-            rounds = history[indexes[0] :]
-            mode = "repair_first" if len(rounds) == 1 else "repair_continue"
-            if len(rounds) == 1:
+            # Re-reviewing one unchanged candidate is not another content revision.
+            # Keep sequential segments: A→B→A must still expose a real recurrence.
+            segments: list[dict[str, Any]] = []
+            for row in history[indexes[0] :]:
+                if not segments or segments[-1]["candidate_hash"] != row["candidate_hash"]:
+                    segments.append({"candidate_hash": row["candidate_hash"], "issues": {}})
+                merged = segments[-1]["issues"]
+                for finding, rank in row["issues"].items():
+                    merged[finding] = max(merged.get(finding, 0), rank)
+            mode = "repair_first" if len(segments) == 1 else "repair_continue"
+            if len(segments) == 1:
                 allowed = bool(next_action)
                 reason = "new_independent_feedback" if allowed else reason
             else:
-                before, after = rounds[-2:]
-                measured = review_progress(before["issues"], after["issues"], history=rounds[:-1])
+                before, after = segments[-2:]
+                measured = review_progress(
+                    before["issues"], after["issues"], history=segments[:-1]
+                )
                 allowed = bool(
                     next_action
                     and before["candidate_hash"] != after["candidate_hash"]

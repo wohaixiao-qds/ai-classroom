@@ -627,6 +627,17 @@ def review_material_coverage(
 ) -> list[str]:
     """Use at most the explicitly bound, persistent Research format opportunity."""
     progress = current_research_progress()
+    if progress is not None and research_material_cost.marked(d):
+        saved = research_material_cost.completed_coverage(
+            d, research_context or {}, _coverage_review_binding(d, research_context),
+            progress.state.get("coverage_review_receipt"))
+        if saved is not None:
+            receipt, saved_errors = saved
+            d["research_coverage_review"] = receipt
+            progress.record_review_failure(scope="coverage",
+                input_hash=_coverage_material_hash(d, research_context or {}),
+                category="content" if saved_errors else "complete", complete=True)
+            return saved_errors
     enabled = bool(progress and progress.budget.get("research_format_policy")
                    == RESEARCH_FORMAT_POLICY)
     key = _coverage_material_hash(d, research_context or {})

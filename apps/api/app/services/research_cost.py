@@ -209,6 +209,7 @@ def curriculum_record(
         },
         scope=scope(binding, context, "curriculum_research"),
         receipt=receipt,
+        review_identity={"kind": "canonical_result", "result": receipt},
         issues=issues,
         source={"kind": "curriculum-independent-review", "binding": copy.deepcopy(binding)},
     )
@@ -240,6 +241,8 @@ def curriculum_record(
             },
             scope=scope(binding, context, "curriculum_external"),
             receipt=receipt,
+            review_identity={"kind": "canonical_result", "result": receipt,
+                             "origin_receipt_hash": external["receipt_hash"]},
             issues=remaining,
             source={
                 "kind": "curriculum-independent-external-feedback-check",
@@ -290,6 +293,7 @@ def curriculum_external(
         policy={"version": products.VERSION, "rules_hash": digest(products.VERSION)},
         scope=scope(binding, context, "curriculum_external"),
         receipt=report,
+        review_identity={"kind": "immutable_report", "report_hash": marker["report_hash"]},
         issues={f["issue_id"]: f["severity"] for f in findings},
         source={"kind": "outline-independent-cross-node-feedback", **copy.deepcopy(marker)},
     )
@@ -388,6 +392,11 @@ def outline_record(
         policy={"version": products.VERSION, "source_policy_hash": products.policy_hash()},
         scope=scope(binding, context, "outline_compose"),
         receipt=report,
+        review_identity={"kind": "canonical_result", "result": {
+            key: report[key] for key in (
+                "rules_version", "candidate_hash", "input_hash", "checks", "items"
+            )
+        }},
         issues={f["issue_id"]: f["severity"] for f in findings},
         source=source,
     )

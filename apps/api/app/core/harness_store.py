@@ -9,11 +9,13 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import logging
 import math
 import os
 import re
 import sqlite3
 import time
+import traceback
 import uuid
 from collections.abc import Callable, Iterator
 from contextlib import closing, contextmanager, nullcontext
@@ -33,8 +35,9 @@ from app.schemas.harness import (
 )
 
 _DB = settings.data_dir / "classroom.db"
+LOGGER = logging.getLogger(__name__)
 _ARTIFACT_ROOT = settings.data_dir / "harness-artifacts"
-_SCHEMA_VERSION = 14
+_SCHEMA_VERSION = 15
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
 _ACTIVE_TASK_STATUSES = (
     "awaiting_contract",
@@ -145,15 +148,29 @@ class _Transaction:
 def _read_connection() -> Iterator[sqlite3.Connection]:
     if not _DB.exists():
         raise HarnessNotFound("classroom database does not exist")
+    started = time.perf_counter()
+    acquired: float | None = None
     connection = sqlite3.connect(f"{_DB.as_uri()}?mode=ro", timeout=10, uri=True)
     connection.row_factory = sqlite3.Row
     connection.execute("PRAGMA foreign_keys=ON")
     connection.execute("PRAGMA busy_timeout=10000")
     try:
         _require_schema(connection)
+        acquired = time.perf_counter()
         yield connection
     finally:
         connection.close()
+        ended = time.perf_counter()
+        if ended - (acquired or ended) > 0.1:
+            LOGGER.warning(
+                "harness_sqlite_reader wait_ms=%.3f hold_ms=%.3f caller=%s",
+                ((acquired or ended) - started) * 1000,
+                (ended - (acquired or ended)) * 1000,
+                " > ".join(
+                    f"{frame.name}:{frame.lineno}"
+                    for frame in traceback.extract_stack(limit=12)[:-2]
+                ),
+            )
 
 
 def _now() -> str:
@@ -601,6 +618,12 @@ def initialize() -> None:
                 harness_archive.migrate(connection)
                 connection.execute("INSERT INTO harness_schema_migrations VALUES (?, ?)",
                                    (14, _now()))
+            if 15 not in applied:
+                from app.core.cost_store import migrate_read_indexes
+
+                migrate_read_indexes(connection)
+                connection.execute("INSERT INTO harness_schema_migrations VALUES (?, ?)",
+                                   (15, _now()))
             connection.commit()
         except BaseException:
             connection.rollback()
@@ -2060,6 +2083,8 @@ def save_checkpoint(
     expected_latest_checkpoint_id: int | None,
 ) -> dict[str, Any]:
     """Index an immutable recovery snapshot without accepting a stage candidate."""
+    from app.core.cost_runtime import check_activity
+
     _require_nonempty(artifact_ref, "artifact_ref")
     _require_sha256(artifact_hash, "artifact_hash")
     with _Transaction() as connection:
@@ -2095,6 +2120,9 @@ def save_checkpoint(
             raise HarnessValidationError("Expected checkpoint identity must be an integer or null")
         if latest_id != expected_latest_checkpoint_id:
             raise HarnessConflict("Latest checkpoint changed before registration")
+        # Writer waits and artifact verification can outlive the activity lease.
+        # Recheck after both, before persisting another business checkpoint.
+        check_activity()
         cursor = connection.execute(
             "INSERT INTO harness_checkpoints(attempt_id,work_item_id,input_fingerprint,"
             "artifact_ref,artifact_hash,created_at) VALUES(?,?,?,?,?,?)",

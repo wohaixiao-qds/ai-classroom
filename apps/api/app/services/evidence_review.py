@@ -6,7 +6,7 @@ import json
 import threading
 import time
 from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextvars import copy_context
 from typing import Any
 
@@ -563,11 +563,14 @@ def review_claims(
     deadline: float | None = None,
 ) -> dict[str, Any]:
     """各批先首审,失败共享三次修复池;父账本限制跨恢复重试,规划保存完整输入。"""
+    from app.core.cost_runtime import CallFailure, CostControlStop, call_failure
     from app.services.research_material_cost import (
         attempts_exhausted,
         point_finding_errors,
         review_attempts,
     )
+
+    group_failure = CallFailure()
 
     cost_material = review_scope == "material_cost"
     prompt = _review_prompt(course_mode=course_mode, review_scope=review_scope)
@@ -617,6 +620,7 @@ def review_claims(
                 repair_feedback: dict[str, Any]) -> list[dict[str, Any]]:
         from app.core.job_progress import ensure_job_active
 
+        group_failure.check()
         ensure_job_active()
         if cost_material and attempts_exhausted(base["attempts"], batch):
             with lock:
@@ -659,7 +663,7 @@ def review_claims(
                 harness.ledger.wait_for_capacity(deadline=deadline)
             from app.core.cost_runtime import cost_step, current_context, review_step
 
-            with call_stage(f"review:{review_scope}"), cost_step(
+            with call_failure(group_failure), call_stage(f"review:{review_scope}"), cost_step(
                 review_step(review_scope, diagnostic["ids"]) if current_context() else None,
                 evidence={"claim_ids": diagnostic["ids"], "review_scope": review_scope,
                     "claim_hashes": {claim["id"]: digest(claim) for claim in batch},
@@ -853,6 +857,7 @@ def review_claims(
         return True
 
     def run_batch(index: int) -> list[dict[str, Any]]:
+        group_failure.check()
         budget = current_budget()
         if research_format and previous:
             batch = batches[index]
@@ -879,16 +884,28 @@ def review_claims(
                       current=len(results), total=len(ids))
         return failed
 
-    # 批次并发(每批一次完整模型调用,思考型模型单批 1~3 分钟,串行是大头):
-    # 3~4 路并发把整课审查从 25~50 分钟压到 7~12 分钟;共享突变已由 attempt 内锁保护。
-    workers = min(4, len(batches))
+    from app.core.harness_resources import cost_control_enabled
+
+    # New-policy checkpoints invalidate the shared completion plan. Keep each
+    # batch's checkpoint/admission/settlement ordered; legacy scheduling stays frozen.
+    workers = 1 if cost_control_enabled() else min(4, len(batches))
     if workers > 1:
         from app.core.cost_runtime import suspend_activity
 
         with suspend_activity(), ThreadPoolExecutor(max_workers=workers) as pool:
-            futures = [pool.submit(copy_context().run, run_batch, index)
-                       for index in range(len(batches))]
-            failures = [future.result() for future in futures]
+            futures = {pool.submit(copy_context().run, run_batch, index): index
+                       for index in range(len(batches))}
+            failures: list[list[dict[str, Any]]] = [[] for _ in batches]
+            try:
+                for future in as_completed(futures):
+                    failures[futures[future]] = future.result()
+            except CostControlStop as error:
+                group_failure.record(error)
+                for future in futures:
+                    future.cancel()
+                # Sent attempts retain their own provider/activity finally
+                # settlement; queued or admitted-but-unsent work cannot dispatch.
+                raise
     else:
         failures = [run_batch(index) for index in range(len(batches))]
     retry_pool = 1 if research_format else 3

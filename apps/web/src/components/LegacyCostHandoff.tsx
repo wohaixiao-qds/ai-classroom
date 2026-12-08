@@ -13,7 +13,7 @@ type HandoffReceipt = components["schemas"]["CostResourceHandoffReceipt"];
 const message = (error: unknown) => error instanceof Error ? error.message : "请求未完成，请保留原提交后重试。";
 
 /** Each explicit action retains its exact identity across an ambiguous HTTP result. */
-export function LegacyCostHandoff({ taskId, enabled = false, onChanged }: { taskId: string; enabled?: boolean; onChanged: () => void }) {
+export function LegacyCostHandoff({ taskId, enabled = false, readOnly = false, onChanged }: { taskId: string; enabled?: boolean; readOnly?: boolean; onChanged: () => void }) {
   const prefix = useId();
   const storage = `cost-legacy:${taskId}`;
   const [cycle, setCycle] = useState<ImportRequest["cycle"] | "">("");
@@ -35,7 +35,7 @@ export function LegacyCostHandoff({ taskId, enabled = false, onChanged }: { task
   const frozen = busy || Boolean(pendingImport) || Boolean(pendingHandoff);
 
   async function loadPreview() {
-    if (frozen || enabled || !cycle) return;
+    if (frozen || (enabled && !readOnly) || !cycle) return;
     setBusy(true); setError(""); setNotice("");
     try {
       const result = await costRequest<Preview>(`${base}/preview`, costJSON({ cycle }));
@@ -46,7 +46,7 @@ export function LegacyCostHandoff({ taskId, enabled = false, onChanged }: { task
   }
 
   async function importUsage() {
-    if (busy || (!pendingImport && (enabled || !preview || !confirmImport || !importReason.trim()))) return;
+    if (readOnly || busy || (!pendingImport && (enabled || !preview || !confirmImport || !importReason.trim()))) return;
     setBusy(true); setError(""); setNotice(""); setConflict(null);
     try {
       const body: ImportRequest = pendingImport ?? {
@@ -67,7 +67,7 @@ export function LegacyCostHandoff({ taskId, enabled = false, onChanged }: { task
   }
 
   async function handoffPolicy() {
-    if (busy || (!pendingHandoff && (enabled || !readyImport || !confirmHandoff || !handoffReason.trim()))) return;
+    if (readOnly || busy || (!pendingHandoff && (enabled || !readyImport || !confirmHandoff || !handoffReason.trim()))) return;
     setBusy(true); setError(""); setNotice(""); setConflict(null);
     try {
       const body: HandoffRequest = pendingHandoff ?? {
@@ -93,16 +93,16 @@ export function LegacyCostHandoff({ taskId, enabled = false, onChanged }: { task
   const readyImport = !needsPreview && imported
     && (!preview || preview.preview_hash === imported.snapshot.preview_hash)
     && (!cycle || cycle === imported.snapshot.cycle) ? imported : null;
-  if (enabled && !pendingImport && !pendingHandoff && !imported && !handedOff) return null;
-  return <details className="min-w-0 rounded-lg border border-border px-3"><summary className="min-h-11 cursor-pointer content-center text-sm font-medium">旧任务的历史用量与政策交接</summary><div className="space-y-4 pb-3 text-sm">
-    <p className="text-muted-foreground">仅用于沿用旧文件账的任务。三个动作分别确认；历史次数、失败和未知用量会保留。原有执行上限不转换为账户授权，交接也不会启动生成或接受课程。</p>
+  if (enabled && !readOnly && !pendingImport && !pendingHandoff && !imported && !handedOff) return null;
+  return <details className="min-w-0 rounded-lg border border-border px-3"><summary className="min-h-11 cursor-pointer content-center text-sm font-medium">{readOnly ? "切换前旧账 · 只读审计" : "旧任务的历史用量与政策交接"}</summary><div className="space-y-4 pb-3 text-sm">
+    <p className="text-muted-foreground">{readOnly ? "切换前旧费用已退出本次有效账本，仅保留只读审计。不需要导入、补证或历史核账；原课程、成果与真人确认保留。" : "仅用于沿用旧文件账的任务。三个动作分别确认；历史次数、失败和未知用量会保留。原有执行上限不转换为账户授权，交接也不会启动生成或接受课程。"}</p>
     <section className="space-y-2" aria-label="预览历史用量">
       <p className="font-medium">1. 预览历史用量</p>
-      <label htmlFor={`${prefix}-cycle`} className="block space-y-1"><span>部署与用户的计费周期</span><select id={`${prefix}-cycle`} className="min-h-11 w-full rounded-md border border-input bg-card px-3" value={cycle} disabled={frozen || enabled} onChange={(event) => { const value = event.target.value; if (value === "" || value === "day" || value === "month") { setCycle(value); setPreview(null); setNeedsPreview(true); setConfirmImport(false); setConfirmHandoff(false); } }}><option value="">请选择与现有账户一致的周期</option><option value="day">每日（北京时间）</option><option value="month">每月（北京时间）</option></select></label>
-      <Button type="button" variant="outline" disabled={frozen || enabled || !cycle} onClick={() => void loadPreview()}>{busy ? "正在处理…" : "取得只读交接预览"}</Button>
-      {current && <><p>读取 {current.observations.length} 份旧账，识别 {current.sources.length} 项历史来源。活动时间只采用可核实的原始累计，不虚构逐阶段时间。</p>{current.blockers.length > 0 && <div role="status" className="space-y-2 rounded border border-warning/40 bg-warning/5 p-2"><p>以下证据尚未闭合，不能据此启用消费：</p><ul className="list-inside list-disc space-y-1">{current.blockers.map((item, index) => <li key={index} className="break-words">{item.reason_code}</li>)}</ul></div>}<details className="text-xs text-muted-foreground"><summary className="min-h-11 cursor-pointer content-center">精确交接依据与历史来源</summary><pre className="max-h-80 overflow-auto whitespace-pre-wrap break-all">{JSON.stringify(current, null, 2)}</pre></details></>}
+      <label htmlFor={`${prefix}-cycle`} className="block space-y-1"><span>{readOnly ? "旧账审计周期（不导入）" : "部署与用户的计费周期"}</span><select id={`${prefix}-cycle`} className="min-h-11 w-full rounded-md border border-input bg-card px-3" value={cycle} disabled={frozen || (enabled && !readOnly)} onChange={(event) => { const value = event.target.value; if (value === "" || value === "day" || value === "month") { setCycle(value); setPreview(null); setNeedsPreview(true); setConfirmImport(false); setConfirmHandoff(false); } }}><option value="">请选择审计周期</option><option value="day">每日（北京时间）</option><option value="month">每月（北京时间）</option></select></label>
+      <Button type="button" variant="outline" disabled={frozen || (enabled && !readOnly) || !cycle} onClick={() => void loadPreview()}>{busy ? "正在处理…" : "取得只读交接预览"}</Button>
+      {current && <><p>读取 {current.observations.length} 份旧账，识别 {current.sources.length} 项历史来源。活动时间只采用可核实的原始累计，不虚构逐阶段时间。</p>{!readOnly && current.blockers.length > 0 && <div role="status" className="space-y-2 rounded border border-warning/40 bg-warning/5 p-2"><p>以下证据尚未闭合，不能据此启用消费：</p><ul className="list-inside list-disc space-y-1">{current.blockers.map((item, index) => <li key={index} className="break-words">{item.reason_code}</li>)}</ul></div>}<details className="text-xs text-muted-foreground"><summary className="min-h-11 cursor-pointer content-center">精确交接依据与历史来源</summary><pre className="max-h-80 overflow-auto whitespace-pre-wrap break-all">{JSON.stringify(current, null, 2)}</pre></details></>}
     </section>
-    <section className="space-y-2" aria-label="导入历史用量">
+    {!readOnly && <><section className="space-y-2" aria-label="导入历史用量">
       <p className="font-medium">2. 导入可核实用量，保留未知项</p>
       <label htmlFor={`${prefix}-import-reason`} className="block space-y-1"><span>导入理由</span><Textarea id={`${prefix}-import-reason`} value={pendingImport?.reason ?? importReason} maxLength={4000} disabled={frozen} onChange={(event) => { setImportReason(event.target.value); setConfirmImport(false); }} /></label>
       {!pendingImport && <label className="flex min-h-11 items-start gap-3 leading-6"><input className="mt-1 size-5 accent-primary" type="checkbox" checked={confirmImport} disabled={busy || enabled || Boolean(pendingHandoff) || !preview} onChange={(event) => setConfirmImport(event.target.checked)} /><span>已核对所选预览，同意将原用量导入同一权威账并保留全部未知事项。</span></label>}
@@ -120,7 +120,7 @@ export function LegacyCostHandoff({ taskId, enabled = false, onChanged }: { task
       {(pendingHandoff || !handedOff) && <Button type="button" variant="outline" disabled={busy || Boolean(pendingImport) || (!pendingHandoff && (enabled || !readyImport || !confirmHandoff || !handoffReason.trim()))} onClick={() => void handoffPolicy()}>{pendingHandoff ? "核对并重放原政策交接" : "确认政策交接，不派发工作"}</Button>}
       {handedOff && <p role="status" className="break-all text-primary">已有政策交接回执：{handedOff.receipt_hash}。启用和执行须在原任务入口另行决定。</p>}
     </section>
-    {conflict && <Button type="button" variant="outline" disabled={busy} onClick={() => { if (conflict === "import" && pendingImport) { setImportReason(pendingImport.reason); writeCostPending(`${storage}:import`, null); setPendingImport(null); } else if (conflict === "handoff" && pendingHandoff) { setHandoffReason(pendingHandoff.reason); writeCostPending(`${storage}:handoff`, null); setPendingHandoff(null); } setPreview(null); setNeedsPreview(true); setConfirmImport(false); setConfirmHandoff(false); setConflict(null); }}>保留理由，重新读取交接依据</Button>}
+    {conflict && <Button type="button" variant="outline" disabled={busy} onClick={() => { if (conflict === "import" && pendingImport) { setImportReason(pendingImport.reason); writeCostPending(`${storage}:import`, null); setPendingImport(null); } else if (conflict === "handoff" && pendingHandoff) { setHandoffReason(pendingHandoff.reason); writeCostPending(`${storage}:handoff`, null); setPendingHandoff(null); } setPreview(null); setNeedsPreview(true); setConfirmImport(false); setConfirmHandoff(false); setConflict(null); }}>保留理由，重新读取交接依据</Button>}</>}
     {notice && <p role="status" className="text-primary">{notice}</p>}{error && <p role="alert" className="break-words text-destructive">{error}</p>}
   </div></details>;
 }

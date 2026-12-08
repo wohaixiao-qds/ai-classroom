@@ -5,12 +5,18 @@ from __future__ import annotations
 import logging
 import sqlite3
 from collections.abc import Callable
+from typing import Annotated
 
 from fastapi import APIRouter, HTTPException, Query
 
 from app.core import cost_pricing, cost_store, harness_store
 from app.core.cost_runtime import CostControlStop
 from app.schemas.cost import (
+    CostActivityBoundReviewReceipt,
+    CostActivityBoundReviewRequest,
+    CostActivityTailRiskReceipt,
+    CostActivityTailRiskRequest,
+    CostActivityTailRiskSnapshot,
     CostAuthorizationReceipt,
     CostAuthorizationRequest,
     CostConfigureRequest,
@@ -40,6 +46,7 @@ from app.schemas.cost import (
     CostPriceReceipt,
     CostPriceRegistration,
     CostPriceView,
+    CostProtectionRefreshRequest,
     CostReconcileReceipt,
     CostReconcileRequest,
     CostRequestView,
@@ -142,6 +149,17 @@ def enable(kind: ScopeKind, scope_id: str, request: CostEnableRequest) -> CostEn
     )
 
 
+@router.post("/scopes/{kind}/{scope_id}/protection-refresh", response_model=CostScopeView)
+def refresh_protection(
+    kind: ScopeKind, scope_id: str, request: CostProtectionRefreshRequest,
+) -> CostScopeView:
+    from app.services import cost_estimation
+
+    return _call(lambda: cost_estimation.refresh_protection(
+        f"{kind}:{scope_id}", expected_work_version=request.expected_work_version,
+        reason=request.reason))
+
+
 @router.post("/accounts/{account_id}/authorizations", response_model=CostAuthorizationReceipt)
 def authorize(account_id: str, request: CostAuthorizationRequest) -> CostAuthorizationReceipt:
     # The actor comes from the server's trusted local identity, never request text.
@@ -156,6 +174,36 @@ def request_detail(request_id: str) -> CostRequestView:
 @router.post("/requests/{request_id}/reconciliations", response_model=CostReconcileReceipt)
 def reconcile(request_id: str, request: CostReconcileRequest) -> CostReconcileReceipt:
     return _call(lambda: cost_store.reconcile_public(request_id, request))
+
+
+@router.post("/requests/{request_id}/activity-bound-reviews",
+             response_model=CostActivityBoundReviewReceipt)
+def review_activity_bound(
+    request_id: str, request: CostActivityBoundReviewRequest,
+) -> CostActivityBoundReviewReceipt:
+    return _call(lambda: cost_store.review_activity_bound(request_id, request))
+
+
+@router.get("/scopes/task/{task_id}/activity-tail-risk",
+            response_model=CostActivityTailRiskSnapshot)
+def activity_tail_risk_snapshot(
+    task_id: str, revision_id: str, budget_run_id: str,
+    request_ids: Annotated[list[str], Query(min_length=6, max_length=6)],
+) -> CostActivityTailRiskSnapshot:
+    from app.core import cost_tail_policy
+
+    return _call(lambda: cost_tail_policy.snapshot(
+        task_id, revision_id, budget_run_id, request_ids))
+
+
+@router.post("/scopes/task/{task_id}/activity-tail-risk",
+             response_model=CostActivityTailRiskReceipt)
+def accept_activity_tail_risk(
+    task_id: str, request: CostActivityTailRiskRequest,
+) -> CostActivityTailRiskReceipt:
+    from app.core import cost_tail_policy
+
+    return _call(lambda: cost_tail_policy.record(task_id, request))
 
 
 @router.post("/requests/{request_id}/evidence-imports", response_model=CostEvidenceImportReceipt)

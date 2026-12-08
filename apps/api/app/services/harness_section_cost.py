@@ -149,6 +149,8 @@ def ordinary_proof(
         "policy": {"kind": "ordinary_section", **policy},
         "scope": _scope(inputs, work, sid),
         "receipt": raw,
+        "review_identity": {"kind": "canonical_result",
+                            "record_hash": report["semantic_review"]["record_hash"]},
         "issues": issues,
         "report": report,
         "source": {
@@ -166,7 +168,7 @@ def _record(runtime: dict[str, Any], proof: dict[str, Any]) -> dict[str, Any]:
     ranks = {"partial": 1, "uncertain": 2, "unsupported": 3, "not_applicable": 3}
     issues = {str(item["id"]): ranks[item["verdict"]] for item in proof["issues"]}
     key = f"section:{proof['section_id']}"
-    cost_business.record_review(
+    return cost_business.record_review(
         runtime,
         key=key,
         candidate_hash=proof["candidate_hash"],
@@ -174,22 +176,10 @@ def _record(runtime: dict[str, Any], proof: dict[str, Any]) -> dict[str, Any]:
         policy=proof["policy"],
         scope=proof["scope"],
         receipt=proof["receipt"],
+        review_identity=proof["review_identity"],
         issues=issues,
         source=proof["source"],
     )
-    review_key = digest(
-        [
-            digest(proof["scope"]),
-            proof["candidate_hash"],
-            proof["input_hash"],
-            digest(proof["policy"]),
-        ]
-    )
-    records = runtime["cost_continuation"][key]["reviews"]
-    matches = [row for row in records if row["review_key"] == review_key]
-    if len(matches) != 1:
-        raise ValueError("Section review did not produce one stable proof")
-    return dict(matches[0])
 
 
 def prepare_review_checkpoint(
@@ -502,6 +492,7 @@ def _final_section_proof(
         },
         "scope": _scope(inputs, work, str(section["id"])),
         "receipt": receipt,
+        "review_identity": {"kind": "immutable_receipt", "receipt_hash": digest(receipt)},
         "issues": issues,
         "source": {
             "kind": "final_section",

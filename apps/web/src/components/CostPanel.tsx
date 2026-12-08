@@ -16,6 +16,8 @@ type Request = components["schemas"]["CostRequestView"];
 type Authorization = components["schemas"]["CostAuthorizationRequest"];
 type Reconcile = components["schemas"]["CostReconcileRequest"];
 type Dimension = components["schemas"]["CostBalanceView"]["dimension"];
+type Metering = components["schemas"]["CostMeteringBoundary"];
+type TailRisk = components["schemas"]["CostActivityTailRiskReceipt"];
 const BASE = "/api/v1/cost";
 const LEVELS = { deployment: "部署", user: "用户", scope: "任务或会话" };
 const DIMENSIONS: { key: Dimension; label: string }[] = [
@@ -25,13 +27,23 @@ const DIMENSIONS: { key: Dimension; label: string }[] = [
   { key: "cache_read_tokens", label: "缓存读取 tokens" }, { key: "cache_write_tokens", label: "缓存写入 tokens" },
 ];
 const labelFor = (dimension: string) => DIMENSIONS.find((item) => item.key === dimension)?.label ?? dimension;
-const time = (value: string | null | undefined) => value ? new Date(value).toLocaleString("zh-CN", { hour12: false }) : "未记录";
+const time = (value: string | null | undefined) => value ? new Date(value).toLocaleString("zh-CN", { hour12: false, timeZone: "Asia/Shanghai" }) : "未记录";
 const errorText = (error: unknown) => error instanceof Error ? error.message : "请求未完成，请保留输入并重试。";
 const percent = (value: number | null | undefined) => value == null ? "未核验" : value.toLocaleString("zh-CN", { style: "percent", maximumFractionDigits: 2 });
 const REVIEW_STATES = { none: "无需复核", scheduled: "已安排复核", pending_review: "到期待复核", resolved: "已处理" };
 function amount(dimension: string, value: number | null | undefined): string {
   if (value == null) return "未核验";
   return (dimension === "active_microseconds" ? value / 1_000_000 : value).toLocaleString("zh-CN", { maximumFractionDigits: dimension === "active_microseconds" ? 6 : 0 });
+}
+function periodText(start: string, end: string, lifetime: boolean): string {
+  return lifetime ? "全程累计（不按日/月重置）" : `${time(start)} 至 ${time(end)}`;
+}
+function requestAmounts(dimension: Request["dimensions"][number]): string {
+  const values = `预占 ${amount(dimension.dimension, dimension.reserved)} · 确认 ${amount(dimension.dimension, dimension.confirmed)} · 估算 ${amount(dimension.dimension, dimension.estimated)} · 未知 ${amount(dimension.dimension, dimension.unknown)}`;
+  if (dimension.dimension !== "cash_micros" || dimension.status !== "unknown") return values;
+  return [dimension.reserved, dimension.confirmed, dimension.estimated, dimension.unknown].some((value) => value !== 0)
+    ? `金额待核验；${values}`
+    : "金额未知；未取得可量化金额，不代表零费用";
 }
 function pendingLoad<T>(key: string): T | null {
   try { return JSON.parse(sessionStorage.getItem(key) ?? "null") as T | null; } catch { return null; }
@@ -48,6 +60,21 @@ function saveReconciliation(request: Request, body: Reconcile | null) {
   pendingSave(indexKey, body ? [...ids, request.request_id] : ids);
 }
 
+function MeteringBoundary({ value }: { value: Metering | null | undefined }) {
+  if (!value) return null;
+  return <section aria-label="本次计量起点" className="min-w-0 space-y-1 rounded-lg border border-primary/30 bg-primary/5 p-3 text-sm"><p className="font-medium">新账起点：{time(value.cutover_at)}（北京时间）</p><p>{value.note}。</p><p className="break-all text-xs text-muted-foreground">计量世代 {value.generation_id} · 各层同时约束同一消费，不相加；新执行批次不会重置用量。</p></section>;
+}
+
+function ActivityTailRisk({ value }: { value: TailRisk | null | undefined }) {
+  if (!value) return null;
+  return <section aria-label="活动尾片风险决定" className="min-w-0 space-y-2 rounded-lg border border-warning/40 bg-warning/5 p-3 text-sm [overflow-wrap:anywhere]">
+    <p className="font-medium">已记录六条历史尾片的受限风险接受</p>
+    <p>{value.actor} · {time(value.recorded_at)}（北京时间）</p>
+    <p>{value.semantics}</p>
+    <details className="text-xs"><summary className="min-h-11 cursor-pointer content-center">决定理由、范围与精确请求</summary><div className="space-y-2"><p>{value.reason}</p><p>Task {value.task_id} · Revision {value.revision_id} · Run {value.budget_run_id}</p><ul>{value.request_ids.map((id) => <li key={id}>{id}</li>)}</ul>{value.corrections.map((item) => <p key={item.original_id}>输入修正：{item.original_id} → {item.request_id}；{item.reason}</p>)}<p>不可变收据 {value.event_key}</p></div></details>
+  </section>;
+}
+
 export function CostDecisionPanel({ decision }: { decision: CostDecision | null | undefined }) {
   if (!decision) return null;
   return <section aria-label="成本控制结果" className="min-w-0 space-y-3 rounded-lg border border-warning/40 bg-warning/5 p-3 text-sm" role="status">
@@ -55,18 +82,19 @@ export function CostDecisionPanel({ decision }: { decision: CostDecision | null 
     {decision.evaluation_complete === false && <p>其余条件尚待核验；当前结果不代表其他账户或维度已经通过。</p>}
     {(decision.blockers ?? []).length > 0 && <ul className="space-y-3">{decision.blockers?.map((blocker, index) => <li key={`${blocker.account_id}-${blocker.dimension}-${index}`} className="min-w-0 space-y-1 border-t border-warning/20 pt-2">
       <p className="font-medium">{blocker.dimension ? labelFor(blocker.dimension) : "执行条件"} · {blocker.reason_code}</p>
-      <p className="break-words">{blocker.resolution}</p>
-      {blocker.dimension && <p className="tabular-nums">所需 {amount(blocker.dimension, blocker.required)} · 可用 {amount(blocker.dimension, blocker.available)} · 缺口 {amount(blocker.dimension, blocker.shortfall)}</p>}
+      <p className="[overflow-wrap:anywhere]">{blocker.resolution}</p>
+      {blocker.dimension && [blocker.required, blocker.available, blocker.shortfall].some((value) => value != null) && <p className="tabular-nums">所需 {amount(blocker.dimension, blocker.required)} · 可用 {amount(blocker.dimension, blocker.available)} · 缺口 {amount(blocker.dimension, blocker.shortfall)}</p>}
       {(blocker.period_start || blocker.period_end) && <p className="text-xs text-muted-foreground">原周期：{time(blocker.period_start)} 至 {time(blocker.period_end)}</p>}
       {blocker.account_id && <details className="text-xs text-muted-foreground"><summary className="min-h-11 cursor-pointer content-center">对应账户</summary><p className="break-all">{blocker.account_id}</p></details>}
     </li>)}</ul>}
+    <ActivityTailRisk value={decision.activity_tail_risk} />
   </section>;
 }
 
 function AccountCard({ account, onAuthorize }: { account: Account; onAuthorize: () => void }) {
   return <section className="min-w-0 space-y-2 rounded-lg border border-border p-3" aria-label={`${LEVELS[account.level]}成本账户`}>
     <div className="flex flex-wrap items-center justify-between gap-2"><h4 className="text-sm font-medium">{LEVELS[account.level]}限制 · {account.cycle === "lifetime" ? "全程" : account.cycle === "month" ? "每月" : "每日"}</h4><Button type="button" variant="outline" onClick={onAuthorize}>申请资源增量</Button></div>
-    <p className="break-words text-xs text-muted-foreground">{time(account.period_start)} 至 {time(account.period_end)} · {account.timezone}{account.currency && ` · 币种 ${account.currency}`}</p>
+    <p className="break-words text-xs text-muted-foreground">{periodText(account.period_start, account.period_end, account.cycle === "lifetime")} · {account.timezone}{account.currency && ` · 币种 ${account.currency}`}</p>
     <div className="max-w-full overflow-x-auto rounded border border-border"><table className="w-full min-w-[690px] text-right text-xs tabular-nums"><caption className="sr-only">各维度的授权与用量；各账户同时约束同一消费，不相加。</caption><thead className="bg-muted/50"><tr>{["维度", "已授权", "已确认", "估算", "在途", "未知", "必要收尾", "普通可用"].map((label) => <th key={label} className="whitespace-nowrap px-2 py-2 font-medium first:text-left">{label}</th>)}</tr></thead><tbody>
       {account.balances.map((balance) => <tr key={balance.dimension} className="border-t border-border"><th scope="row" className="px-2 py-2 text-left font-normal">{labelFor(balance.dimension)}</th><td className="px-2 py-2">{balance.allowance === null ? "未声明该维额度" : amount(balance.dimension, balance.allowance)}</td>{(["confirmed", "estimated", "inflight", "unknown", "protected"] as const).map((key) => <td key={key} className="px-2 py-2">{amount(balance.dimension, balance[key])}</td>)}<td className="px-2 py-2 font-medium">{!balance.protection_fresh ? "收尾保护待重算" : balance.allowance === null ? "未声明该维额度" : amount(balance.dimension, balance.available)}</td></tr>)}
       {!account.balances.length && <tr><td colSpan={8} className="p-3 text-left text-muted-foreground">该账户尚未声明资源维度。</td></tr>}
@@ -123,11 +151,11 @@ function AuthorizationDialog({ account, onClose, onChanged }: { account: Account
   }
   return <Dialog open onOpenChange={(open) => { if (!open && !busy) onClose(); }}><DialogContent className="max-h-[85dvh] overflow-y-auto sm:max-w-2xl" onEscapeKeyDown={(event) => { if (busy) event.preventDefault(); }} onPointerDownOutside={(event) => { if (busy) event.preventDefault(); }}>
     <DialogHeader><DialogTitle>申请资源增量</DialogTitle><DialogDescription>只向所选{LEVELS[account.level]}账户追加明确数额。其他层限制仍须同时满足；提交不会创建执行批次或自动继续。现金授权本身不代表现金硬控已启用。</DialogDescription></DialogHeader>
-    <p className="break-words text-xs text-muted-foreground">{time(account.period_start)} 至 {time(account.period_end)} · 账户版本 {account.version}</p>
+    <p className="break-words text-xs text-muted-foreground">{periodText(account.period_start, account.period_end, account.cycle === "lifetime")} · 账户版本 {account.version}</p>
     {pending && <p role="status" className="text-sm">原提交的请求身份与完整内容已保留。结果未核对前，仅可重放原提交。</p>}
     <div className="grid gap-3 sm:grid-cols-2">{DIMENSIONS.map(({ key, label }) => <label htmlFor={`${prefix}-${key}`} key={key} className="space-y-1 text-sm"><span>{label}{key === "cash_micros" && account.currency ? ` · ${account.currency}` : ""}</span><Input id={`${prefix}-${key}`} inputMode="numeric" value={pending ? pending.increments[key] == null ? "" : String(key === "active_microseconds" ? pending.increments[key] / 1_000_000 : pending.increments[key]) : inputs[key] ?? ""} disabled={busy || Boolean(pending)} onChange={(event) => { setInputs((old) => ({ ...old, [key]: event.target.value })); setConfirmed(false); }} placeholder="不声明该维可留空，0 为显式零值" /></label>)}</div>
     <label htmlFor={`${prefix}-reason`} className="space-y-1 text-sm"><span>追加理由</span><Textarea id={`${prefix}-reason`} value={pending?.reason ?? reason} maxLength={4000} disabled={busy || Boolean(pending)} onChange={(event) => { setReason(event.target.value); setConfirmed(false); }} /></label>
-    {!pending && <label className="flex min-h-11 items-start gap-3 text-sm leading-6"><input className="mt-1 size-5 accent-primary" type="checkbox" checked={confirmed} onChange={(event) => setConfirmed(event.target.checked)} /><span>我明确授权本账户以上资源增量，保留历史用量与未知占用。</span></label>}
+    {!pending && <label className="flex min-h-11 items-start gap-3 text-sm leading-6"><input className="mt-1 size-5 accent-primary" type="checkbox" checked={confirmed} onChange={(event) => setConfirmed(event.target.checked)} /><span>我明确授权本账户以上资源增量，保留本计量世代用量与未知占用。</span></label>}
     {notice && <p role="status" className="text-sm text-primary">{notice}</p>}{error && <p role="alert" className="text-sm text-destructive">{error}</p>}<CostDecisionPanel decision={decision} />
     {conflict && pending && <Button type="button" variant="outline" disabled={busy} onClick={() => { setInputs(Object.fromEntries(Object.entries(pending.increments).map(([key, value]) => [key, String(key === "active_microseconds" ? value / 1_000_000 : value)]))); setReason(pending.reason); pendingSave(storageKey, null); setPending(null); setConflict(false); setConfirmed(false); onChanged(); }}>保留输入，按最新账户重新准备</Button>}
     <DialogFooter><Button type="button" variant="outline" disabled={busy} onClick={onClose}>关闭</Button><Button type="button" disabled={busy || (!pending && (!confirmed || !reason.trim()))} onClick={() => void submit()}>{busy ? "正在提交…" : pending ? "核对并重放原提交" : "确认追加所填增量"}</Button></DialogFooter>
@@ -177,7 +205,7 @@ function ReconciliationDialog({ request, onClose, onChanged }: { request: Reques
     <p className="break-all text-xs text-muted-foreground">请求 {request.request_id} · 版本 {request.version}</p>
     {pending && <p role="status" className="text-sm">原核账内容已保留，只重放同一请求。维度 {labelFor(pending.dimension)}，处置 {pending.disposition}，数额 {amount(pending.dimension, pending.amount)}。</p>}
     {!pending && <>
-      <label htmlFor={`${prefix}-dimension`} className="space-y-1 text-sm"><span>核对维度</span><select id={`${prefix}-dimension`} className="min-h-11 w-full rounded-md border border-input bg-card px-3" value={dimension} disabled={busy} onChange={(event) => { const match = request.dimensions.find((item) => item.dimension === event.target.value); if (match) setDimension(match.dimension); setEventKey(""); }}>{request.dimensions.map((item) => <option key={item.dimension} value={item.dimension}>{labelFor(item.dimension)} · 原预占 {amount(item.dimension, item.reserved)} · 已确认 {amount(item.dimension, item.confirmed)} · 未知 {amount(item.dimension, item.unknown)}</option>)}</select></label>
+      <label htmlFor={`${prefix}-dimension`} className="space-y-1 text-sm"><span>核对维度</span><select id={`${prefix}-dimension`} className="min-h-11 w-full rounded-md border border-input bg-card px-3" value={dimension} disabled={busy} onChange={(event) => { const match = request.dimensions.find((item) => item.dimension === event.target.value); if (match) setDimension(match.dimension); setEventKey(""); }}>{request.dimensions.map((item) => <option key={item.dimension} value={item.dimension}>{labelFor(item.dimension)} · {requestAmounts(item)}</option>)}</select></label>
       <label htmlFor={`${prefix}-disposition`} className="space-y-1 text-sm"><span>处置方式</span><select id={`${prefix}-disposition`} className="min-h-11 w-full rounded-md border border-input bg-card px-3" value={disposition} disabled={busy} onChange={(event) => { const value = event.target.value; if (value === "" || value === "confirmed" || value === "estimated" || value === "not_sent") setDisposition(value); }}><option value="">请选择，不自动结案</option><option value="confirmed">按完整证据确认实际用量</option><option value="estimated">按原未知总量显式估算结案</option><option value="not_sent" disabled={request.state !== "reserved" || Boolean(request.dispatched_at)}>证明整个请求未发送，释放全部维度</option></select></label>
       {disposition === "confirmed" && <label htmlFor={`${prefix}-evidence`} className="space-y-1 text-sm"><span>同请求的不可变完整证据</span><select id={`${prefix}-evidence`} className="min-h-11 w-full rounded-md border border-input bg-card px-3" value={eventKey} disabled={busy} onChange={(event) => setEventKey(event.target.value)}><option value="">选择服务端证据</option>{evidence.map((item) => <option key={item.event_key} value={item.event_key}>{item.source} · {time(item.created_at)} · {amount(dimension, item.values[dimension])}</option>)}</select>{!evidence.length && <span className="block text-muted-foreground">当前没有此维度的已验证完整证据；等待服务端核实，或明确选择估算处置。</span>}</label>}
       {disposition === "estimated" && dimensionRow && <p className="text-sm">将按 {amount(dimension, dimensionRow.confirmed + dimensionRow.unknown)} 显式估算结案；这不代表实际用量已经核实。</p>}
@@ -223,11 +251,11 @@ function RequestList({ requests, runId, onReconcile }: { requests: Request[]; ru
     {runId && <label className="flex min-h-11 items-center gap-2 text-sm"><input type="checkbox" className="size-5 accent-primary" checked={onlyRun} onChange={(event) => setOnlyRun(event.target.checked)} />只看当前执行批次</label>}
     {!visible.length && <p className="text-sm text-muted-foreground">当前筛选下没有请求。</p>}
     {visible.map((request) => <section key={request.request_id} className="min-w-0 space-y-2 rounded-lg border border-border p-3 text-sm"><div className="flex flex-wrap items-center justify-between gap-2"><p className="font-medium">{request.kind} · {{ reserved: "已预占，待发送", dispatching: "已取得发送权", unknown: "用量待核验", settled: "已结算", released: "已证明未发送" }[request.state]}</p>{(request.state === "reserved" || request.dimensions.some((dimension) => dimension.unknown > 0)) && request.dimensions.length > 0 && <Button type="button" variant="outline" onClick={() => onReconcile(request.request_id)}>核对本请求</Button>}</div><p className="text-xs text-muted-foreground">{time(request.created_at)} · {request.route.model ?? "模型未记录"}{request.route.provider ? ` · ${request.route.provider}` : ""}</p>
-      <ul className="space-y-1 text-xs tabular-nums">{request.dimensions.map((dimension) => <li key={dimension.dimension}>{labelFor(dimension.dimension)}：预占 {amount(dimension.dimension, dimension.reserved)} · 确认 {amount(dimension.dimension, dimension.confirmed)} · 估算 {amount(dimension.dimension, dimension.estimated)} · 未知 {amount(dimension.dimension, dimension.unknown)}</li>)}</ul>
+      <ul className="space-y-1 text-xs tabular-nums">{request.dimensions.map((dimension) => <li key={dimension.dimension}>{labelFor(dimension.dimension)}：{requestAmounts(dimension)}</li>)}</ul>
       <p className="text-xs text-muted-foreground">{REVIEW_STATES[request.review_state ?? "none"]} · 复核 {request.review_count} 次 · 最近 {time(request.review_at)} · 待复核时间 {time(request.review_due_at)}</p>
       {(request.unknown_since || request.dimensions.some((dimension) => dimension.unknown > 0)) && <p className="text-xs text-muted-foreground">未知占用起于 {time(request.unknown_since)}</p>}
       {request.review_reason && <p role={request.review_state === "pending_review" ? "status" : undefined} className="break-words rounded border border-warning/30 bg-warning/5 p-2 text-xs">{request.review_reason}</p>}
-      <details className="text-xs text-muted-foreground"><summary className="min-h-11 cursor-pointer content-center">请求标识与发生周期</summary><p className="break-all">{request.request_id} · 版本 {request.version}</p>{request.budget_run_id && <p className="break-all">执行批次 {request.budget_run_id}</p>}<ul className="space-y-1">{request.accounts.map((account) => <li key={account.account_id} className="break-words">{LEVELS[account.level]} · {time(account.period_start)} 至 {time(account.period_end)}{account.currency ? ` · ${account.currency}` : ""}</li>)}</ul></details>
+      <details className="text-xs text-muted-foreground"><summary className="min-h-11 cursor-pointer content-center">请求标识与发生周期</summary><p className="break-all">{request.request_id} · 版本 {request.version}</p>{request.budget_run_id && <p className="break-all">执行批次 {request.budget_run_id}</p>}<ul className="space-y-1">{request.accounts.map((account) => <li key={account.account_id} className="break-words">{LEVELS[account.level]} · {periodText(account.period_start, account.period_end, account.level === "scope")}{account.currency ? ` · ${account.currency}` : ""}</li>)}</ul></details>
     </section>)}
   </div></details>;
 }
@@ -282,9 +310,9 @@ function ScopeSetup({ scopeKey, view, onChanged }: { scopeKey: string; view: Sco
   }
   const needsConfiguration = !view || new Set(view.accounts.map((account) => account.level)).size < 3;
   return <details className="min-w-0 rounded-lg border border-border px-3"><summary className="min-h-11 cursor-pointer content-center text-sm font-medium">配置与启用统一账户</summary><div className="space-y-3 pb-3 text-sm">
-    <p className="text-muted-foreground">配置只建立零授权账户。部署、用户和本范围都需明确授权模型次数与活动时间；启用不会增加资源或自动执行。旧任务还需先完成历史用量与冻结政策交接。</p>
+    <p className="text-muted-foreground">配置只建立零授权账户。部署、用户和本范围都需明确授权模型次数与活动时间；启用不会增加资源或自动执行。旧费用是否承接以固定接管收据为准，冻结政策兼容由任务入口核对。</p>
     {needsConfiguration && <><div className="grid gap-3 sm:grid-cols-2"><label htmlFor={`${prefix}-cycle`} className="space-y-1"><span>部署与用户账户周期</span><select id={`${prefix}-cycle`} className="min-h-11 w-full rounded-md border border-input bg-card px-3" value={cycle} disabled={busy || Boolean(pending)} onChange={(event) => { const value = event.target.value; if (value === "" || value === "day" || value === "month") setCycle(value); }}><option value="">请选择周期</option><option value="day">每日（北京时间）</option><option value="month">每月（北京时间）</option></select></label><label htmlFor={`${prefix}-currency`} className="space-y-1"><span>币种（尚无现金授权可留空）</span><Input id={`${prefix}-currency`} value={currency} maxLength={12} disabled={busy || Boolean(pending)} placeholder="例如 CNY" onChange={(event) => setCurrency(event.target.value)} /></label></div><Button type="button" variant="outline" disabled={busy || !cycle || Boolean(pending)} onClick={() => void configure()}>{busy ? "正在处理…" : "按所选周期配置零授权账户"}</Button></>}
-    {(pending || !view?.enabled) && <><label htmlFor={`${prefix}-reason`} className="space-y-1"><span>启用理由</span><Textarea id={`${prefix}-reason`} value={pending?.reason ?? reason} maxLength={4000} disabled={busy || Boolean(pending)} onChange={(event) => { setReason(event.target.value); setConfirmed(false); }} /></label>{!pending && <label className="flex min-h-11 items-start gap-3 leading-6"><input className="mt-1 size-5 accent-primary" type="checkbox" checked={confirmed} disabled={busy} onChange={(event) => setConfirmed(event.target.checked)} /><span>按已配置账户启用统一控制，保留全部历史用量与未知占用。</span></label>}{pending && <p role="status">原启用请求已保留；结果未核对前只重放原提交。若工作版本已变化，请刷新并核对原回执后再准备新请求。</p>}<Button type="button" disabled={busy || (!pending && (!view || !confirmed || !reason.trim() || needsConfiguration))} onClick={() => void enable()}>{busy ? "正在处理…" : pending ? "核对并重放原启用" : "确认启用，不派发工作"}</Button></>}
+    {(pending || !view?.enabled) && <><label htmlFor={`${prefix}-reason`} className="space-y-1"><span>启用理由</span><Textarea id={`${prefix}-reason`} value={pending?.reason ?? reason} maxLength={4000} disabled={busy || Boolean(pending)} onChange={(event) => { setReason(event.target.value); setConfirmed(false); }} /></label>{!pending && <label className="flex min-h-11 items-start gap-3 leading-6"><input className="mt-1 size-5 accent-primary" type="checkbox" checked={confirmed} disabled={busy} onChange={(event) => setConfirmed(event.target.checked)} /><span>按已配置账户启用统一控制，保留本计量世代用量与未知占用。</span></label>}{pending && <p role="status">原启用请求已保留；结果未核对前只重放原提交。若工作版本已变化，请刷新并核对原回执后再准备新请求。</p>}<Button type="button" disabled={busy || (!pending && (!view || !confirmed || !reason.trim() || needsConfiguration))} onClick={() => void enable()}>{busy ? "正在处理…" : pending ? "核对并重放原启用" : "确认启用，不派发工作"}</Button></>}
     {conflict && pending && <Button type="button" variant="outline" disabled={busy} onClick={() => { setReason(pending.reason); pendingSave(storageKey, null); setPending(null); setConflict(false); setConfirmed(false); onChanged(); }}>保留理由，按最新版本重新准备</Button>}
     {notice && <p role="status" className="text-primary">{notice}</p>}{error && <p role="alert" className="text-destructive">{error}</p>}<CostDecisionPanel decision={decision} />
   </div></details>;
@@ -309,7 +337,7 @@ export function CostStatusPanel() {
     <p className="text-sm text-muted-foreground">部署、用户与任务或会话限制同时生效。以下账户独立约束同一消费，余额不能相加。</p>
     <div className="flex flex-wrap items-center gap-3"><label className="flex min-h-11 items-center gap-2 text-sm"><input type="checkbox" className="size-5 accent-primary" checked={history} onChange={(event) => setHistory(event.target.checked)} />包含历史周期</label><Button type="button" variant="ghost" disabled={loading} onClick={() => void load()}>{loading ? "正在读取…" : "刷新账户"}</Button></div>
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
-    {view && <><p className="text-sm">{view.cash_status}</p><p className="text-xs text-muted-foreground">{view.coverage} · 已启用 {view.enabled_scopes} 个任务或会话范围</p><AccountList accounts={view.accounts} onAuthorize={setSelectedAccount} /><p className="text-xs text-muted-foreground">{view.evidence_adapters?.length ? `可核查外部证据通道：${view.evidence_adapters.join("、")}。核账仅接受服务端已验证的同请求证据。` : "当前没有可用的外部证据核查通道；仅可引用服务端已有的已验证证据，填写说明不会降低未知占用。"}</p><MonitoringPanel view={view.monitoring} /></>}
+    {view && <><MeteringBoundary value={view.metering} /><p className="text-sm">{view.cash_status}</p><p className="text-xs text-muted-foreground">{view.coverage} · 已启用 {view.enabled_scopes} 个任务或会话范围</p><AccountList accounts={view.accounts} onAuthorize={setSelectedAccount} /><p className="text-xs text-muted-foreground">{view.evidence_adapters?.length ? `可核查外部证据通道：${view.evidence_adapters.join("、")}。核账仅接受服务端已验证的同请求证据。` : "当前没有可用的外部证据核查通道；仅可引用服务端已有的已验证证据，填写说明不会降低未知占用。"}</p><MonitoringPanel view={view.monitoring} /></>}
     {!view && loading && <p role="status" className="text-sm text-muted-foreground">正在读取已配置账户…</p>}
   </div>{account && <AuthorizationDialog key={account.account_id} account={account} onClose={() => setSelectedAccount(null)} onChanged={() => void load()} />}</details>;
 }
@@ -319,11 +347,15 @@ export function CostScopePanel({ scopeKey, view: suppliedView, runId, onChanged 
   const [history, setHistory] = useState(false);
   const [loaded, setLoaded] = useState<Scope | null>(null);
   const [current, setCurrent] = useState<Scope | null>(null);
+  const [metering, setMetering] = useState<Metering | null>(null);
   const [unconfiguredScope, setUnconfiguredScope] = useState<string | null>(null);
   const [selectedAccount, setSelectedAccount] = useState<string | null>(null);
   const [selectedRequest, setSelectedRequest] = useState<string | null>(null);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
+  const [refreshingProtection, setRefreshingProtection] = useState(false);
+  const [protectionDecision, setProtectionDecision] = useState<CostDecision | null>(null);
+  const [protectionNotice, setProtectionNotice] = useState("");
   const load = useCallback(async (signal?: AbortSignal) => {
     if (!scopeKey) return;
     const colon = scopeKey.indexOf(":");
@@ -332,6 +364,8 @@ export function CostScopePanel({ scopeKey, view: suppliedView, runId, onChanged 
     setLoading(true);
     try {
       const path = `${BASE}/scopes/${kind}/${encodeURIComponent(identity)}`;
+      const status = await costRequest<Status>(`${BASE}/status`, { signal });
+      if (!signal?.aborted) setMetering(status.metering ?? null);
       const [result, setup] = await Promise.all([
         costRequest<Scope>(`${path}?history=${history}&limit=100`, { signal }),
         history ? costRequest<Scope>(`${path}?history=false&limit=1`, { signal }) : Promise.resolve(null),
@@ -355,15 +389,38 @@ export function CostScopePanel({ scopeKey, view: suppliedView, runId, onChanged 
   const legacyPending = view?.legacy_pending ?? [];
   const pendingReconciliations = scopeKey ? pendingLoad<string[]>(reconciliationIndex(scopeKey)) ?? [] : [];
   function changed() { void load(); onChanged?.(); }
+  async function refreshProtection() {
+    if (!setupView?.enabled || refreshingProtection) return;
+    setRefreshingProtection(true); setError(""); setProtectionNotice(""); setProtectionDecision(null);
+    try {
+      const colon = setupView.scope_key.indexOf(":");
+      const body: components["schemas"]["CostProtectionRefreshRequest"] = {
+        expected_work_version: setupView.work_version,
+        reason: "按当前工作版本显式重算必要收尾保护；不派发、不授权、不核销未知占用",
+      };
+      const result = await costRequest<Scope>(`${BASE}/scopes/${setupView.scope_key.slice(0, colon)}/${encodeURIComponent(setupView.scope_key.slice(colon + 1))}/protection-refresh`, costJSON(body));
+      setCurrent(result);
+      if (!history) setLoaded(result);
+      setProtectionNotice("已按当前工作重算共享账户收尾保护；授权、已用和未知占用未改变。");
+      changed();
+    } catch (cause) {
+      setError(errorText(cause));
+      if (cause instanceof CostRequestError) setProtectionDecision(cause.costDecision);
+      changed();
+    } finally { setRefreshingProtection(false); }
+  }
   if (!scopeKey) return null;
   return <details className="min-w-0 rounded-xl border border-border bg-card px-3" open={open} onToggle={(event) => setOpen(event.currentTarget.open)}><summary className="min-h-11 cursor-pointer content-center text-sm font-medium">本任务或会话的资源账{view ? ` · ${view.enabled ? "已启用统一控制" : "尚未切换政策"}` : ""}</summary><div className="space-y-3 pb-3">
     <p className="text-sm text-muted-foreground">同一范围累计用量与必要收尾保护；执行批次仅记录归属。增量授权与核账成功后，由你决定下一步。</p>
-    <div className="flex flex-wrap items-center gap-3"><label className="flex min-h-11 items-center gap-2 text-sm"><input type="checkbox" className="size-5 accent-primary" checked={history} onChange={(event) => setHistory(event.target.checked)} />包含历史周期</label><Button type="button" variant="ghost" disabled={loading} onClick={() => { void load(); onChanged?.(); }}>{loading ? "正在读取…" : "刷新资源账"}</Button></div>
+    <div className="flex flex-wrap items-center gap-3"><label className="flex min-h-11 items-center gap-2 text-sm"><input type="checkbox" className="size-5 accent-primary" checked={history} onChange={(event) => setHistory(event.target.checked)} />包含历史周期</label><Button type="button" variant="ghost" disabled={loading || refreshingProtection} onClick={() => { void load(); onChanged?.(); }}>{loading ? "正在读取…" : "刷新资源账"}</Button>{setupView?.enabled && <Button type="button" variant="outline" disabled={loading || refreshingProtection} onClick={() => void refreshProtection()}>{refreshingProtection ? "正在重算…" : "重算收尾保护，不派发"}</Button>}</div>
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+    {protectionNotice && <p role="status" className="text-sm text-primary">{protectionNotice}</p>}<CostDecisionPanel decision={protectionDecision} />
+    <MeteringBoundary value={view?.metering ?? metering} />
+    <ActivityTailRisk value={view?.activity_tail_risk} />
     {unconfigured && !loading && !error && <p role="status" className="text-sm text-muted-foreground">本范围尚未配置资源账户。可展开下方配置入口；读取和刷新不会创建账户或授予额度。</p>}
     {pendingReconciliations.length > 0 && <section aria-label="待核对的原核账提交" className="space-y-2 rounded-lg border border-warning/40 bg-warning/5 p-3 text-sm"><p>以下原提交尚未取得回执，可读取原请求并重放；即使请求已结算或移出最近列表，入口仍保留。</p><ul className="space-y-2">{pendingReconciliations.map((id) => <li key={id} className="flex min-w-0 flex-wrap items-center gap-2"><span className="min-w-0 break-all text-xs">{id}</span><Button type="button" variant="outline" onClick={() => setSelectedRequest(id)}>核对并重放原核账</Button></li>)}</ul></section>}
     <ScopeSetup key={scopeKey} scopeKey={scopeKey} view={setupView} onChanged={changed} />
-    {scopeKey.startsWith("task:") && <><LegacyCostHandoff key={`legacy:${scopeKey}`} taskId={scopeKey.slice(5)} enabled={Boolean(view?.enabled)} onChanged={changed} /><LegacyCostSources key={`sources:${scopeKey}`} taskId={scopeKey.slice(5)} onChanged={changed} /></>}
+    {scopeKey.startsWith("task:") && <><LegacyCostHandoff key={`legacy:${scopeKey}`} taskId={scopeKey.slice(5)} enabled={Boolean(view?.enabled)} readOnly={Boolean(view?.metering ?? metering)} onChanged={changed} />{!(view?.metering ?? metering) && <LegacyCostSources key={`sources:${scopeKey}`} taskId={scopeKey.slice(5)} onChanged={changed} />}</>}
     {view && <><p className="text-sm">{view.cash_status}</p><p className="text-xs text-muted-foreground">{view.coverage}</p><AccountList accounts={view.accounts} onAuthorize={setSelectedAccount} />
       {legacyPending.length > 0 && <section role="status" aria-label="旧账待核实事项" className="space-y-2 rounded-lg border border-warning/40 bg-warning/5 p-3 text-sm"><p className="font-medium">旧账仍有待核实事项</p><ul className="space-y-2">{legacyPending.map((item, index) => <li key={index} className="break-words"><p>{item.dimension ? `${labelFor(item.dimension)} · ` : ""}{item.resolution}</p><p className="text-xs text-muted-foreground">{item.reason_code}{item.period_start ? ` · ${time(item.period_start)} 至 ${time(item.period_end)}` : ""}</p></li>)}</ul></section>}
       <details className="min-w-0 rounded-lg border border-border px-3"><summary className="min-h-11 cursor-pointer content-center text-sm font-medium">必要收尾保护 · {view.plan_valid ? "当前计划有效" : "当前计划待核验"}</summary><div className="space-y-2 pb-3 text-sm">{view.completion_plan ? <><p className="text-xs text-muted-foreground">计划版本 {view.completion_plan.version} · 工作版本 {view.completion_plan.work_version} · {view.completion_plan.basis.source}</p><ul className="space-y-2">{view.completion_plan.steps.map((step) => <li key={step.step_key} className="break-words rounded border border-border p-2"><p>{step.work_key} · {step.step_key}{step.estimated ? " · 含估计" : ""}</p><p className="text-xs tabular-nums">{Object.entries(step.amounts).map(([dimension, value]) => `${labelFor(dimension)} ${amount(dimension, value)}`).join("；")}</p></li>)}</ul></> : <p>尚无可显示的收尾计划；不视为收尾费用为零。</p>}</div></details>

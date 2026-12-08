@@ -10,9 +10,9 @@ import json
 import sqlite3
 from typing import Any
 
+from app.core import cost_epoch, cost_store
 from app.core import cost_legacy as legacy
 from app.core import cost_native_legacy as native
-from app.core import cost_store
 from app.core import harness_store as store
 from app.core.harness_resources import COST_CONTROL
 from app.core.trace import digest
@@ -107,7 +107,8 @@ def _observations(db: sqlite3.Connection, cycle: str) -> list[dict[str, Any]]:
         inclusive = any(b == high and inc for _, b, inc in bounds)
         result.append({"source_kind": "harness", "identity": run["budget_run_id"],
             "scope_key": "task:" + run["task_id"], "task_id": run["task_id"],
-            "evidence_hash": digest([run["authorization_hash"], original_workers]),
+            "evidence_hash": digest([run["authorization_hash"], original_workers]
+                + ([digest(used)] if not original_workers else [])),
             "workers_hash": digest(original_workers),
             "authorization_hash": run["authorization_hash"],
             "used_hash": digest(used) if not original_workers else None,
@@ -128,7 +129,10 @@ def _coverage(db: sqlite3.Connection, cycle: str) -> list[dict[str, Any]]:
             raise store.HarnessValidationError("legacy coverage receipt hash mismatch")
         receipts.setdefault(row["target"], (row["event_key"], value))
     result = []
+    excluded = cost_epoch.exclusions(db)
     for item in _observations(db, cycle):
+        if (item["source_kind"], item["identity"], item["evidence_hash"]) in excluded:
+            continue
         imported = receipts.get(item["scope_key"])
         covered = False
         if imported is not None:
@@ -149,7 +153,7 @@ def _coverage(db: sqlite3.Connection, cycle: str) -> list[dict[str, Any]]:
     return result
 
 
-def _unmetered_evidence(db: sqlite3.Connection) -> list[dict[str, Any]]:
+def _unmetered_records(db: sqlite3.Connection) -> list[dict[str, Any]]:
     """Business evidence is not a count or duration of provider consumption."""
     tables = {row[0] for row in db.execute(
         "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('turns','learning_grades')"
@@ -171,48 +175,58 @@ def _unmetered_evidence(db: sqlite3.Connection) -> list[dict[str, Any]]:
                 raise store.HarnessValidationError("tutor turn cost binding hash mismatch")
     queries = {
         "turns": (
-            "SELECT MIN(t.id) AS first_id,MAX(t.id) AS last_id,COUNT(*) AS records "
-            "FROM turns t LEFT JOIN cost_events e "
+            "SELECT t.* FROM turns t LEFT JOIN cost_events e "
             "ON e.event_key='tutor-turn-cost-binding:'||t.id "
             "AND e.operation='tutor_turn_binding' "
             "LEFT JOIN cost_operations o ON o.operation_id=e.target "
             "AND o.operation='tutor' AND o.scope_key='conversation:tutor:'||t.session_id "
-            "WHERE o.operation_id IS NULL"
+            "WHERE o.operation_id IS NULL ORDER BY t.id"
         ),
         "learning_grades": (
-            "SELECT MIN(g.id) AS first_id,MAX(g.id) AS last_id,COUNT(*) AS records "
-            "FROM learning_grades g LEFT JOIN cost_operations o "
+            "SELECT g.* FROM learning_grades g LEFT JOIN cost_operations o "
             "ON o.operation_id=g.id AND o.operation='grade' AND o.status='succeeded' "
             "AND o.scope_key='job:grade:'||g.course_id||':'||g.page_id "
-            "WHERE o.operation_id IS NULL"
+            "WHERE o.operation_id IS NULL ORDER BY g.id"
         ),
     }
-    result = []
-    for table, query in queries.items():
-        if table not in tables:
-            continue
-        evidence = dict(db.execute(query).fetchone())
-        if evidence["records"]:
-            result.append({"source_kind": table, **evidence,
-                "evidence_hash": digest([table, evidence]),
-                "resolution": "未绑定COST操作的历史业务记录；不是模型次数或活动秒，"
-                              "不能据此计为零或推定完整用量，须明确首次接管边界"})
-    return result
+    return [{"source_kind": table, "identity": str(row["id"]),
+             "evidence_hash": digest(dict(row))}
+            for table, query in queries.items() if table in tables for row in db.execute(query)]
+
+
+def source_snapshot(db: sqlite3.Connection) -> list[dict[str, Any]]:
+    """Exact identities and content fingerprints, never a moving date/count exemption."""
+    return [{key: item[key] for key in ("source_kind", "identity", "evidence_hash")}
+            for item in _observations(db, "month")] + _unmetered_records(db)
+
+
+def _unmetered_evidence(db: sqlite3.Connection) -> list[dict[str, Any]]:
+    excluded = cost_epoch.exclusions(db)
+    groups: dict[str, list[dict[str, Any]]] = {}
+    for item in _unmetered_records(db):
+        if (item["source_kind"], item["identity"], item["evidence_hash"]) not in excluded:
+            groups.setdefault(item["source_kind"], []).append(item)
+    return [{"source_kind": table, "first_id": values[0]["identity"],
+             "last_id": values[-1]["identity"], "records": len(values),
+             "evidence_hash": digest(values),
+             "resolution": "存在未绑定COST操作且不属于固定旧账排除快照的业务记录；暂停核查归属"}
+            for table, values in groups.items()]
 
 
 def discovery_blockers(db: sqlite3.Connection, scope: sqlite3.Row,
                        accounts: list[sqlite3.Row], dimensions: set[str]) -> list[dict[str, Any]]:
     result = []
+    boundary = cost_epoch.public(db)
     cache: dict[str, list[dict[str, Any]]] = {}
     unmetered = _unmetered_evidence(db)
     for account in accounts:
-        cycle = account["cycle"]
+        # Lifetime scopes inspect the same historical month projection as their
+        # upper accounts; share that result within this exact DB snapshot.
+        cycle = "month" if account["cycle"] == "lifetime" else account["cycle"]
         if cycle not in cache:
-            cache[cycle] = _coverage(db, cycle if cycle != "lifetime" else "month")
-        # Importing every known source does not prove that unrecorded historical
-        # work was zero. An existing deployment needs an explicit first-adoption
-        # policy/receipt, which is not implemented or approved yet. Keep this
-        # separate from source coverage; a clean database has no legacy boundary.
+            cache[cycle] = _coverage(db, cycle)
+        # Fixed pre-cutover sources have been excluded above. Any new or changed
+        # unbound source still blocks; the receipt is never a blanket bypass.
         if account["level"] in {"deployment", "user"} and (cache[cycle] or unmetered):
             for dimension in sorted(dimensions):
                 result.append({"reason_code": "legacy_history_boundary_pending",
@@ -221,7 +235,7 @@ def discovery_blockers(db: sqlite3.Connection, scope: sqlite3.Row,
                     "period_end": account["period_end"],
                     "resolution": "本部署存在旧消费证据或未计量历史业务记录；"
                                   "已知来源导入不证明未记录历史为零。"
-                                  "首次接管历史边界尚未获批准且未实现，保持暂停新派发"})
+                                  "该来源不属于已固定排除边界，保持暂停新派发"})
         for item in cache[cycle]:
             if item["coverage_recorded"]:
                 continue
@@ -236,8 +250,12 @@ def discovery_blockers(db: sqlite3.Connection, scope: sqlite3.Row,
                     "source_key": digest([item["source_kind"], item["identity"]]),
                     "account_id": account["account_id"], "dimension": dimension,
                     "period_start": account["period_start"], "period_end": account["period_end"],
-                    "resolution": "已知旧消费尚未完整归账或证据变化；先预览并显式导入原来源，"
-                                  "按原周期保留未知，不从新额度中抹去历史"})
+                    "resolution": (
+                        "切换后出现未归属或变化的消费证据；核查血缘并按原请求/周期补齐计量，"
+                        "不得重复排除、导入切换前旧账或再次清零"
+                        if boundary else
+                        "已知旧消费尚未完整归账或证据变化；先预览并显式导入原来源，"
+                        "按原周期保留未知，不从新额度中抹去历史")})
     return result
 
 
@@ -247,7 +265,9 @@ def coverage(*, cycle: str) -> dict[str, Any]:
     with store._read_connection() as db:
         db.execute("BEGIN")
         items = _coverage(db, cycle)
-        result = {"cycle": cycle, "period": list(cost_store.period(cycle)), "items": items,
+        boundary = cost_epoch.public(db)
+        result: dict[str, Any] = {"metering": boundary, "cycle": cycle,
+            "period": list(cost_store.period(cycle)), "items": items,
             "unmetered_evidence": _unmetered_evidence(db),
             "coverage_complete": False,
             "limitations": ["只发现有持久证据的旧Harness与定位请求；未记录的旧调用无法证明为零",
@@ -255,4 +275,8 @@ def coverage(*, cycle: str) -> dict[str, Any]:
                 "定位活动仅有SDK区间下界，操作前后未计量部分保持unknown；导入不自动结案",
                 "已有旧消费的上层账户另有首次历史边界Gate；全部已知来源导入也不自动解除",
                 "归档任务仍计历史；新COST操作按精确请求身份排除，避免重复归账"]}
+        if boundary:
+            result["limitations"] = [cost_epoch.NOTE,
+                "已固定的切换前费用仅保留旧只读审计；不要求导入或历史证明",
+                "本视图仅列出切换后新出现或变化的未归属证据，不能再次清零"]
         return result | {"coverage_hash": digest(result)}

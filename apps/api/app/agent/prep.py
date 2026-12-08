@@ -563,10 +563,16 @@ def _record_cost_plan_review(
         for sid in issue.get("section_ids", []):
             key = json.dumps([sid, issue.get("failure_type"), issue.get("target_field")])
             issues[key] = max(issues.get(key, 0), ranks.get(issue.get("verdict"), 3))
+    result_fields = ("reviewer", "prompt_hash", "input_hash", "claim_hashes", "items")
+    result = {key: raw.get(key) for key in result_fields}
+    gap_review = raw.get("material_gap_review")
+    if isinstance(gap_review, dict):
+        result["material_gap_review"] = {key: gap_review.get(key) for key in result_fields}
     cost_business.record_review(state, key="plan", candidate_hash=digest(sections),
         input_hash=digest(claims), policy=policy,
         scope={"material_hash": state["material_hash"], "learning_goal": learning_goal},
         receipt=raw, issues=issues,
+        review_identity={"kind": "canonical_result", "result": result},
         source={"audit_path": checked["audit_path"], "review_hash": digest(raw)})
 
 

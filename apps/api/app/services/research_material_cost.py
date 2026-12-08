@@ -12,6 +12,7 @@ import re
 from typing import Any
 
 from app.core import cost_business as business
+from app.core import cost_runtime
 from app.core.harness_resources import COST_CONTROL
 from app.core.trace import digest
 from app.schemas.harness_reports import ResearchCostFinding, ResearchCoverageReceipt
@@ -202,6 +203,28 @@ def _scope(progress: Any, role: str) -> dict[str, Any]:
     }
 
 
+def completed_coverage(
+    material: dict[str, Any], context: dict[str, Any], binding: dict[str, Any], raw: Any,
+) -> tuple[dict[str, Any], list[str]] | None:
+    """Reuse only the complete persisted response to this exact frozen request."""
+    if not isinstance(raw, dict) or raw.get("status") not in {"passed", "blocked"}:
+        return None
+    if raw.get("schema_version") != 3 or any(raw.get(k) != v for k, v in binding.items()):
+        return None
+    receipt = ResearchCoverageReceipt.model_validate(raw).model_dump(mode="json")
+    proof = receipt["cost_review"]
+    known = set(material["_cost_review"]["point_ids"])
+    if any(not set(item["point_ids"]) <= known for item in receipt["requirement_decisions"]):
+        raise ValueError("saved coverage decisions refer to unknown material points")
+    from app.agent.research import _coverage_constraints
+
+    findings = coverage_findings({
+        "findings": proof["findings"], "requirements": receipt["requirement_decisions"],
+        "gaps": [entry["reason"] for entry in proof["findings"]],
+    }, _coverage_constraints(context), material)
+    return receipt, [f"材料覆盖缺口:{item['target_id']}:{item['reason']}" for item in findings]
+
+
 def record_coverage(progress: Any, candidate: dict[str, Any]) -> None:
     if not progress.cost_control:
         return
@@ -239,6 +262,11 @@ def record_coverage(progress: Any, candidate: dict[str, Any]) -> None:
         policy={key: binding[key] for key in ("rules_hash", "prompt_hash", "model_policy")},
         scope=_scope(progress, "coverage"),
         receipt=receipt,
+        review_identity={
+            "kind": "provider_response",
+            "request_hash": binding["request_hash"],
+            "response_hash": proof["response_hash"],
+        },
         issues={
             finding_id(entry): 3 if entry["defect"] == "missing_evidence" else 2
             for entry in findings
@@ -293,6 +321,14 @@ def record_evidence(progress: Any, material: dict[str, Any]) -> None:
         policy=policy,
         scope=_scope(progress, "points"),
         receipt=receipt,
+        review_identity={
+            "kind": "provider_responses",
+            "points": [
+                [item["id"], item["cost_review_proof"]["request_hash"],
+                 item["cost_review_proof"]["response_hash"]]
+                for item in items
+            ],
+        },
         issues=issues,
         source={
             "kind": "independent_point_review",
@@ -324,7 +360,9 @@ def author_decision(progress: Any) -> dict[str, Any]:
 
 def require_author(progress: Any) -> None:
     if progress.cost_control:
+        cost_runtime.check_activity()
         business.require(author_decision(progress))
+        cost_runtime.check_activity()
 
 
 def record_turn(progress: Any, before: str) -> None:

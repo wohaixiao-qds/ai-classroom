@@ -9,6 +9,7 @@ from typing import Any
 from app.core import cost_store, harness_store
 from app.core.harness_policy import manifest_policy
 from app.core.trace import digest
+from app.schemas.cost import CostScopeView
 from app.services.harness_plan_checkpoint import effective_prep_state
 
 
@@ -256,11 +257,14 @@ def _task_steps(snapshot: dict[str, Any]) -> tuple[list[dict[str, Any]], dict[st
             ):
                 reflection = marker
         model_steps: list[dict[str, Any]] = []
-        author = work["kind"] not in {"final_review", "outline_review"} and work["status"] not in {
+        author = work["kind"] not in {
+            "final_review", "outline_review", "publication_preview",
+        } and work["status"] not in {
             "candidate_saved",
             "awaiting_review",
         }
-        rows = [] if key == "outline_compose" else _reviews(snapshot, work)
+        rows = ([] if key == "outline_compose" or work["kind"] == "publication_preview"
+                else _reviews(snapshot, work))
         if key == "outline_compose" and author:
             model_steps.append(
                 {
@@ -397,7 +401,13 @@ def refresh_completion_plans(scope_key: str, *, force_current: bool = False) -> 
             or completion_prices_stale(db, row["scope_key"])
         ]
     for key in keys:
-        snapshot = cost_store.plan_snapshot(key)
+        with harness_store._read_connection() as db:
+            db.execute("BEGIN")
+            scope = cost_store._scope(db, key)
+            if (scope["plan_valid"] and not (force_current and key == scope_key)
+                    and not completion_prices_stale(db, key)):
+                continue
+            snapshot = cost_store.plan_snapshot(key, connection=db)
         steps, basis = necessary_steps(key)
         cost_store.install_completion_plan(
             key,
@@ -407,6 +417,18 @@ def refresh_completion_plans(scope_key: str, *, force_current: bool = False) -> 
             expected_plan_version=snapshot["plan_version"],
             expected_accounts=snapshot["accounts"],
         )
+
+
+def refresh_protection(scope_key: str, *, expected_work_version: int, reason: str) -> CostScopeView:
+    """Explicit non-consuming refresh, separate from read-only HTTP projections."""
+    with harness_store._read_connection() as db:
+        scope = cost_store._trusted_scope(db, scope_key)
+        if not scope["enabled"] or scope["work_version"] != expected_work_version:
+            raise harness_store.HarnessConflict("scope changed or is not enabled; refresh first")
+    refresh_completion_plans(scope_key, force_current=True)
+    cost_store.refresh_protection(
+        scope_key, expected_work_version=expected_work_version, reason=reason)
+    return cost_store.scope_view(scope_key)
 
 
 def _operation_steps(
@@ -591,6 +613,17 @@ def _material_reviews(
     rows: list[dict[str, Any]] = []
     coverage = research._coverage_review_binding(candidate, context)
     if coverage["required"]:
+        # Recovery must project the same persisted decision as the Research loop;
+        # a process-local cache miss cannot buy another review of rejected input.
+        saved = (
+            research_material_cost.completed_coverage(
+                candidate, context, coverage, state.get("coverage_review_receipt")
+            )
+            if research_material_cost.marked(candidate)
+            else None
+        )
+        if saved is not None and saved[1]:
+            return None  # The exact completed rejection requires an author repair.
         memo_key = digest(
             {
                 key: coverage[key]
@@ -602,7 +635,7 @@ def _material_reviews(
             }
         )
         memo = research._COVERAGE_MEMO.get(memo_key)
-        if memo is None:
+        if saved is None and memo is None:
             request = research._coverage_review_request(candidate, context)
             # One actual request decides this complete coverage input, not max4 batches.
             rows.append(
@@ -612,7 +645,7 @@ def _material_reviews(
                     request=request,
                 )
             )
-        elif memo["errors"]:
+        elif saved is None and memo is not None and memo["errors"]:
             return None  # Same-input rejected cache cannot turn into fresh review.
     material["research_context"] = context
     material["research_context_hash"] = digest(context)

@@ -2144,6 +2144,8 @@ def _work_item_decisions(
             "research_policy": item.get("research_policy"),
             "research_format_policy": item.get("research_format_policy"),
             "research_format_compatibility": item.get("research_format_compatibility"),
+            "research_implementation_compatibility": item.get(
+                "research_implementation_compatibility"),
             "plan_policy": item.get("plan_policy"),
             "plan_budget_compatibility": item.get("plan_budget_compatibility"),
             "section_policy": item.get("section_policy"),
@@ -2531,32 +2533,44 @@ def build_recovery_plan(
     return {**payload, "plan_hash": _plan_digest(payload)}
 
 
+def recovery_plan_from_snapshot(
+    snapshot: dict[str, Any], *, ledger_root: Path | None = None,
+) -> dict[str, Any]:
+    """Project one caller-owned snapshot under that exact revision's policy."""
+    task, revision = snapshot["task"], snapshot["revision"]
+    if (task["current_revision_id"] != revision["revision_id"]
+            or task["task_id"] != revision["task_id"]):
+        raise RecoveryPlanError("Recovery snapshot revision identity changed")
+    with manifest_policy(revision["manifest"], revision.get("resource_execution_policy")):
+        snapshot = enrich_plan_snapshot(enrich_research_snapshot(snapshot))
+        snapshot["local_budget"] = (
+            _outline_local_resources(snapshot)
+            if revision["manifest"].get("artifact_type") == "system_outline"
+            else _local_prep_resources(snapshot)
+        )
+        budget = snapshot["task"].get("active_budget_run")
+        ledger: dict[str, Any] | None = None
+        ledger_error: str | None = None
+        if isinstance(budget, dict) and not cost_control_enabled(revision["manifest"]):
+            limit = budget.get("active_time_limit_seconds")
+            if type(limit) is int:
+                root = ledger_root or (settings.data_dir / "harness-ledgers")
+                ledger, ledger_error = _load_ledger_snapshot(
+                    root,
+                    task["task_id"],
+                    str(budget.get("budget_run_id", "")),
+                    active_time_limit_seconds=limit,
+                )
+        return build_recovery_plan(snapshot, ledger=ledger, ledger_error=ledger_error)
+
+
 @task_policy
 def preview_recovery_plan(
     task_id: str, *, ledger_root: Path | None = None,
 ) -> dict[str, Any]:
     """Load read-only entity/ledger snapshots; this function never claims or writes."""
-    snapshot = enrich_plan_snapshot(
-        enrich_research_snapshot(harness_store.get_runtime_snapshot(task_id)))
-    snapshot["local_budget"] = (
-        _outline_local_resources(snapshot)
-        if snapshot["revision"]["manifest"].get("artifact_type") == "system_outline"
-        else _local_prep_resources(snapshot)
-    )
-    budget = snapshot["task"].get("active_budget_run")
-    ledger: dict[str, Any] | None = None
-    ledger_error: str | None = None
-    if isinstance(budget, dict) and not cost_control_enabled(snapshot["revision"]["manifest"]):
-        limit = budget.get("active_time_limit_seconds")
-        if type(limit) is int:
-            root = ledger_root or (settings.data_dir / "harness-ledgers")
-            ledger, ledger_error = _load_ledger_snapshot(
-                root,
-                task_id,
-                str(budget.get("budget_run_id", "")),
-                active_time_limit_seconds=limit,
-            )
-    return build_recovery_plan(snapshot, ledger=ledger, ledger_error=ledger_error)
+    return recovery_plan_from_snapshot(
+        harness_store.get_runtime_snapshot(task_id), ledger_root=ledger_root)
 
 
 class HarnessExecution:
@@ -3197,6 +3211,25 @@ def reconcile_interrupted_harness_attempt(
         raise harness_store.HarnessNotFound("Harness Attempt not found")
     if attempt["owner_epoch"] != expected_owner_epoch:
         raise harness_store.HarnessConflict("Interrupted Attempt epoch changed")
+    if attempt["status"] != "running" and type(attempt["pid"]) is int:
+        # Cost-only daemon recovery neither changes terminal business state nor
+        # acquires the current owner's dispatch/content capability.
+        from app.core import cost_legacy
+
+        require_worker_dead()
+        with cost_store.transaction("recover_terminal_task_costs") as db:
+            policy = cost_legacy._event_payload(db, "attempt-cost-binding:" + attempt_id)
+            if policy is not None:
+                binding = {key: attempt[key] for key in (
+                    "task_id", "revision_id", "work_item_id", "budget_run_id", "owner_epoch")}
+                binding.update(policy, worker_attempt_id=attempt_id)
+                recovered = cost_store.recover_requests(
+                    "task:" + task_id, binding=binding, expected_pid=attempt["pid"],
+                    require_stopped=require_worker_dead, connection=db)
+                measured = cost_store.attempt_usage(binding, connection=db)
+                return dict(attempt) | {key: measured[key] for key in (
+                    "active_time_seconds", "usage", "usage_complete")
+                } | {"created": bool(recovered)}
     if (attempt["status"] == "interrupted"
             and (attempt.get("terminal") or {}).get("reconciliation_hash")):
         return dict(attempt) | {"created": False}
