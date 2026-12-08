@@ -68,7 +68,7 @@ function MeteringBoundary({ value }: { value: Metering | null | undefined }) {
 function ActivityTailRisk({ value }: { value: TailRisk | null | undefined }) {
   if (!value) return null;
   return <section aria-label="活动尾片风险决定" className="min-w-0 space-y-2 rounded-lg border border-warning/40 bg-warning/5 p-3 text-sm [overflow-wrap:anywhere]">
-    <p className="font-medium">已记录六条历史尾片的受限风险接受</p>
+    <p className="font-medium">已记录 {value.request_ids.length} 条精确活动尾片的受限风险接受</p>
     <p>{value.actor} · {time(value.recorded_at)}（北京时间）</p>
     <p>{value.semantics}</p>
     <details className="text-xs"><summary className="min-h-11 cursor-pointer content-center">决定理由、范围与精确请求</summary><div className="space-y-2"><p>{value.reason}</p><p>Task {value.task_id} · Revision {value.revision_id} · Run {value.budget_run_id}</p><ul>{value.request_ids.map((id) => <li key={id}>{id}</li>)}</ul>{value.corrections.map((item) => <p key={item.original_id}>输入修正：{item.original_id} → {item.request_id}；{item.reason}</p>)}<p>不可变收据 {value.event_key}</p></div></details>

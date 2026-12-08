@@ -1679,8 +1679,8 @@ def _material_loop(
                                 {"role": "user", "content": feedback}])
                 update_run(last_response={"stop_reason": response.stop_reason,
                                           "text_length": len(text), "max_tokens": 32768})
-            progress.record_turn(before_points)
             update_run(tool_calls=calls)
+            progress.record_turn(before_points)
             assembled = check_candidate()
             update_run(validation_errors=progress.state.get("validation_errors", []))
             if assembled is not None:

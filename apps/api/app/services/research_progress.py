@@ -797,9 +797,6 @@ class MaterialProgress:
         self.persist()
 
     def next_action(self) -> str:
-        if self.cost_control and self.gaps:
-            return ("修正具名coverage_gaps/validation_errors,保留不可删减目标;"
-                    "复用已有有效证据,确需新证据时读取实际来源并保存,随后独立重审")
         if self.state.get("save_failures"):
             return str(self.state["save_failures"][0]["next_action"])
         if any("材料证据不支持:" in error for error in self.state.get("validation_errors", [])):
@@ -809,12 +806,19 @@ class MaterialProgress:
         sources = {source["url"] for source in self.material()["sources"]}
         reading = self.budget.get("last_snapshot_read", {})
         if self.gaps and reading.get("needs_other_source"):
+            if self.cost_control:
+                return (str(reading["instruction"])
+                        + "优先用已读excerpt_id为尚无要点的来源保存适用证据;"
+                        "没有适用片段则换范围或实际检索新来源,所有消费仍须统一准入。")
             return (str(reading["instruction"])
                     + "在现有搜索/抓取额度内补证;额度不足则保留具体缺口停止。")
         if len(sources) < 6:
             return ("来源不足:优先回读尚无要点的已抓来源并保存;仍不足时从source_candidates选择"
                     "适用未抓来源或搜索。重复回读/保存同一URL不会增加来源;不要猜测URL。"
                     "冻结来源拒绝时使用当前提供的来源,预算不足则保留精确缺口停止")
+        if self.cost_control and self.gaps:
+            return ("修正具名coverage_gaps/validation_errors,保留不可删减目标;"
+                    "复用已有有效证据,确需新证据时读取实际来源并保存,随后独立重审")
         if self.gaps:
             return "按coverage_gaps逐项补证,证据有但表述不符时局部修正;不得减去必需目标"
         return "将已读片段保存为有依据的要点;不足时读取相关未保存来源"
@@ -840,6 +844,11 @@ class MaterialProgress:
                     "跨软份额按证据进展续行,连续两次动作无有效产物/证据变化停止。"
                     "单次抓取/回读/保存边界与Gate继续有效,不得用材料数量代替独立审查。",
                     "next_action": self.next_action(),
+                    "structure_deficits": {
+                        "points_missing": max(0, 24 - len(self.state["points"])),
+                        "sources_missing": max(0, 6 - len(sources)),
+                        "warning": "数量只是结构下限,禁止重复拆句凑数;覆盖与语义仍须独立审查",
+                    },
                     "constraints": self.context,
                     "points": self.state["points"],
                     "recent_excerpts": recent,
@@ -850,6 +859,7 @@ class MaterialProgress:
                             "capture": self.state["pages"][url].get(
                                 "capture", {"status": "unknown"}
                             ),
+                            "has_saved_points": url in sources,
                         }
                         for url, body in self.pages.items()
                     ],
@@ -857,6 +867,7 @@ class MaterialProgress:
                     "coverage_gaps": self.gaps,
                     "validation_errors": self.state.get("validation_errors", []),
                     "save_errors": self.state.get("save_errors", []),
+                    "save_failures": self.state.get("save_failures", []),
                 },
                 ensure_ascii=False,
             )
