@@ -348,7 +348,7 @@ def author_decision(progress: Any) -> dict[str, Any]:
         if continuation.get(key, {}).get("repair_root", {}).get("closed") is False
     ]
     key = active[0] if active else "research_material"
-    return business.decision(
+    decision = business.decision(
         state,
         key=key,
         used=sum(progress.budget["rounds"].values()),
@@ -356,6 +356,12 @@ def author_decision(progress: Any) -> dict[str, Any]:
         next_action=progress.next_action(),
         progress=research_cost.evidence_refs(state),
     )
+    # The same persisted stop applies before recovery as after an action. Old
+    # evidence alone cannot reopen a worker that stopped on unchanged actions.
+    actions = state.get("cost_action_progress", {}).get("research_material", {})
+    if actions.get("stagnant", 0) >= 2:
+        decision.update(allowed=False, reason_code="content_no_progress")
+    return decision
 
 
 def require_author(progress: Any) -> None:

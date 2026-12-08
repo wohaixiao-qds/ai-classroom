@@ -42,6 +42,8 @@ _POLICY_SOURCES = (
 _IMPLEMENTATION_COMPATIBILITY = "research_implementation_compatibility"
 _IMPLEMENTATION_REPAIRS = (
     {"services/harness_research_checkpoint.py"},
+    {"services/research_progress.py"},
+    {"services/research_material_cost.py"},
     {"services/research_progress.py", "services/harness_research_checkpoint.py"},
     {"agent/research.py", "services/harness_research_checkpoint.py"},
     {"services/evidence_review.py", "services/harness_research_checkpoint.py"},

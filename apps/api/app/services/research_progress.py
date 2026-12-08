@@ -195,14 +195,19 @@ class MaterialProgress:
                        or not isinstance(summary, str) or len(summary) > 240
                        for url, summary in candidates.items())):
             raise ValueError("调研来源候选摘要损坏或超过上限")
+        # All excerpts refer to immutable source strings in this restore. Avoid
+        # normalizing and hashing an entire page again for every 600-char slice.
+        pages = self.pages
+        source_facts = {url: (len(normalized_body(body)), text_hash(body))
+                        for url, body in pages.items()}
         for identifier, reference in self.state["excerpts"].items():
             if not isinstance(reference, dict):
                 raise ValueError("调研原文片段定位损坏,保留检查点并停止恢复")
             url, start, end = (reference.get("url"), reference.get("start"), reference.get("end"))
-            if (not isinstance(url, str) or url not in self.pages
+            if (not isinstance(url, str) or url not in source_facts
                     or type(start) is not int or type(end) is not int
-                    or not 0 <= start < end <= len(normalized_body(self.pages[url]))
-                    or reference.get("sha256") != text_hash(self.pages[url])
+                    or not 0 <= start < end <= source_facts[url][0]
+                    or reference.get("sha256") != source_facts[url][1]
                     or identifier != "excerpt-" + digest(reference)[:24]):
                 raise ValueError("调研原文片段与快照不匹配,保留检查点并停止恢复")
         if strict_restore:
@@ -458,8 +463,9 @@ class MaterialProgress:
                 self.budget[name] += 1
             elif name == "read_snapshot":
                 url = str(args.get("url", ""))
+                body = normalized_body(self.pages.get(url, ""))
                 offset, end, _ = snapshot_window(
-                    normalized_body(self.pages.get(url, "")),
+                    body,
                     int(args.get("offset") or 0),
                     int(args.get("length") or 4000),
                     args.get("query"),
@@ -467,7 +473,18 @@ class MaterialProgress:
                 key = digest([url, offset, end])
                 repeated = self.budget["snapshot_reads"].get(key, 0)
                 if repeated >= 2:
-                    return "该快照范围已读取两次;复用实际excerpt_id或选择其它范围/来源"
+                    # A resumed author no longer has the original tool reply;
+                    # the prompt's recent excerpts may also exclude this range.
+                    # Return only already registered evidence, without a new
+                    # read, counter change, or claim of progress.
+                    saved = [
+                        {"excerpt_id": identifier, "text": body[ref["start"]:ref["end"]]}
+                        for identifier, ref in self.state["excerpts"].items()
+                        if ref["url"] == url and offset <= ref["start"] < ref["end"] <= end
+                    ]
+                    return ("该快照范围已读取两次;以下仅回传该范围已保存摘录,不算新读取或进展。"
+                            "可用其excerpt_id保存适用要点;无适用证据则换范围或来源。"
+                            + json.dumps({"reusable_excerpts": saved}, ensure_ascii=False))
                 self.budget["read_snapshot"] += 1
                 self.budget["snapshot_reads"][key] = repeated + 1
             else:
@@ -808,7 +825,8 @@ class MaterialProgress:
         if self.gaps and reading.get("needs_other_source"):
             if self.cost_control:
                 return (str(reading["instruction"])
-                        + "优先用已读excerpt_id为尚无要点的来源保存适用证据;"
+                        + "先检查source_gap_excerpts里的已读excerpt_id,"
+                        "为尚无要点的来源保存适用证据;"
                         "没有适用片段则换范围或实际检索新来源,所有消费仍须统一准入。")
             return (str(reading["instruction"])
                     + "在现有搜索/抓取额度内补证;额度不足则保留具体缺口停止。")
@@ -832,6 +850,23 @@ class MaterialProgress:
                            "text": normalized_body(self.pages[url])[
                                reference["start"]:reference["end"]]})
         if self.cost_control:
+            # Recovery must expose usable evidence before the next action. A
+            # rejected repeat is still no progress, and cannot buy an extra turn
+            # merely to recover IDs that fell out of recent_excerpts.
+            source_gap_excerpts: list[dict[str, Any]] = []
+            for url, page in self.pages.items():
+                if url in sources:
+                    continue
+                body = normalized_body(page)
+                references = [(identifier, ref) for identifier, ref in self.state[
+                    "excerpts"].items() if ref["url"] == url][:8]
+                source_gap_excerpts.extend(
+                    {"excerpt_id": identifier, "url": url,
+                     "text": body[ref["start"]:ref["end"]]}
+                    for identifier, ref in references
+                )
+                if len(source_gap_excerpts) >= 16:
+                    break
             return "程序保存的调研进度(统一成本账户准入,基础份额不是硬上限):\n" + json.dumps(
                 {
                     "phase": self.state["phase"],
@@ -852,6 +887,7 @@ class MaterialProgress:
                     "constraints": self.context,
                     "points": self.state["points"],
                     "recent_excerpts": recent,
+                    "source_gap_excerpts": source_gap_excerpts[:16],
                     "sources": [
                         {
                             "url": url,

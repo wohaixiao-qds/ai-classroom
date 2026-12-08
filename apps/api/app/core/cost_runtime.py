@@ -1009,17 +1009,34 @@ class ActivityChannel:
                     # Preserve each observed lower bound without waiting for a
                     # SQLite COMMIT every second. The full reservation remains
                     # occupied until atomic renewal or final settlement.
+                    sample_started = time.perf_counter()
+                    sample_phase = "persist"
                     cost_activity.partial(request_id, started=self.started, ended=endpoint)
+                    sampled_at = time.perf_counter()
+                    sample_phase = "check"
                     self.check()
+                    checked_at = time.perf_counter()
+                    sample_phase = "failure_check"
                     if self.call_failure is not None:
                         self.call_failure.check()
+                    ready_at = time.perf_counter()
+                    if ready_at - sample_started >= 0.5:
+                        LOGGER.warning(
+                            "cost_activity_sample request=%s elapsed=%.6f "
+                            "persist_ms=%.3f check_ms=%.3f failure_ms=%.3f",
+                            request_id, elapsed, (sampled_at - sample_started) * 1000,
+                            (checked_at - sampled_at) * 1000,
+                            (ready_at - checked_at) * 1000,
+                        )
                     if elapsed >= renew_at:
+                        sample_phase = "renew"
                         self._renew()
                 except BaseException as error:
                     self.fail(error)
                     LOGGER.warning(
-                        "cost activity stopped request=%s channel=%s",
-                        self.request_id, self.channel_id, exc_info=True,
+                        "cost activity stopped request=%s channel=%s phase=%s phase_total_ms=%.3f",
+                        self.request_id, self.channel_id, sample_phase,
+                        (time.perf_counter() - sample_started) * 1000, exc_info=True,
                     )
                     # Keep the measured lower bound, even when the business
                     # worker is still cancelling. This lock orders it before
