@@ -1355,6 +1355,41 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/harness/tasks/{task_id}/research-evidence-recovery": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Research Evidence Recovery Preview */
+        get: operations["research_evidence_recovery_preview_api_v1_harness_tasks__task_id__research_evidence_recovery_get"];
+        put?: never;
+        /** Research Evidence Recovery Execute */
+        post: operations["research_evidence_recovery_execute_api_v1_harness_tasks__task_id__research_evidence_recovery_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/harness/tasks/{task_id}/research-evidence-recovery/review": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Research Evidence Recovery Review */
+        post: operations["research_evidence_recovery_review_api_v1_harness_tasks__task_id__research_evidence_recovery_review_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/harness/tasks/{task_id}/continue": {
         parameters: {
             query?: never;
@@ -6529,6 +6564,77 @@ export interface components {
                 [key: string]: number;
             };
         };
+        /** ResearchEvidenceRecoveryApproval */
+        ResearchEvidenceRecoveryApproval: {
+            /** Revision Id */
+            revision_id: string;
+            /** Budget Run Id */
+            budget_run_id: string;
+            /** Work Item Id */
+            work_item_id: string;
+            /** Checkpoint Id */
+            checkpoint_id: number;
+            /** Artifact Hash */
+            artifact_hash: string;
+            /** Expected Binding Hash */
+            expected_binding_hash: string;
+            /**
+             * Excerpt Id
+             * @constant
+             */
+            excerpt_id: "excerpt-21d537481385dbc473e1c505";
+            /**
+             * Fact
+             * @constant
+             */
+            fact: "Collections.binarySearch用二分算法搜索目标";
+            /**
+             * Confirmed
+             * @constant
+             */
+            confirmed: true;
+            /** Idempotency Key */
+            idempotency_key: string;
+            /** Actor */
+            actor: string;
+            /** Reason */
+            reason: string;
+        };
+        /** ResearchEvidenceRecoveryView */
+        ResearchEvidenceRecoveryView: {
+            /** Binding */
+            binding: {
+                [key: string]: unknown;
+            };
+            /** Binding Hash */
+            binding_hash: string;
+            cost_decision: components["schemas"]["CostDecision"];
+            /** Receipt */
+            receipt?: {
+                [key: string]: unknown;
+            } | null;
+            /** Result */
+            result?: {
+                [key: string]: unknown;
+            } | null;
+            /** Attempt */
+            attempt?: {
+                [key: string]: unknown;
+            } | null;
+            /** Pending Review */
+            pending_review?: {
+                [key: string]: unknown;
+            } | null;
+            /** Review Receipt */
+            review_receipt?: {
+                [key: string]: unknown;
+            } | null;
+            /**
+             * Created
+             * @default false
+             */
+            created: boolean;
+        };
         /** ResearchOutline */
         ResearchOutline: {
             /** Courses */
@@ -10781,6 +10887,107 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HarnessRecoveryPlan"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    research_evidence_recovery_preview_api_v1_harness_tasks__task_id__research_evidence_recovery_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                task_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResearchEvidenceRecoveryView"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    research_evidence_recovery_execute_api_v1_harness_tasks__task_id__research_evidence_recovery_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                task_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ResearchEvidenceRecoveryApproval"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResearchEvidenceRecoveryView"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    research_evidence_recovery_review_api_v1_harness_tasks__task_id__research_evidence_recovery_review_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                task_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ResearchEvidenceRecoveryApproval"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResearchEvidenceRecoveryView"];
                 };
             };
             /** @description Validation Error */

@@ -43,8 +43,18 @@ from app.schemas.outline_harness import (
     OutlineTaskCreated,
 )
 from app.schemas.outline_rerun import OutlineRerunAuthorization, OutlineRerunView
+from app.schemas.research_recovery import (
+    ResearchEvidenceRecoveryApproval,
+    ResearchEvidenceRecoveryView,
+)
 from app.services import harness_api as service
-from app.services import harness_runtime, outline_course, outline_intent, outline_rerun
+from app.services import (
+    harness_runtime,
+    outline_course,
+    outline_intent,
+    outline_rerun,
+    research_evidence_recovery,
+)
 
 router = APIRouter(prefix="/api/v1/harness", tags=["harness"])
 
@@ -162,6 +172,28 @@ def task_detail(task_id: str) -> object:
 @router.get("/tasks/{task_id}/recovery-plan", response_model=HarnessRecoveryPlan)
 def recovery_plan(task_id: str) -> object:
     return _call(lambda: harness_runtime.preview_recovery_plan(task_id))
+
+
+@router.get("/tasks/{task_id}/research-evidence-recovery",
+            response_model=ResearchEvidenceRecoveryView)
+def research_evidence_recovery_preview(task_id: str) -> object:
+    return _call(lambda: research_evidence_recovery.preview(task_id))
+
+
+@router.post("/tasks/{task_id}/research-evidence-recovery",
+             response_model=ResearchEvidenceRecoveryView)
+def research_evidence_recovery_execute(
+    task_id: str, request: ResearchEvidenceRecoveryApproval,
+) -> object:
+    return _call(lambda: research_evidence_recovery.approve_and_execute(task_id, request))
+
+
+@router.post("/tasks/{task_id}/research-evidence-recovery/review",
+             response_model=ResearchEvidenceRecoveryView)
+def research_evidence_recovery_review(
+    task_id: str, request: ResearchEvidenceRecoveryApproval,
+) -> object:
+    return _call(lambda: research_evidence_recovery.approve_unsent_review(task_id, request))
 
 
 @router.post("/tasks/{task_id}/continue", response_model=HarnessOperationResult)

@@ -653,10 +653,20 @@ def _material_reviews(
     review_scope = "material_cost" if cost_material else "material"
     previous = state.get("material_review_receipt")
     claims = evidence_review.material_review_claims(material)
+    from app.core.research_recovery_store import review_claim_id
+
+    restricted = review_claim_id(work["work_item_id"], claims)
+    # The approved point has its own exact request. Keep all other future
+    # obligations, with this point removed from their batches to avoid double protection.
+    groups = ([claims] if restricted is None else [
+        [claim for claim in claims if claim["id"] != restricted],
+        [claim for claim in claims if claim["id"] == restricted],
+    ])
     rows.extend(
         {**row, "review_scope": review_scope, "projection_hash": digest(row["request"])}
+        for group in groups
         for row in evidence_review.review_request_projection(
-            claims,
+            group,
             course_mode=False,
             review_scope=review_scope,
             previous=previous,

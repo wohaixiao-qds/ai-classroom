@@ -1548,6 +1548,7 @@ def claim_attempt(
     allow_blocked: bool = False,
     resource_policy_hash: str | None = None,
     cost_policy_handoff_hash: str | None = None,
+    research_evidence_recovery: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """CAS-claim a single worker Attempt for a Task's current Revision."""
     for value, label in ((owner_token, "owner_token"), (idempotency_key, "idempotency_key")):
@@ -1660,6 +1661,17 @@ def claim_attempt(
             budget["active_time_limit_seconds"]
         ):
             raise HarnessConflict("BudgetRun active-time authorization is exhausted")
+        restricted_receipt = None
+        if research_evidence_recovery is not None:
+            from app.core import research_recovery_store
+
+            restricted_receipt = research_recovery_store.prepare_claim(
+                connection, task_id, research_evidence_recovery)
+            binding = restricted_receipt["binding"]
+            if (not is_cost or binding["work_item_id"] != work_item_id
+                    or binding["budget_run_id"] != budget_run_id
+                    or binding["owner_epoch"] != expected_owner_epoch):
+                raise HarnessConflict("restricted recovery claim identity changed")
         epoch = expected_owner_epoch + 1
         attempt_id = uuid.uuid4().hex
         updated = connection.execute(
@@ -1702,6 +1714,8 @@ def claim_attempt(
             "SELECT * FROM harness_attempts WHERE attempt_id=?", (attempt_id,)
         ).fetchone()
         assert row is not None
+        if restricted_receipt is not None:
+            research_recovery_store.consume(connection, restricted_receipt, dict(row))
         return _attempt_record(row) | {"created": True}
 
 

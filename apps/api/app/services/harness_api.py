@@ -294,9 +294,15 @@ def _research_view(work_items: list[dict[str, Any]]) -> dict[str, Any] | None:
             "capture_reason": capture.get("reason", "legacy_snapshot_completeness_unknown"),
             "has_saved_points": url in saved_urls})
     reading = state["budget"].get("last_snapshot_read")
+    gaps = list(dict.fromkeys([*state.get("coverage_gaps", []),
+                               *state.get("validation_errors", [])]))
+    if len(saved_urls) >= 6:
+        # A restricted save retains historical diagnostics. Do not present an
+        # old source-count failure as the current count or as review acceptance.
+        gaps = [(f"历史诊断（当前已保存{len(saved_urls)}个有效要点来源；数量不代替审查结论）：{gap}"
+                 if gap.startswith("来源只有 ") else gap) for gap in gaps]
     return {"phase": state["phase"], "points": len(state["points"]),
-        "gaps": list(dict.fromkeys([*state.get("coverage_gaps", []),
-                                   *state.get("validation_errors", [])])),
+        "gaps": gaps,
         "sources": sources,
         "last_read": ({key: reading[key] for key in (
             "url", "offset", "end", "total", "query", "repeated", "instruction")}
