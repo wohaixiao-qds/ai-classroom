@@ -77,7 +77,12 @@ class RecoveryPlanError(RuntimeError):
 def _reason_category(reason: str | None) -> str | None:
     if reason is None:
         return None
-    if reason in {"local_author_request_unavailable", "local_review_identity_unknown"}:
+    if reason in {
+        "local_author_request_unavailable", "local_review_identity_unknown",
+        "local_review_previous_failure", "local_review_request_unresolved",
+        "research_review_protocol_retries_exhausted", "research_review_not_recoverable",
+        "review_unavailable",
+    }:
         return "execution/protocol"
     if reason.startswith(("content_", "outline_no_progress")) or reason in {
         "no_progress", "candidate_unchanged", "curriculum_no_progress",
@@ -108,9 +113,12 @@ def _reason_category(reason: str | None) -> str | None:
             "complete_independent_review_first",
             "research_candidate_coverage_blocked", "outline_requires_revision",
             "outline_confirmed_handoff_not_implemented",
-            "candidate_requires_gate_or_semantic_review",
+            "candidate_requires_gate_or_semantic_review", "gate_dependency_blocked",
+            "work_item_dependency_not_accepted", "outline_delivered_dependency",
+            "outline_awaiting_independent_review", "section_gate_failed",
+            "section_review_blocked",
     } or reason == "quality_rejected"
-            or any(part in reason for part in ("gate", "dependency", "review", "confirmation"))):
+            or reason.startswith(("gate_", "dependency_", "work_item_dependency_"))):
         return "gate/dependency"
     return "execution/protocol"
 

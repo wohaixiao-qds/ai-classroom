@@ -69,6 +69,33 @@ class HarnessRuntimeTests(unittest.TestCase):
                 messages=[{"role": "user", "content": "fixture"}],
             )))
 
+    def test_reason_category_separates_review_protocol_from_review_gates(self) -> None:
+        from app.services.harness_runtime import _reason_category
+
+        for reason in (
+            "local_review_previous_failure",
+            "local_review_request_unresolved",
+            "research_review_protocol_retries_exhausted",
+            "research_review_not_recoverable",
+            "review_unavailable",
+        ):
+            with self.subTest(reason=reason):
+                self.assertEqual(_reason_category(reason), "execution/protocol")
+
+        for reason in (
+            "continuation_review_proof_required",
+            "complete_independent_review_first",
+            "work_item_dependency_not_accepted",
+            "section_review_blocked",
+        ):
+            with self.subTest(reason=reason):
+                self.assertEqual(_reason_category(reason), "gate/dependency")
+
+        self.assertEqual(_reason_category("local_review_retry_exhausted"), "cost/resource")
+        self.assertEqual(
+            _reason_category("unrecognized_review_transport_error"), "execution/protocol"
+        )
+
     def test_model_call_is_one_logical_call_and_one_attempt_with_usage(self) -> None:
         self.invoke()
         saved = HarnessLedger(
