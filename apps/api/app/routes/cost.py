@@ -188,7 +188,7 @@ def review_activity_bound(
             response_model=CostActivityTailRiskSnapshot)
 def activity_tail_risk_snapshot(
     task_id: str, revision_id: str, budget_run_id: str,
-    request_ids: Annotated[list[str], Query(min_length=6, max_length=6)],
+    request_ids: Annotated[list[str], Query(min_length=1, max_length=64)],
 ) -> CostActivityTailRiskSnapshot:
     from app.core import cost_tail_policy
 

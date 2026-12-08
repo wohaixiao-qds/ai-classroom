@@ -17,17 +17,17 @@ from app.core.trace import digest
 from app.schemas import cost as schema
 
 POLICY = "exact-stopped-activity-tail-risk-v1"
-# This is the single proxy-approved exception, not a general risk-waiver facility.
-APPROVED_IDENTITY = (
+LEGACY_APPROVED_IDENTITY = (
     "34fb7e230e244d24bdd0fbf9420e9380", "8ae01a4715794c8da0238796bf682ec7",
     "f79e197d54ca453197ed5c76a09f2cec")
-APPROVED_REQUESTS = (
+LEGACY_APPROVED_REQUESTS = (
     "f0d60e1e3a094c3d909f6a015921b319", "67c8d39cf85b4b2e9486ca380a7df3b2",
     "34ec904f49f246eab2ff82ce96e271ba", "56e6df2807a9489e94194996ab79a2ce",
     "0d2b4860b436494391b728c37ab79132", "736a997ba9db48a283918638201a0ba8")
-ORIGINAL_REQUESTS = (*APPROVED_REQUESTS[:3], "56e6df2807a9489e94194996ab79a2ce8",
-                     *APPROVED_REQUESTS[4:])
-SEMANTICS = ("仅接受所列六条活动尾片缺完整计量的风险；保留全部确认、估算、未知、在途、"
+LEGACY_ORIGINAL_REQUESTS = (
+    *LEGACY_APPROVED_REQUESTS[:3], "56e6df2807a9489e94194996ab79a2ce8",
+    *LEGACY_APPROVED_REQUESTS[4:])
+SEMANTICS = ("仅接受本收据精确列出的、已停止任务的活动尾片风险；保留全部确认、估算、未知、在途、"
              "预占和额度，数值不代表实测上界。仅适用于此Task/Revision/Run的后续准入；"
              "新请求、新尾片及超额仍按正常规则停止。迟到可信证据回原账户、原周期按差额结算。")
 
@@ -84,19 +84,36 @@ def _tail(db: sqlite3.Connection, request_id: str,
         raise store.HarnessConflict("activity tail request scope binding changed")
     tail = _event(db, "activity-tail:" + request_id, request_id, "activity_tail_unproven")
     value = tail["payload"]
-    correction = _event(db, value["source_key"], request_id, "activity_envelope_correction")
-    original = _event(db, correction["payload"]["original_event_key"], request_id, "settle")
     if (value.get("binding_hash") != digest(binding)
-            or value.get("policy") != "retained-reservation-not-execution-bound-v1"
-            or value["source_key"] != "activity-envelope-correction:" + original["payload_hash"]
-            or value["source_hash"] != original["payload_hash"]
-            or correction["payload"].get("original_event_hash") != original["payload_hash"]
-            or correction["payload"].get("original_payload") != original["payload"]
-            or correction["payload"].get("dimension_after") != dict(dim)
-            or correction["payload"].get("request_version_after") != row["version"]
-            or correction["payload"].get("policy") !=
-            "exclude-discovery-wait-retain-unproved-tail-v1"):
-        raise store.HarnessConflict("activity tail correction/settlement chain changed")
+            or value.get("policy") != "retained-reservation-not-execution-bound-v1"):
+        raise store.HarnessConflict("activity tail identity/policy changed")
+    correction = None
+    if value["source_key"].startswith("activity-envelope-correction:"):
+        correction = _event(db, value["source_key"], request_id, "activity_envelope_correction")
+        original = _event(db, correction["payload"]["original_event_key"], request_id, "settle")
+        if (value["source_key"] != "activity-envelope-correction:" + original["payload_hash"]
+                or value["source_hash"] != original["payload_hash"]
+                or correction["payload"].get("original_event_hash") != original["payload_hash"]
+                or correction["payload"].get("original_payload") != original["payload"]
+                or correction["payload"].get("dimension_after") != dict(dim)
+                or correction["payload"].get("request_version_after") != row["version"]
+                or correction["payload"].get("policy") !=
+                "exclude-discovery-wait-retain-unproved-tail-v1"):
+            raise store.HarnessConflict("activity tail correction/settlement chain changed")
+    else:
+        original = _event(db, value["source_key"], request_id, "settle")
+        proof = original["payload"].get("evidence", {})
+        version = value["source_key"].rsplit(":", 1)[-1]
+        if (not version.isdigit() or int(version) + 1 != row["version"]
+                or value["source_key"] !=
+                f"task-recovery:{binding['worker_attempt_id']}:{request_id}:{version}"
+                or value["source_hash"] != digest(proof)
+                or original["payload"] != {"values": {}, "unknown": ["active_microseconds"],
+                                            "estimated": [], "not_sent": False,
+                                            "evidence": proof}
+                or dim["estimated"] or dim["unknown"] !=
+                max(0, dim["reserved"] - dim["confirmed"])):
+            raise store.HarnessConflict("activity tail direct recovery settlement changed")
     worker = binding.get("worker_attempt_id")
     stopped = _event(db, "worker-stopped:" + str(worker), str(worker), "worker_stopped")
     canonical = {key: binding.get(key) for key in (
@@ -109,6 +126,11 @@ def _tail(db: sqlite3.Connection, request_id: str,
             or original["payload"].get("evidence", {}).get("stopped_observation_event") !=
             stopped["event_key"]):
         raise store.HarnessConflict("activity tail stopped-worker proof changed")
+    if correction is None and original["payload"]["evidence"] != {
+        "worker_stopped": True, "worker_attempt_id": worker, "pid": observation["pid"],
+        "stopped_observation_event": stopped["event_key"],
+    }:
+        raise store.HarnessConflict("activity tail recovery/stopped evidence mismatch")
     attempt = cost_store._recovery_binding_valid(
         db, cost_store._scope(db, row["scope_key"]), canonical, observation["pid"])
     if attempt["status"] == "running":
@@ -125,23 +147,30 @@ def _tail(db: sqlite3.Connection, request_id: str,
 
 def _snapshot(db: sqlite3.Connection, task_id: str, revision_id: str, run_id: str,
               request_ids: list[str]) -> dict[str, Any]:
-    if ((task_id, revision_id, run_id) != APPROVED_IDENTITY
-            or tuple(request_ids) != APPROVED_REQUESTS):
+    if not request_ids or len(request_ids) > 64 or len(set(request_ids)) != len(request_ids):
         raise store.HarnessValidationError(
-            "activity risk is limited to the one approved child/Revision/Run and exact six IDs")
+            "activity risk requires a unique, explicit list of 1 to 64 request IDs")
     child = _identity(db, task_id, revision_id, run_id)
-    handoff = child["manifest"].get("outline_course_handoff", {})
-    parent_binding = handoff.get("binding", {})
-    parent_id, parent_revision = parent_binding.get("task_id"), parent_binding.get("revision_id")
-    runs = db.execute("SELECT budget_run_id FROM harness_budget_runs WHERE task_id=? "
-                      "AND status='active'", (parent_id,)).fetchall()
-    if (not parent_id or not parent_revision or len(runs) != 1
-            or not handoff.get("authorization", {}).get("confirmed")):
-        raise store.HarnessConflict(
-            "activity risk needs the approved original parent/child handoff")
-    parent = _identity(db, parent_id, parent_revision, runs[0][0])
-    scope_keys = {child["scope"]["scope_key"], parent["scope"]["scope_key"]}
-    for identity in (child, parent):
+    handoff = child["manifest"].get("outline_course_handoff")
+    parent: dict[str, Any] | None = None
+    if handoff is None:
+        if child["manifest"].get("artifact_type") != "system_outline":
+            raise store.HarnessConflict(
+                "only a root system-outline task may omit the course handoff")
+    else:
+        parent_binding = handoff.get("binding", {})
+        parent_id, parent_revision = (parent_binding.get("task_id"),
+                                      parent_binding.get("revision_id"))
+        runs = db.execute("SELECT budget_run_id FROM harness_budget_runs WHERE task_id=? "
+                          "AND status='active'", (parent_id,)).fetchall()
+        if (not parent_id or not parent_revision or len(runs) != 1
+                or not handoff.get("authorization", {}).get("confirmed")):
+            raise store.HarnessConflict(
+                "course child activity risk needs its confirmed parent handoff")
+        parent = _identity(db, parent_id, parent_revision, runs[0][0])
+    identities = [child] + ([parent] if parent is not None else [])
+    scope_keys = {identity["scope"]["scope_key"] for identity in identities}
+    for identity in identities:
         if (identity["task"]["owner_attempt_id"] or identity["task"]["status"] == "running"
                 or not identity["scope"]["plan_valid"]):
             raise store.HarnessConflict("stop workers and refresh plans before accepting tail risk")
@@ -160,9 +189,11 @@ def _snapshot(db: sqlite3.Connection, task_id: str, revision_id: str, run_id: st
     for tail in tails:
         request_row = tail["request"]
         value = json.loads(request_row["binding_json"])
-        identity = child if value.get("scope_key", value["task_id"]) in {
-            child["scope"]["scope_key"], child["task"]["task_id"]
-        } else parent
+        identity = child
+        if parent is not None and value.get("scope_key", value["task_id"]) in {
+            parent["scope"]["scope_key"], parent["task"]["task_id"]
+        }:
+            identity = parent
         if (
             value.get("task_id") != identity["task"]["task_id"]
             or value.get("revision_id") != identity["revision"]["revision_id"]
@@ -170,7 +201,7 @@ def _snapshot(db: sqlite3.Connection, task_id: str, revision_id: str, run_id: st
         ):
             raise store.HarnessConflict("activity tail request identity binding changed")
     account_ids = {a["account_id"] for tail in tails for a in tail["accounts"]}
-    account_ids.update(a["account_id"] for identity in (child, parent)
+    account_ids.update(a["account_id"] for identity in identities
                        for a in cost_store._accounts(
                            db, cost_store._scope(db, identity["scope"]["scope_key"])))
     accounts = []
@@ -202,15 +233,15 @@ def snapshot(task_id: str, revision_id: str, run_id: str,
 
 def _cas_projection(evidence: dict[str, Any]) -> dict[str, Any]:
     """Expose acceptance-time bindings from the immutable snapshot, never live state."""
-    child, parent = evidence["child"], evidence["parent"]
+    child, parent = evidence["child"], evidence.get("parent")
     return {
         "child_work_version": child["scope"]["work_version"],
         "child_plan_version": child["scope"]["plan_version"],
-        "parent_task_id": parent["task"]["task_id"],
-        "parent_revision_id": parent["revision"]["revision_id"],
-        "parent_budget_run_id": parent["run"]["budget_run_id"],
-        "parent_work_version": parent["scope"]["work_version"],
-        "parent_plan_version": parent["scope"]["plan_version"],
+        "parent_task_id": parent["task"]["task_id"] if parent else None,
+        "parent_revision_id": parent["revision"]["revision_id"] if parent else None,
+        "parent_budget_run_id": parent["run"]["budget_run_id"] if parent else None,
+        "parent_work_version": parent["scope"]["work_version"] if parent else None,
+        "parent_plan_version": parent["scope"]["plan_version"] if parent else None,
         "account_versions": {
             item["account_id"]: {name: item[name] for name in (
                 "version", "obligation_version", "protection_version")}
@@ -238,26 +269,47 @@ def _receipt(saved: dict[str, Any], key: str) -> schema.CostActivityTailRiskRece
     receipt = saved["receipt"]
     submitted = saved["submitted"]
     canonical_key = "activity-tail-risk:" + receipt["budget_run_id"]
+    snapshot_request_ids = tuple(snapshot.get("request_ids", []))
+    receipt_request_ids = tuple(receipt.get("request_ids", []))
+    receipt_original_ids = tuple(receipt.get("original_request_ids", []))
+    submitted_request_ids = tuple(submitted.get("request_ids", []))
+    submitted_original_ids = tuple(submitted.get("original_request_ids", []))
+    identity = (receipt.get("task_id"), receipt.get("revision_id"),
+                receipt.get("budget_run_id"))
     if (saved.get("policy") != POLICY or evidence.get("policy") != POLICY
             or digest(evidence) != snapshot["snapshot_hash"]
             or snapshot["snapshot_hash"] != receipt["snapshot_hash"]
             or key not in (canonical_key, canonical_key + ":" + submitted["idempotency_key"])
             or receipt["event_key"] != key
-            or tuple(receipt["request_ids"]) != APPROVED_REQUESTS
-            or tuple(receipt["original_request_ids"]) != ORIGINAL_REQUESTS
+            or not snapshot_request_ids or len(snapshot_request_ids) > 64
+            or len(set(snapshot_request_ids)) != len(snapshot_request_ids)
+            or receipt_request_ids != snapshot_request_ids
+            or submitted_request_ids != snapshot_request_ids
+            or len(receipt_original_ids) != len(snapshot_request_ids)
+            or receipt_original_ids != submitted_original_ids
             or tuple(tail["request"]["request_id"] for tail in evidence["tails"])
-            != APPROVED_REQUESTS
+            != snapshot_request_ids
             or any(receipt[name] != snapshot[name] for name in (
                 "task_id", "revision_id", "budget_run_id", "request_ids"))
             or any(receipt[name] != submitted[name] for name in (
                 "actor", "principal", "task_id", "revision_id", "budget_run_id",
                 "original_request_ids", "request_ids", "snapshot_hash", "reason"))
-            or (receipt["task_id"], receipt["revision_id"], receipt["budget_run_id"])
-            != APPROVED_IDENTITY
+            or identity != (snapshot["task_id"], snapshot["revision_id"],
+                            snapshot["budget_run_id"])
             or evidence["child"]["task"]["task_id"] != receipt["task_id"]
             or evidence["child"]["revision"]["revision_id"] != receipt["revision_id"]
             or evidence["child"]["run"]["budget_run_id"] != receipt["budget_run_id"]):
         raise store.HarnessConflict("activity risk immutable receipt/snapshot mismatch")
+    corrections = {(item["original_id"], item["request_id"])
+                   for item in receipt.get("corrections", [])}
+    expected_corrections = {(original, request_id) for original, request_id in
+                            zip(receipt_original_ids, receipt_request_ids, strict=True)
+                            if original != request_id}
+    if corrections != expected_corrections:
+        raise store.HarnessConflict("activity risk correction mapping mismatch")
+    if identity == LEGACY_APPROVED_IDENTITY and receipt_request_ids == LEGACY_APPROVED_REQUESTS:
+        if receipt_original_ids != LEGACY_ORIGINAL_REQUESTS:
+            raise store.HarnessConflict("legacy activity risk correction mapping mismatch")
     projection = _cas_projection(evidence)
     if any(name in receipt and receipt[name] != value for name, value in projection.items()):
         raise store.HarnessConflict("activity risk explicit CAS projection mismatch")
@@ -266,8 +318,10 @@ def _receipt(saved: dict[str, Any], key: str) -> schema.CostActivityTailRiskRece
 
 def record(task_id: str, request: schema.CostActivityTailRiskRequest
            ) -> schema.CostActivityTailRiskReceipt:
-    if tuple(request.original_request_ids) != ORIGINAL_REQUESTS:
-        raise store.HarnessValidationError("preserve the approved original allowlist input")
+    if (len(request.original_request_ids) != len(request.request_ids)
+            or len(set(request.request_ids)) != len(request.request_ids)):
+        raise store.HarnessValidationError(
+            "original and corrected request lists must have the same length and unique IDs")
     submitted = {"task_id": task_id, "principal": "self", **request.model_dump(mode="json")}
     # The idempotency key is part of the immutable event identity. A single
     # stopped run still gets at most one risk decision; a second key conflicts
@@ -357,8 +411,8 @@ def applicable(db: sqlite3.Connection, scope: sqlite3.Row,
     if metering is None:
         return None
     if (saved.get("policy") != POLICY or receipt["task_id"] != scope["scope_id"]
-            or (receipt["task_id"], receipt["revision_id"], run_id) != APPROVED_IDENTITY
-            or tuple(receipt["request_ids"]) != APPROVED_REQUESTS
+            or tuple(receipt["request_ids"])
+            != tuple(tail["request"]["request_id"] for tail in evidence["tails"])
             or receipt["revision_id"] != task["current_revision_id"]
             or receipt["budget_run_id"] != run_id
             or saved["snapshot"]["snapshot_hash"] != receipt["snapshot_hash"]
@@ -370,12 +424,17 @@ def applicable(db: sqlite3.Connection, scope: sqlite3.Row,
         return None
     try:
         child = _identity(db, receipt["task_id"], receipt["revision_id"], run_id)
-        parent = _identity(
-            db, receipt["parent_task_id"], receipt["parent_revision_id"],
-            receipt["parent_budget_run_id"])
+        parent = None
+        if receipt["parent_task_id"] is not None:
+            if (receipt["parent_revision_id"] is None
+                    or receipt["parent_budget_run_id"] is None):
+                return None
+            parent = _identity(db, receipt["parent_task_id"], receipt["parent_revision_id"],
+                               receipt["parent_budget_run_id"])
     except (store.HarnessConflict, store.HarnessNotFound, KeyError):
         return None
-    for name, identity in (("child", child), ("parent", parent)):
+    identities = [("child", child)] + ([("parent", parent)] if parent is not None else [])
+    for name, identity in identities:
         original = evidence[name]
         if (identity["revision"]["manifest_hash"] != original["revision"]["manifest_hash"]
                 or any(identity["scope"][field] != original["scope"][field] for field in (
@@ -393,6 +452,8 @@ def applicable(db: sqlite3.Connection, scope: sqlite3.Row,
                                 ("correction", "activity_envelope_correction"),
                                 ("settlement", "settle"), ("stopped", "worker_stopped")):
             original_event = tail[name]
+            if name == "correction" and original_event is None:
+                continue
             target = (json.loads(row["binding_json"])["worker_attempt_id"]
                       if name == "stopped" else request_id)
             live = _event(db, original_event["event_key"], target, operation)

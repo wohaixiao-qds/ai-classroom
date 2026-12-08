@@ -64,11 +64,11 @@ class CostActivityTailRiskReceipt(BaseModel):
     # without making the receipt depend on a later scope rendering.
     child_work_version: int
     child_plan_version: int
-    parent_task_id: str
-    parent_revision_id: str
-    parent_budget_run_id: str
-    parent_work_version: int
-    parent_plan_version: int
+    parent_task_id: str | None
+    parent_revision_id: str | None
+    parent_budget_run_id: str | None
+    parent_work_version: int | None
+    parent_plan_version: int | None
     account_versions: dict[str, dict[str, int]]
     original_period_snapshots: dict[str, list[dict[str, str]]]
     request_versions: dict[str, int]
@@ -427,9 +427,9 @@ class CostActivityTailRiskRequest(BaseModel):
     revision_id: str = Field(pattern=r"^[a-f0-9]{32}$")
     budget_run_id: str = Field(pattern=r"^[a-f0-9]{32}$")
     request_ids: list[Annotated[str, Field(pattern=r"^[a-f0-9]{32}$")]] = Field(
-        min_length=6, max_length=6)
+        min_length=1, max_length=64)
     original_request_ids: list[Annotated[str, Field(min_length=1, max_length=64)]] = Field(
-        min_length=6, max_length=6)
+        min_length=1, max_length=64)
     snapshot_hash: str = Field(pattern=r"^[a-f0-9]{64}$")
     actor: Literal["Codex 代理（获用户授权）"]
     authorization: str = Field(min_length=1, max_length=2000)

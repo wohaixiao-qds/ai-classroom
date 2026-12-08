@@ -2034,15 +2034,15 @@ export interface components {
             /** Child Plan Version */
             child_plan_version: number;
             /** Parent Task Id */
-            parent_task_id: string;
+            parent_task_id: string | null;
             /** Parent Revision Id */
-            parent_revision_id: string;
+            parent_revision_id: string | null;
             /** Parent Budget Run Id */
-            parent_budget_run_id: string;
+            parent_budget_run_id: string | null;
             /** Parent Work Version */
-            parent_work_version: number;
+            parent_work_version: number | null;
             /** Parent Plan Version */
-            parent_plan_version: number;
+            parent_plan_version: number | null;
             /** Account Versions */
             account_versions: {
                 [key: string]: {
