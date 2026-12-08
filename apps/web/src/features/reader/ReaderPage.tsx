@@ -1,4 +1,4 @@
-import { ArrowLeft, BookOpen, Check, List, MessageSquare, NotebookPen, X } from "lucide-react";
+import { ArrowDown, ArrowLeft, BookOpen, Check, List, MessageSquare, NotebookPen, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { RefObject } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
@@ -34,18 +34,18 @@ export function ReaderPage() {
       .then((d) => {
         const c = parseCourse(d);
         if (!isV2(c)) {
-          setError("课件不是 v2 书页格式(幻灯片版已退役,请重跑迁移脚本)");
+          setError("这份课件暂时无法打开，请返回学习页，或联系课程维护者。");
           return;
         }
         setCourse(c);
       })
-      .catch((e: unknown) => setError(e instanceof Error ? e.message : String(e)));
+      .catch(() => setError("这节课暂时打不开，请返回学习页后重试。"));
   }, [courseId]);
 
   if (error)
     return (
       <PageError
-        message={`课件加载失败: ${error}`}
+        message={error}
         back={
           <Button asChild variant="secondary" size="sm">
             <Link to="/courses">返回学习</Link>
@@ -53,7 +53,7 @@ export function ReaderPage() {
         }
       />
     );
-  if (!course) return <PageLoading label="课件加载中…" />;
+  if (!course) return <PageLoading label="正在打开这节课…" />;
   return <Reader key={course.id} course={course} />;
 }
 
@@ -68,6 +68,8 @@ function Reader({ course }: { course: CourseV2 }) {
   const [showToc, setShowToc] = useState(false);
   const [invite, setInvite] = useState(false);
   const [doneState, setDoneState] = useState<CompletionState | null>(null);
+  const [donePending, setDonePending] = useState(false);
+  const [doneError, setDoneError] = useState(false);
   const [chatSeed, setChatSeed] = useState<
     { text: string; checkpoint?: CheckpointAskPayload } | null
   >(null);
@@ -160,7 +162,7 @@ function Reader({ course }: { course: CourseV2 }) {
   const onAskTutor = useCallback((p: CheckpointAskPayload) => {
     setShowChat(true);
     setChatSeed({
-      text: `我在复述检查点没过:「${p.question}」。我的回答:「${p.answer}」。帮我搞懂薄弱点。`,
+      text: `这道回顾题我没答好：「${p.question}」。我的回答是：「${p.answer}」。请帮我弄懂还不熟的地方。`,
       checkpoint: p,
     });
   }, []);
@@ -229,14 +231,32 @@ function Reader({ course }: { course: CourseV2 }) {
   }, [course.id]);
 
   const onDone = useCallback(() => {
+    if (donePending) return;
+    setDonePending(true);
+    setDoneError(false);
     void fetch(`/api/v1/progress/${course.id}/done`, { method: "POST" })
-      .then((r) => r.json())
+      .then((r) => {
+        if (!r.ok) throw new Error("save-failed");
+        return r.json() as Promise<CompletionState>;
+      })
       .then((d: CompletionState) => {
         setDoneState(d);
         if (d.ready) setInvite(true);
       })
-      .catch(() => {});
-  }, [course.id]);
+      .catch(() => setDoneError(true))
+      .finally(() => setDonePending(false));
+  }, [course.id, donePending]);
+
+  const goToCompletion = useCallback(() => {
+    const scroller = scrollRef.current;
+    const footer = scroller?.querySelector<HTMLElement>("#course-reader-completion");
+    if (!scroller || !footer) return;
+    const margin = Number.parseFloat(getComputedStyle(footer).scrollMarginTop) || 0;
+    const top = footer.offsetTop - margin;
+    const nearby = Math.abs(top - scroller.scrollTop) <= scroller.clientHeight;
+    const smooth = nearby && !window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    scroller.scrollTo({ top, behavior: smooth ? "smooth" : "instant" });
+  }, []);
 
   // 浏览器标签页标题跟课名(P1 时代写死「harness 是什么」的遗留修复);离开恢复站名
   useEffect(() => {
@@ -275,11 +295,20 @@ function Reader({ course }: { course: CourseV2 }) {
             variant="outline"
             aria-controls="reader-chat"
             aria-expanded={showChat}
-            aria-label={showChat ? "关闭 AI 答疑" : "打开 AI 答疑"}
+            aria-label={showChat ? "关闭答疑" : "向老师提问"}
             className="course-reader-chat-toggle"
             onClick={() => { setShowChat((open) => !open); setShowToc(false); }}
           >
-            <MessageSquare aria-hidden="true" /><span>AI 答疑</span>
+            <MessageSquare aria-hidden="true" /><span>问老师</span>
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            className="course-reader-completion-toggle"
+            aria-label="跳到课程末尾"
+            onClick={goToCompletion}
+          >
+            <ArrowDown aria-hidden="true" /><span>课程末尾</span>
           </Button>
         </div>
       </header>
@@ -324,7 +353,7 @@ function Reader({ course }: { course: CourseV2 }) {
               </button>
             ))}
           </div>
-          <div className="course-reader-toc-footnote"><BookOpen size={16} aria-hidden="true" /><p>选中正文可提问。阅读位置会自动保存，下次打开继续学习。</p></div>
+          <div className="course-reader-toc-footnote"><BookOpen size={16} aria-hidden="true" /><p>选中文字后可直接提问。阅读进度会自动保存，回来可以接着看。</p></div>
         </nav>
         <ColResizeHandle
           label="目录栏宽"
@@ -336,9 +365,9 @@ function Reader({ course }: { course: CourseV2 }) {
           {invite && (
             <div className="course-reader-completion-invite">
               <NotebookPen size={17} aria-hidden="true" />
-              <span>这节课学完了，沉淀为笔记？</span>
-              <Button size="sm" asChild><Link to={`/courses/${course.id}?sink=1`} viewTransition>生成笔记草稿</Link></Button>
-              <Button variant="ghost" size="sm" onClick={() => setInvite(false)}>稍后</Button>
+              <span>回顾题都完成了。把这次学习整理成笔记，之后复习会更方便。</span>
+              <Button size="sm" asChild><Link to={`/courses/${course.id}?sink=1`} viewTransition>整理成笔记</Link></Button>
+              <Button variant="ghost" size="sm" onClick={() => setInvite(false)}>稍后再说</Button>
             </div>
           )}
           <div ref={scrollRef} onScroll={onScroll} className="course-reader-scroll">
@@ -365,10 +394,22 @@ function Reader({ course }: { course: CourseV2 }) {
                 </section>
               )}
               <LearningQuestions courseId={course.id} sections={course.sections} />
-              <footer className="course-reader-done">
-                <div><h2>本课阅读结束</h2><p>复述要点，再留下这次学习记录。</p></div>
-                <Button onClick={onDone}><Check size={16} aria-hidden="true" />学完了，打卡</Button>
-                {doneState && <p role="status" className={cn("course-reader-done-status", doneState.ready && "text-success")}><Check size={15} aria-hidden="true" />已打卡 · 检查点通过 {doneState.checkpoints_passed}/{doneState.checkpoints_total}{!doneState.ready && "，通过全部检查点后可生成笔记草稿。"}</p>}
+              <footer id="course-reader-completion" className="course-reader-done">
+                <div><h2>学完这节课了吗？</h2><p>点下面的按钮保存学习进度。完成回顾题后，还可以把重点整理成笔记。</p></div>
+                <Button onClick={onDone} disabled={donePending}>
+                  <Check size={16} aria-hidden="true" />
+                  {donePending ? "正在保存…" : doneState?.done ? "更新学习进度" : "标记为已学完"}
+                </Button>
+                {doneError && <p role="alert" className="course-reader-done-status text-destructive">学习进度没有保存，请检查网络后重试。</p>}
+                {doneState && (
+                  <p role="status" className={cn("course-reader-done-status", doneState.ready && "text-success")}>
+                    <Check size={15} aria-hidden="true" />
+                    {doneState.checkpoints_total > 0
+                      ? `已保存进度，复述练习完成 ${doneState.checkpoints_passed}/${doneState.checkpoints_total} 道。`
+                      : "已保存进度，这节课没有回顾题。"}
+                    {!doneState.ready && doneState.checkpoints_total > 0 && "完成剩下的复述练习后，就可以整理成笔记。"}
+                  </p>
+                )}
               </footer>
             </article>
           </div>

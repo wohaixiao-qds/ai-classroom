@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { Link } from "react-router-dom";
 
 import { Button } from "../../components/ui/button";
 import type { components } from "../../types/api.gen";
@@ -13,7 +14,7 @@ type LearningQuestionsProps = {
   sections?: readonly { id: string; heading: string }[];
 };
 
-/** 搜索只产生延伸线索；保留、忽略由学员选择，不自动触发备课。 */
+/** 把答疑中发现的话题交给学习者选择，不自动开始新的课程生成。 */
 export function LearningQuestions({
   courseId,
   unassigned = false,
@@ -25,6 +26,7 @@ export function LearningQuestions({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [showWishlistLink, setShowWishlistLink] = useState(false);
   const [busy, setBusy] = useState<ReadonlySet<string>>(new Set());
   const [refresh, setRefresh] = useState(0);
 
@@ -35,8 +37,8 @@ export function LearningQuestions({
       unassigned ? { unassigned: "true" } : { course_id: courseId! },
     );
     void fetch(`/api/v1/learning-questions?${params}`, { signal: controller.signal })
-      .then(async (response) => {
-        if (!response.ok) throw new Error(await responseError(response));
+      .then((response) => {
+        if (!response.ok) throw new Error("request-failed");
         return response.json() as Promise<LearningQuestion[]>;
       })
       .then((items) => {
@@ -46,9 +48,9 @@ export function LearningQuestions({
           unassigned ? item.course_id === null : item.course_id === courseId,
         ));
       })
-      .catch((cause: unknown) => {
+      .catch(() => {
         if (!controller.signal.aborted) {
-          setError(cause instanceof Error ? cause.message : "延伸问题加载失败");
+          setError("暂时没能读取这些话题，请检查网络后重试。");
         }
       })
       .finally(() => {
@@ -62,25 +64,30 @@ export function LearningQuestions({
     setBusy((previous) => new Set(previous).add(question.id));
     setError(null);
     setNotice(null);
+    setShowWishlistLink(false);
     try {
       const response = await fetch(
         `/api/v1/learning-questions/${encodeURIComponent(question.id)}/${action}`,
         { method: "POST" },
       );
-      if (!response.ok) throw new Error(await responseError(response));
+      if (!response.ok) throw new Error("request-failed");
       if (action === "save") {
         const saved = await response.json() as WishlistItem;
         setQuestions((previous) => previous?.map((item) => item.id === question.id
           ? { ...item, status: "saved", wishlist_id: saved.id }
           : item) ?? null);
-        setNotice(saved.job ? "已加入待学清单；已有相关任务，可在生成中心查看。本次未启动生成。" : "已加入待学清单，可在生成中心查看；尚未开始生成课程。");
+        setNotice(saved.job
+          ? "已加入待学清单，已有相关课程任务。"
+          : "已加入待学清单，可以继续安排学习。");
+        setShowWishlistLink(true);
         onSaved?.();
       } else {
         setQuestions((previous) => previous?.filter((item) => item.id !== question.id) ?? null);
-        setNotice("已忽略这条问题。");
+        setNotice("已移除这条问题。");
+        setShowWishlistLink(false);
       }
-    } catch (cause: unknown) {
-      setError(cause instanceof Error ? cause.message : "操作失败，请重试");
+    } catch {
+      setError("这次操作没有完成，请检查网络后重试。");
     } finally {
       setBusy((previous) => {
         const next = new Set(previous);
@@ -99,20 +106,21 @@ export function LearningQuestions({
         if (expanded) {
           setLoading(true);
           setError(null);
+          setNotice(null);
+          setShowWishlistLink(false);
         }
         setOpen(expanded);
       }}
     >
       <summary className="min-h-11 cursor-pointer px-4 py-3 text-base font-medium">
-        {unassigned ? "待归类问题" : "延伸问题"}
-        {questions !== null && <span className="ml-2 text-sm font-normal text-muted-foreground">{questions.length} 条</span>}
+        {unassigned ? "还没整理进课程的话题" : "继续探索相关话题"}
+        {questions !== null && <span className="ml-2 text-sm font-normal text-muted-foreground">{questions.length} 个</span>}
       </summary>
       <div className="min-w-0 space-y-4 border-t border-border p-4">
         <p className="text-sm leading-relaxed text-muted-foreground">
           {unassigned
-            ? "这些历史问题缺少课程来源，保留在这里供你挑选。"
-            : "答疑时产生的搜索线索，供你选择是否继续探索。"}
-          搜索过不代表课件有缺漏，也不代表问题中的说法已核实。
+            ? "这些话题还没有整理进课程。加入待学清单后，可以到学习计划安排后续学习；是否继续由你决定。"
+            : "这里收集了你在答疑时发现的相关话题。感兴趣就加入待学清单，之后继续学习；暂时不需要的可以移除。搜索结果只是线索，不代表本课内容有缺漏或其中的说法已经核实。"}
         </p>
         <div className="flex flex-wrap items-center gap-3">
           <Button
@@ -122,17 +130,24 @@ export function LearningQuestions({
             onClick={() => {
               setLoading(true);
               setError(null);
+              setNotice(null);
+              setShowWishlistLink(false);
               setRefresh((value) => value + 1);
             }}
           >
-            {loading ? "加载中…" : "刷新问题"}
+            {loading ? "正在更新…" : "刷新列表"}
           </Button>
-          {loading && <span role="status" className="text-sm text-muted-foreground">正在读取问题…</span>}
+          {loading && <span role="status" className="text-sm text-muted-foreground">正在找回这些话题…</span>}
         </div>
         {error && <p role="alert" className="break-words text-sm text-destructive">{error}</p>}
-        {notice && <p role="status" className="text-sm text-success">{notice}</p>}
+        {notice && <p role="status" className="flex flex-wrap items-center gap-x-2 text-sm text-success">
+          <span>{notice}</span>
+          {showWishlistLink && <Link className="font-medium text-primary underline underline-offset-4" to="/studio#harness-wishlist" viewTransition>打开待学清单</Link>}
+        </p>}
         {!loading && !error && questions?.length === 0 && (
-          <p className="text-sm text-muted-foreground">{unassigned ? "没有待归类的问题。" : "本课暂时没有延伸问题。"}</p>
+          <p className="text-sm text-muted-foreground">{unassigned
+            ? "目前没有还没整理进课程的话题。"
+            : "暂时没有相关话题。遇到不懂或想深入的内容时，可以先向老师提问。"}</p>
         )}
         <ul className="space-y-3">
           {questions?.map((question) => {
@@ -145,14 +160,14 @@ export function LearningQuestions({
                 <div className="flex flex-wrap gap-x-3 gap-y-1 break-words text-sm text-muted-foreground">
                   {section
                     ? <a className="text-primary underline" href={`#sec-${sectionIndex}`}>来自第 {sectionIndex + 1} 节 · {section.heading}</a>
-                    : question.page_id && <span>来源位置：{question.page_id}</span>}
+                    : question.page_id && <span>原课程位置暂时不可用</span>}
                   {Number.isFinite(timestamp) && <time dateTime={question.created_at!}>{new Date(timestamp).toLocaleString("zh-CN")}</time>}
-                  {unassigned && <span>课程来源未记录</span>}
+                  {unassigned && <span>还没记录来自哪一节课</span>}
                   {question.status === "saved" && <span className="text-success">已加入待学清单</span>}
                 </div>
                 {question.detail && (
                   <details className="text-sm text-muted-foreground">
-                    <summary className="min-h-11 cursor-pointer py-3">查看搜索线索</summary>
+                    <summary className="min-h-11 cursor-pointer py-3">为什么会出现这个话题？</summary>
                     <p className="whitespace-pre-wrap break-words leading-relaxed">{question.detail}</p>
                   </details>
                 )}
@@ -163,14 +178,14 @@ export function LearningQuestions({
                     disabled={loading || busy.has(question.id) || question.status === "saved"}
                     onClick={() => void operate(question, "save")}
                   >
-                    {question.status === "saved" ? "已加入待学清单" : busy.has(question.id) ? "处理中…" : "加入待学清单"}
+                    {question.status === "saved" ? "已加入待学清单" : busy.has(question.id) ? "正在保存…" : "加入待学清单"}
                   </Button>
                   <Button
                     variant="ghost"
                     className="min-h-11"
                     disabled={loading || busy.has(question.id)}
                     onClick={() => void operate(question, "dismiss")}
-                  >忽略</Button>
+                  >移除话题</Button>
                 </div>
               </li>
             );
@@ -179,16 +194,4 @@ export function LearningQuestions({
       </div>
     </details>
   );
-}
-
-async function responseError(response: Response): Promise<string> {
-  try {
-    const payload: unknown = await response.json();
-    if (payload && typeof payload === "object" && "detail" in payload && typeof payload.detail === "string") {
-      return payload.detail;
-    }
-  } catch {
-    // 非 JSON 错误仍显示 HTTP 状态，避免吞掉失败。
-  }
-  return `请求失败（HTTP ${response.status}），请重试`;
 }

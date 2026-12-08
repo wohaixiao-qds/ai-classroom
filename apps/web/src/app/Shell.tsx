@@ -5,9 +5,9 @@ import { cn } from "../lib/utils";
 
 const NAV = [
   { to: "/courses", label: "学习书架", icon: LibraryBig },
-  { to: "/studio", label: "生成中心", icon: Sprout },
-  { to: "/eval", label: "运行观测", icon: Activity },
-  { to: "/evidence-review", label: "人工抽查", icon: BookOpenCheck },
+  { to: "/studio", label: "学习计划", icon: Sprout },
+  { to: "/eval", label: "答疑回顾", icon: Activity },
+  { to: "/evidence-review", label: "核对课程原文", icon: BookOpenCheck },
 ];
 
 export function Shell() {

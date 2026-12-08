@@ -46,9 +46,20 @@
 }
 
 .studio-intent-overview .studio-intent-overview-topic {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
   font-size: 16px;
   font-weight: 550;
   line-height: 1.7;
+}
+
+.studio-intent-overview .studio-intent-overview-goal {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
 }
 
 .studio-intent-overview .studio-intent-overview-link {

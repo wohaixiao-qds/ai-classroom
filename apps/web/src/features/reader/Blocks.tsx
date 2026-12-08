@@ -21,16 +21,21 @@ export interface CheckpointAskPayload {
   gaps?: string[]; // 上次复述的结构化缺失点(T2);空/缺省=无错因记录
 }
 
-/** 「源[N]」→ 页尾来源清单锚点(溯源):备课管线的调研来源硬闸在课件 meta.sources
- *  落了清单,正文标记链化后点击平滑滚到对应条目并高亮闪一下(直接 DOM 注类,
- *  1.6s 后摘除,不走 React 状态)。目标条目不存在(坏生成)则原地不动。
+/** 正文中的「源[N]」优先打开本节对应的原文摘录；没有摘录时回到页尾来源清单。
+ *  点击后展开所在章节并高亮目标，便于直接核对课程内容与出处。
  *  簇匹配:模型常连写「源[1][2][3]」——「源」字后的标号串整体捕获逐个链化
  *  (旧版只吃「源[1]」,跟写的 [2][3] 落空成灰字)。 */
 const SRC_CLUSTER_RE = /源\s*((?:\[\d+\]|[\d]+)(?:[\s,，、和与及]*(?:\[\d+\]|\d+))*)/g;
 
-function jumpToSource(n: string, e: React.MouseEvent) {
+function jumpToSource(n: string, sectionId: string, e: React.MouseEvent) {
   e.preventDefault();
-  const el = document.getElementById(`src-${n}`);
+  const evidenceSection = document.getElementById(`evidence-${encodeURIComponent(sectionId)}`);
+  if (evidenceSection instanceof HTMLDetailsElement) evidenceSection.open = true;
+  const excerpt = evidenceSection
+    ? Array.from(evidenceSection.querySelectorAll<HTMLElement>("[data-source-id]"))
+        .find((item) => item.dataset.sourceId === n)
+    : undefined;
+  const el = excerpt ?? document.getElementById(`src-${n}`);
   if (!el) return;
   const bounds = el.getBoundingClientRect();
   const nearby = bounds.top >= -window.innerHeight && bounds.bottom <= window.innerHeight * 2;
@@ -42,7 +47,7 @@ function jumpToSource(n: string, e: React.MouseEvent) {
   }, 1600);
 }
 
-function linkifySources(children: ReactNode): ReactNode {
+function linkifySources(children: ReactNode, sectionId: string): ReactNode {
   const walk = (node: ReactNode, keyBase: string): ReactNode[] => {
     if (typeof node === "string") {
       const out: ReactNode[] = [];
@@ -55,14 +60,15 @@ function linkifySources(children: ReactNode): ReactNode {
         // 来源编号逐个链化为可点上标，跳转仍按真实来源 id。
         out.push(
           <sup key={`${keyBase}-sup${i++}`} className="reader-source-marker">
-            源
+            原文
             {Array.from(m[1].matchAll(/\d+/g)).map((num) => (
               <a
                 key={`${keyBase}-${i++}`}
                 href={`#src-${num[0]}`}
                 className="text-primary outline-none decoration-dotted underline-offset-2 hover:underline"
-                title="跳到来源清单"
-                onClick={(e) => jumpToSource(num[0], e)}
+                title="查看对应的原文摘录"
+                aria-label={`查看第 ${num[0]} 条原文摘录`}
+                onClick={(e) => jumpToSource(num[0], sectionId, e)}
               >
                 {`[${num[0]}]`}
               </a>
@@ -91,10 +97,12 @@ function linkifySources(children: ReactNode): ReactNode {
 }
 
 /** p/callout 共用:markdown 渲染 + 源标记链化 */
-const sourceMdComponents = {
-  p: ({ children }: { children?: ReactNode }) => <p>{linkifySources(children)}</p>,
-  li: ({ children }: { children?: ReactNode }) => <li>{linkifySources(children)}</li>,
-};
+function sourceMdComponents(sectionId: string) {
+  return {
+    p: ({ children }: { children?: ReactNode }) => <p>{linkifySources(children, sectionId)}</p>,
+    li: ({ children }: { children?: ReactNode }) => <li>{linkifySources(children, sectionId)}</li>,
+  };
+}
 
 /** v2 块渲染:节内块按序即版式(P6 书页形态)。quiz 内嵌复述卡,闪卡点按翻面+自评。 */
 export function Blocks({
@@ -119,6 +127,7 @@ export function Blocks({
             key={i}
             block={b}
             courseId={courseId}
+            sectionId={sectionId}
             blockId={blockId}
             onAskTutor={onAskTutor}
           />
@@ -131,11 +140,13 @@ export function Blocks({
 function BlockView({
   block,
   courseId,
+  sectionId,
   blockId,
   onAskTutor,
 }: {
   block: Block;
   courseId: string;
+  sectionId: string;
   blockId?: string;
   onAskTutor?: (payload: CheckpointAskPayload) => void;
 }) {
@@ -144,7 +155,7 @@ function BlockView({
       // 正文保持 18px / 1.9；长文左对齐，并保留来源链接与中西文间距。
       return (
         <div className="reader-paragraph">
-          <Markdown components={sourceMdComponents}>{normalizeBold(block.text)}</Markdown>
+          <Markdown components={sourceMdComponents(sectionId)}>{normalizeBold(block.text)}</Markdown>
         </div>
       );
     case "diagram":
@@ -215,7 +226,7 @@ function BlockView({
           <Icon size={16} className={cn("mt-1.5 shrink-0", cfg.ink)} />
           <div>
             <strong className="mr-2">{cfg.label}：</strong>
-            {linkifySources(block.text)}
+            {linkifySources(block.text, sectionId)}
           </div>
         </div>
       );
@@ -325,12 +336,12 @@ function QuizCard({
   }, [block.id, courseId]);
   return (
     <div className="reader-checkpoint" data-passed={passed}>
-      <h3 className="reader-checkpoint-heading"><MessageSquareText size={20} aria-hidden="true" />复述检查点</h3>
+      <h3 className="reader-checkpoint-heading"><MessageSquareText size={20} aria-hidden="true" />试着说说你学到了什么</h3>
       <p className="reader-checkpoint-question">{block.question}</p>
       {block.hint && <p className="reader-checkpoint-hint">提示: {block.hint}</p>}
       {!passed && lastGaps.length > 0 && (
         <div className="mt-2 rounded-[10px] border border-[color:var(--warn-line)] bg-[color:var(--warn-bg)] px-3 py-2 text-[13px] leading-6">
-          <p className="font-medium text-[color:var(--warn-ink)]">上次漏了:</p>
+          <p className="font-medium text-[color:var(--warn-ink)]">上次还没提到：</p>
           <ul className="space-y-0.5">
             {lastGaps.map((g, i) => (
               <li key={i} className="break-words text-foreground/80">· {g}</li>
@@ -345,7 +356,7 @@ function QuizCard({
           </span>
         ) : (
           <Button size="sm" onClick={() => setOpen(true)}>
-            开始复述
+            开始回答
           </Button>
         )}
       </div>
@@ -357,7 +368,7 @@ function QuizCard({
           </p>
           {passedResult.precise && (
             <p>
-              <span className="font-medium text-foreground/80">标准表述:</span>
+              <span className="font-medium text-foreground/80">参考说法：</span>
               <span className="text-muted-foreground">{passedResult.precise}</span>
             </p>
           )}
@@ -446,16 +457,16 @@ function FlashCards({
                 )}
               >
                 <div className="[grid-area:1/1] backface-hidden" aria-hidden={isFlipped}>
-                  <p className="reader-flashcard-label"><Layers size={15} aria-hidden="true" /> 闪卡 · 问题</p>
+                  <p className="reader-flashcard-label"><Layers size={15} aria-hidden="true" /> 先想一想</p>
                   <p className="reader-flashcard-text">{c.front}</p>
                   {!verdict && (
                     <span className="mt-2 inline-flex items-center gap-1 text-[13px] text-muted-foreground">
-                      <RotateCw size={11} /> 翻面
+                      <RotateCw size={11} /> 点击查看答案
                     </span>
                   )}
                 </div>
                 <div className="[grid-area:1/1] backface-hidden rotate-y-180" aria-hidden={!isFlipped}>
-                  <p className="reader-flashcard-label text-primary"><Layers size={15} aria-hidden="true" /> 闪卡 · 答案</p>
+                  <p className="reader-flashcard-label text-primary"><Layers size={15} aria-hidden="true" /> 参考答案</p>
                   <p className="reader-flashcard-text">{c.back}</p>
                 </div>
               </div>
@@ -472,7 +483,7 @@ function FlashCards({
                 </div>
               ) : (
                 <p className="anim-rise mt-2.5 text-[13px] text-muted-foreground">
-                  {verdict ? "✓ 已记入,按间隔排下次复习" : "↺ 明天再来过这张"}
+                  {verdict ? "✓ 已记录，之后会安排复习" : "↺ 已记录，明天再复习这张卡"}
                 </p>
               ))}
           </div>

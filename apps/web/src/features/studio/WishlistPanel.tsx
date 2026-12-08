@@ -1,6 +1,6 @@
 import { ListTodo } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useLocation } from "react-router-dom";
 
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
@@ -21,7 +21,9 @@ export function WishlistPanel({ refreshKey, onFocusJob }: {
   refreshKey: number;
   onFocusJob: (job: StudioJobFocus) => void;
 }) {
-  const [open, setOpen] = useState(false);
+  const location = useLocation();
+  const panelRef = useRef<HTMLDetailsElement>(null);
+  const [open, setOpen] = useState(() => location.pathname === "/studio" && location.hash === "#harness-wishlist");
   const [filter, setFilter] = useState<Filter>("pending");
   const [query, setQuery] = useState("");
   const [data, setData] = useState<components["schemas"]["WishlistResponse"] | null>(null);
@@ -32,6 +34,20 @@ export function WishlistPanel({ refreshKey, onFocusJob }: {
   const [busy, setBusy] = useState<string | null>(null);
   const operationPending = useRef(false);
   const [revision, setRevision] = useState(0);
+
+  useEffect(() => {
+    if (location.pathname !== "/studio" || location.hash !== "#harness-wishlist" || !open) return;
+    const frame = requestAnimationFrame(() => {
+      const panel = panelRef.current;
+      if (!panel) return;
+      panel.scrollIntoView({
+        block: "start",
+        behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth",
+      });
+      panel.querySelector("summary")?.focus({ preventScroll: true });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [location.hash, location.pathname, open]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -81,7 +97,7 @@ export function WishlistPanel({ refreshKey, onFocusJob }: {
 
   const term = query.trim().toLocaleLowerCase();
   const items = loadedFilter === filter ? data?.items.filter((item) => `${item.title} ${item.sources.map((source) => source.label).join(" ")}`.toLocaleLowerCase().includes(term)) ?? [] : [];
-  return <details open={open} onToggle={(event) => {
+  return <details id="harness-wishlist" ref={panelRef} open={open} onToggle={(event) => {
     if (event.target !== event.currentTarget) return;
     const expanded = event.currentTarget.open;
     if (expanded !== open) { setLoading(true); setError(""); setOpen(expanded); }

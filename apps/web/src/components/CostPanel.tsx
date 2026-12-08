@@ -1,6 +1,9 @@
-import { useCallback, useEffect, useId, useState } from "react";
+import { WalletCards } from "lucide-react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { useLocation } from "react-router-dom";
 import type { components } from "../types/api.gen";
 import { costJSON, costMessage, costRequest, CostRequestError, finishCostPending, type CostDecision } from "../lib/costRequest";
+import { formatDuration } from "../lib/formatDuration";
 import { Button } from "./ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "./ui/dialog";
 import { Input } from "./ui/input";
@@ -19,24 +22,74 @@ type Dimension = components["schemas"]["CostBalanceView"]["dimension"];
 type Metering = components["schemas"]["CostMeteringBoundary"];
 type TailRisk = components["schemas"]["CostActivityTailRiskReceipt"];
 const BASE = "/api/v1/cost";
-const LEVELS = { deployment: "部署", user: "用户", scope: "任务或会话" };
+const LEVELS = { deployment: "整套 AI 服务", user: "你的账户", scope: "当前任务或对话" };
 const DIMENSIONS: { key: Dimension; label: string }[] = [
-  { key: "model_requests", label: "模型请求（次）" }, { key: "tool_requests", label: "工具请求（次）" },
-  { key: "active_microseconds", label: "活动时间（秒）" }, { key: "cash_micros", label: "现金（微单位）" },
-  { key: "input_tokens", label: "输入 tokens" }, { key: "output_tokens", label: "输出 tokens" },
-  { key: "cache_read_tokens", label: "缓存读取 tokens" }, { key: "cache_write_tokens", label: "缓存写入 tokens" },
+  { key: "model_requests", label: "模型请求次数" }, { key: "tool_requests", label: "工具请求次数" },
+  { key: "active_microseconds", label: "AI 运行时间" }, { key: "cash_micros", label: "费用金额" },
+  { key: "input_tokens", label: "输入 token 数" }, { key: "output_tokens", label: "输出 token 数" },
+  { key: "cache_read_tokens", label: "缓存读取 token 数" }, { key: "cache_write_tokens", label: "缓存写入 token 数" },
 ];
 const labelFor = (dimension: string) => DIMENSIONS.find((item) => item.key === dimension)?.label ?? dimension;
 const time = (value: string | null | undefined) => value ? new Date(value).toLocaleString("zh-CN", { hour12: false, timeZone: "Asia/Shanghai" }) : "未记录";
 const errorText = (error: unknown) => error instanceof Error ? error.message : "请求未完成，请保留输入并重试。";
 const percent = (value: number | null | undefined) => value == null ? "未核验" : value.toLocaleString("zh-CN", { style: "percent", maximumFractionDigits: 2 });
 const REVIEW_STATES = { none: "无需复核", scheduled: "已安排复核", pending_review: "到期待复核", resolved: "已处理" };
+const REASON_LABELS: Record<string, string> = {
+  account_not_authorized: "该账户尚未设置可用资源",
+  period_not_authorized: "当前周期尚未设置可用资源",
+  scope_not_enabled: "这项课程或对话还没有启用统一资源管理",
+  completion_plan_stale: "课程计划有更新，需要重新检查",
+  account_obligations_stale: "各账户的课程预留量需要重新计算",
+  upper_bound_invalid: "当前可用上限无法确认",
+  completion_step_stale: "下一步课程需要重新核对",
+  step_inflight: "有一项课程工作正在处理",
+  cash_projection_stale: "费用估算正在更新",
+  future_obligations_stale: "后续课程所需资源正在重新计算",
+  dimension_not_authorized: "这类资源还没有设置可用量",
+  cash_currency_conflict: "费用使用了不同币种，暂时不能合并计算",
+  future_cash_unknown: "后续工作的费用暂时无法估算",
+  limit_exceeded: "当前可用资源不足",
+  activity_tail_unproven: "运行结束时间尚待核对",
+  cash_bound_unknown: "费用金额尚待核对",
+  price_unknown: "实际费用未知",
+  price_ambiguous: "计价方式不明确",
+  price_evidence_unverified: "计价依据尚未核实",
+  price_contract_incomplete: "计价条件还不完整",
+  quota_authority_required: "还需要核实服务套餐的可用额度",
+  ledger_busy: "资源记录暂时繁忙，请稍后刷新",
+  scope_binding_changed: "课程或对话信息已更新",
+  resource_policy_binding_changed: "资源使用规则已更新",
+};
 function amount(dimension: string, value: number | null | undefined): string {
   if (value == null) return "未核验";
-  return (dimension === "active_microseconds" ? value / 1_000_000 : value).toLocaleString("zh-CN", { maximumFractionDigits: dimension === "active_microseconds" ? 6 : 0 });
+  if (dimension === "active_microseconds") return formatDuration(value / 1_000_000);
+  const numeric = dimension === "cash_micros" ? value / 1_000_000 : value;
+  return numeric.toLocaleString("zh-CN", { maximumFractionDigits: dimension === "cash_micros" ? 6 : 0 });
+}
+function scaledIntegerToInput(value: number): string {
+  const scaled = BigInt(value);
+  const whole = scaled / 1_000_000n;
+  const fraction = String(scaled % 1_000_000n).padStart(6, "0").replace(/0+$/u, "");
+  return fraction ? `${whole}.${fraction}` : String(whole);
+}
+function parseScaledInput(value: string, label: string): number {
+  const match = /^(\d+)(?:\.(\d{1,6}))?$/u.exec(value);
+  if (!match) throw new Error(`${label}须为非负数字，最多可有 6 位小数。`);
+  const fraction = (match[2] ?? "").padEnd(6, "0");
+  const scaled = BigInt(match[1]) * 1_000_000n + BigInt(fraction || "0");
+  if (scaled > BigInt(Number.MAX_SAFE_INTEGER)) throw new Error(`${label}超出可准确表示的范围。`);
+  return Number(scaled);
+}
+function inputValue(dimension: Dimension, value: number): string {
+  return dimension === "active_microseconds" || dimension === "cash_micros"
+    ? scaledIntegerToInput(value)
+    : String(value);
 }
 function periodText(start: string, end: string, lifetime: boolean): string {
-  return lifetime ? "全程累计（不按日/月重置）" : `${time(start)} 至 ${time(end)}`;
+  return lifetime ? "全程累计" : `${time(start)} 至 ${time(end)}`;
+}
+function timezoneText(value: string): string {
+  return value === "Asia/Shanghai" ? "北京时间" : value;
 }
 function requestAmounts(dimension: Request["dimensions"][number]): string {
   const values = `预占 ${amount(dimension.dimension, dimension.reserved)} · 确认 ${amount(dimension.dimension, dimension.confirmed)} · 估算 ${amount(dimension.dimension, dimension.estimated)} · 未知 ${amount(dimension.dimension, dimension.unknown)}`;
@@ -62,29 +115,29 @@ function saveReconciliation(request: Request, body: Reconcile | null) {
 
 function MeteringBoundary({ value }: { value: Metering | null | undefined }) {
   if (!value) return null;
-  return <section aria-label="本次计量起点" className="min-w-0 space-y-1 rounded-lg border border-primary/30 bg-primary/5 p-3 text-sm"><p className="font-medium">新账起点：{time(value.cutover_at)}（北京时间）</p><p>{value.note}。</p><p className="break-all text-xs text-muted-foreground">计量世代 {value.generation_id} · 各层同时约束同一消费，不相加；新执行批次不会重置用量。</p></section>;
+  return <section aria-label="资源记录起点" className="min-w-0 space-y-1 rounded-lg border border-primary/30 bg-primary/5 p-3 text-sm"><p className="font-medium">资源用量从 {time(value.cutover_at)}（北京时间）开始统计</p><p>这里只统计这个时间之后的用量，并非整个月的完整记录。</p><details className="text-xs text-muted-foreground"><summary className="min-h-11 cursor-pointer content-center">技术详情：记录范围</summary><p>{value.note}</p><p className="break-all">计量世代 {value.generation_id} · 各层同时约束同一次使用，不相加；新执行批次不会重置用量。</p></details></section>;
 }
 
 function ActivityTailRisk({ value }: { value: TailRisk | null | undefined }) {
   if (!value) return null;
   return <section aria-label="活动尾片风险决定" className="min-w-0 space-y-2 rounded-lg border border-warning/40 bg-warning/5 p-3 text-sm [overflow-wrap:anywhere]">
-    <p className="font-medium">已记录 {value.request_ids.length} 条精确活动尾片的受限风险接受</p>
-    <p>{value.actor} · {time(value.recorded_at)}（北京时间）</p>
+    <p className="font-medium">有 {value.request_ids.length} 条运行时间记录按人工确认的方案处理。</p>
     <p>{value.semantics}</p>
-    <details className="text-xs"><summary className="min-h-11 cursor-pointer content-center">决定理由、范围与精确请求</summary><div className="space-y-2"><p>{value.reason}</p><p>Task {value.task_id} · Revision {value.revision_id} · Run {value.budget_run_id}</p><ul>{value.request_ids.map((id) => <li key={id}>{id}</li>)}</ul>{value.corrections.map((item) => <p key={item.original_id}>输入修正：{item.original_id} → {item.request_id}；{item.reason}</p>)}<p>不可变收据 {value.event_key}</p></div></details>
+    <details className="text-xs"><summary className="min-h-11 cursor-pointer content-center">技术详情：查看这项决定</summary><div className="space-y-2"><p>{value.actor} · {time(value.recorded_at)}（北京时间）</p><p>{value.reason}</p><p>Task {value.task_id} · Revision {value.revision_id} · Run {value.budget_run_id}</p><ul>{value.request_ids.map((id) => <li key={id}>{id}</li>)}</ul>{value.corrections.map((item) => <p key={item.original_id}>输入修正：{item.original_id} → {item.request_id}；{item.reason}</p>)}<p>不可变收据 {value.event_key}</p></div></details>
   </section>;
 }
 
 export function CostDecisionPanel({ decision }: { decision: CostDecision | null | undefined }) {
   if (!decision) return null;
-  return <section aria-label="成本控制结果" className="min-w-0 space-y-3 rounded-lg border border-warning/40 bg-warning/5 p-3 text-sm" role="status">
+  return <section aria-label="资源使用检查结果" className="min-w-0 space-y-3 rounded-lg border border-warning/40 bg-warning/5 p-3 text-sm" role="status">
     <p className="font-medium">{costMessage(decision)}</p>
     {decision.evaluation_complete === false && <p>其余条件尚待核验；当前结果不代表其他账户或维度已经通过。</p>}
     {(decision.blockers ?? []).length > 0 && <ul className="space-y-3">{decision.blockers?.map((blocker, index) => <li key={`${blocker.account_id}-${blocker.dimension}-${index}`} className="min-w-0 space-y-1 border-t border-warning/20 pt-2">
-      <p className="font-medium">{blocker.dimension ? labelFor(blocker.dimension) : "执行条件"} · {blocker.reason_code}</p>
+      <p className="font-medium">{blocker.dimension ? `${labelFor(blocker.dimension)} · ` : ""}{REASON_LABELS[blocker.reason_code] ?? "当前条件需要处理"}</p>
       <p className="[overflow-wrap:anywhere]">{blocker.resolution}</p>
       {blocker.dimension && [blocker.required, blocker.available, blocker.shortfall].some((value) => value != null) && <p className="tabular-nums">所需 {amount(blocker.dimension, blocker.required)} · 可用 {amount(blocker.dimension, blocker.available)} · 缺口 {amount(blocker.dimension, blocker.shortfall)}</p>}
-      {(blocker.period_start || blocker.period_end) && <p className="text-xs text-muted-foreground">原周期：{time(blocker.period_start)} 至 {time(blocker.period_end)}</p>}
+      {(blocker.period_start || blocker.period_end) && <p className="text-xs text-muted-foreground">资源所属周期：{time(blocker.period_start)} 至 {time(blocker.period_end)}</p>}
+      <details className="text-xs text-muted-foreground"><summary className="min-h-11 cursor-pointer content-center">技术详情：原因编号</summary><code>{blocker.reason_code}</code></details>
       {blocker.account_id && <details className="text-xs text-muted-foreground"><summary className="min-h-11 cursor-pointer content-center">对应账户</summary><p className="break-all">{blocker.account_id}</p></details>}
     </li>)}</ul>}
     <ActivityTailRisk value={decision.activity_tail_risk} />
@@ -92,16 +145,29 @@ export function CostDecisionPanel({ decision }: { decision: CostDecision | null 
 }
 
 function AccountCard({ account, onAuthorize }: { account: Account; onAuthorize: () => void }) {
-  return <section className="min-w-0 space-y-2 rounded-lg border border-border p-3" aria-label={`${LEVELS[account.level]}成本账户`}>
-    <div className="flex flex-wrap items-center justify-between gap-2"><h4 className="text-sm font-medium">{LEVELS[account.level]}限制 · {account.cycle === "lifetime" ? "全程" : account.cycle === "month" ? "每月" : "每日"}</h4><Button type="button" variant="outline" onClick={onAuthorize}>申请资源增量</Button></div>
-    <p className="break-words text-xs text-muted-foreground">{periodText(account.period_start, account.period_end, account.cycle === "lifetime")} · {account.timezone}{account.currency && ` · 币种 ${account.currency}`}</p>
-    <div className="max-w-full overflow-x-auto rounded border border-border"><table className="w-full min-w-[690px] text-right text-xs tabular-nums"><caption className="sr-only">各维度的授权与用量；各账户同时约束同一消费，不相加。</caption><thead className="bg-muted/50"><tr>{["维度", "已授权", "已确认", "估算", "在途", "未知", "必要收尾", "普通可用"].map((label) => <th key={label} className="whitespace-nowrap px-2 py-2 font-medium first:text-left">{label}</th>)}</tr></thead><tbody>
-      {account.balances.map((balance) => <tr key={balance.dimension} className="border-t border-border"><th scope="row" className="px-2 py-2 text-left font-normal">{labelFor(balance.dimension)}</th><td className="px-2 py-2">{balance.allowance === null ? "未声明该维额度" : amount(balance.dimension, balance.allowance)}</td>{(["confirmed", "estimated", "inflight", "unknown", "protected"] as const).map((key) => <td key={key} className="px-2 py-2">{amount(balance.dimension, balance[key])}</td>)}<td className="px-2 py-2 font-medium">{!balance.protection_fresh ? "收尾保护待重算" : balance.allowance === null ? "未声明该维额度" : amount(balance.dimension, balance.available)}</td></tr>)}
-      {!account.balances.length && <tr><td colSpan={8} className="p-3 text-left text-muted-foreground">该账户尚未声明资源维度。</td></tr>}
-    </tbody></table></div>
-    <details className="text-xs"><summary className="min-h-11 cursor-pointer content-center">未知占用与待复核指标</summary><ul className="space-y-2 pb-2">{account.balances.map((balance) => <li key={balance.dimension} className="break-words border-t border-border pt-2"><p className="font-medium">{labelFor(balance.dimension)}</p><p className="tabular-nums">未知占授权 {percent(balance.unknown_ratio)} · 最久未知 {balance.oldest_unknown_seconds == null ? "未记录" : `${balance.oldest_unknown_seconds.toLocaleString("zh-CN")} 秒`} · 到期待复核 {balance.pending_review_count ?? 0} 项</p></li>)}</ul><p className="pb-2 text-muted-foreground">各维度分别计算；没有可计算的授权时比例显示未核验。复核到期仍保留未知占用。</p></details>
-    {(account.authorizations?.length ?? 0) > 0 && <details className="text-xs"><summary className="min-h-11 cursor-pointer content-center">最近 {account.authorizations?.length} 项授权记录</summary><ul className="space-y-2">{account.authorizations?.map((receipt) => <li key={receipt.authorization_id} className="space-y-1 border-t border-border pt-2"><p>{time(receipt.authorized_at)} · {receipt.actor}</p><p className="break-words">{receipt.reason}</p><p>{Object.entries(receipt.increments).map(([dimension, value]) => `${labelFor(dimension)} +${amount(dimension, value)}`).join("；")}</p></li>)}</ul></details>}
-    <details className="text-xs text-muted-foreground"><summary className="min-h-11 cursor-pointer content-center">账户标识与版本</summary><p className="break-all">{account.account_id} · 版本 {account.version}</p></details>
+  const balances = account.balances.filter((balance) => balance.allowance !== null || [balance.confirmed, balance.estimated, balance.inflight, balance.unknown, balance.protected].some((value) => value > 0));
+  return <section className="min-w-0 space-y-3 rounded-xl border border-border bg-background p-4" aria-label={`${LEVELS[account.level]}资源`}>
+    <div className="flex flex-wrap items-center justify-between gap-3"><div><h4 className="font-medium">{LEVELS[account.level]}</h4><p className="mt-1 text-sm text-muted-foreground">{account.cycle === "lifetime" ? "全程累计" : account.cycle === "month" ? "每月更新" : "每日更新"}{account.currency && ` · ${account.currency}`}</p></div><Button type="button" variant="outline" className="min-h-11" onClick={onAuthorize}>增加可用资源</Button></div>
+    <p className="break-words text-xs text-muted-foreground">{periodText(account.period_start, account.period_end, account.cycle === "lifetime")} · {timezoneText(account.timezone)}</p>
+    {balances.length > 0 ? <ul className="grid min-w-0 gap-3 sm:grid-cols-2">{balances.map((balance) => {
+      const used = [
+        { label: "已确认", value: balance.confirmed },
+        { label: "估算", value: balance.estimated },
+        { label: "处理中", value: balance.inflight },
+        { label: "待核对", value: balance.unknown },
+        { label: "为完成课程保留", value: balance.protected },
+      ].filter((item) => item.value > 0);
+      const available = !balance.protection_fresh ? "可用量正在更新" : balance.allowance === null ? "尚未设置上限" : balance.available === null ? "可用量待核对" : `还能用 ${amount(balance.dimension, balance.available)} / ${amount(balance.dimension, balance.allowance)}`;
+      return <li key={balance.dimension} className="min-w-0 space-y-2 rounded-lg border border-border bg-card p-3">
+        <div><h5 className="text-sm font-medium">{labelFor(balance.dimension)}</h5><p className="mt-1 font-semibold tabular-nums">{available}</p></div>
+        <p className="text-xs leading-relaxed text-muted-foreground">{used.length ? used.map((item) => `${item.label} ${amount(balance.dimension, item.value)}`).join(" · ") : "目前还没有用量记录。"}</p>
+        <details className="text-xs"><summary className="min-h-11 cursor-pointer content-center">查看完整用量</summary><dl className="grid grid-cols-2 gap-x-3 gap-y-2 pt-2 tabular-nums"><div><dt className="text-muted-foreground">已授权</dt><dd>{balance.allowance === null ? "未设置" : amount(balance.dimension, balance.allowance)}</dd></div><div><dt className="text-muted-foreground">已确认</dt><dd>{amount(balance.dimension, balance.confirmed)}</dd></div><div><dt className="text-muted-foreground">估算</dt><dd>{amount(balance.dimension, balance.estimated)}</dd></div><div><dt className="text-muted-foreground">处理中</dt><dd>{amount(balance.dimension, balance.inflight)}</dd></div><div><dt className="text-muted-foreground">待核对</dt><dd>{amount(balance.dimension, balance.unknown)}</dd></div><div><dt className="text-muted-foreground">为完成课程保留</dt><dd>{amount(balance.dimension, balance.protected)}</dd></div><div><dt className="text-muted-foreground">还能用</dt><dd>{balance.protection_fresh && balance.available !== null ? amount(balance.dimension, balance.available) : "待核对"}</dd></div><div><dt className="text-muted-foreground">待复核</dt><dd>{balance.pending_review_count ?? 0} 项</dd></div></dl></details>
+        {balance.unknown > 0 && <p className="text-xs text-warning">有用量待核对；{(balance.pending_review_count ?? 0) > 0 && `${balance.pending_review_count} 项已到期复核；`}最长等待 {balance.oldest_unknown_seconds == null ? "时间未记录" : formatDuration(balance.oldest_unknown_seconds)}。</p>}
+      </li>;
+    })}</ul> : <p className="rounded-lg bg-muted/40 p-3 text-sm text-muted-foreground">还没有设置资源上限。需要时可以增加模型请求次数或 AI 运行时间。</p>}
+    <details className="text-xs text-muted-foreground"><summary className="min-h-11 cursor-pointer content-center">技术详情：查看完整待核对指标</summary><p className="pb-2">各项资源分别计算。没有可计算的上限时，比例显示为“未核验”；待复核的用量仍会保留在占用中。</p><ul className="space-y-2 pb-2">{account.balances.map((balance) => <li key={balance.dimension} className="break-words border-t border-border pt-2"><p className="font-medium">{labelFor(balance.dimension)}</p><p className="tabular-nums">占上限 {percent(balance.unknown_ratio)} · 最久待核对 {balance.oldest_unknown_seconds == null ? "未记录" : formatDuration(balance.oldest_unknown_seconds)} · 待复核 {balance.pending_review_count ?? 0} 项</p></li>)}</ul></details>
+    {(account.authorizations?.length ?? 0) > 0 && <details className="text-xs"><summary className="min-h-11 cursor-pointer content-center">最近 {account.authorizations?.length} 次资源调整</summary><ul className="space-y-2">{account.authorizations?.map((receipt) => <li key={receipt.authorization_id} className="space-y-1 border-t border-border pt-2"><p>{time(receipt.authorized_at)} · {receipt.actor}</p><p className="break-words">{receipt.reason}</p><p>{Object.entries(receipt.increments).map(([dimension, value]) => `${labelFor(dimension)} +${amount(dimension, value)}`).join("；")}</p></li>)}</ul></details>}
+    <details className="text-xs text-muted-foreground"><summary className="min-h-11 cursor-pointer content-center">技术详情：账户编号与时区</summary><p className="break-all">{account.account_id} · 版本 {account.version} · 时区 {account.timezone}</p></details>
   </section>;
 }
 
@@ -128,11 +194,14 @@ function AuthorizationDialog({ account, onClose, onChanged }: { account: Account
         for (const { key, label } of DIMENSIONS) {
           const raw = inputs[key]?.trim();
           if (!raw) continue;
+          if (key === "active_microseconds" || key === "cash_micros") {
+            increments[key] = parseScaledInput(raw, label);
+            continue;
+          }
           if (!/^\d+$/.test(raw)) throw new Error(`${label}须为非负整数。`);
           const parsed = Number(raw);
-          const value = key === "active_microseconds" ? parsed * 1_000_000 : parsed;
-          if (!Number.isSafeInteger(parsed) || !Number.isSafeInteger(value)) throw new Error(`${label}超出可准确表示的范围。`);
-          increments[key] = value;
+          if (!Number.isSafeInteger(parsed)) throw new Error(`${label}超出可准确表示的范围。`);
+          increments[key] = parsed;
         }
         if (!Object.keys(increments).length) throw new Error("请至少填写一个资源维度；填写 0 表示明确声明零增量。");
         request = { idempotency_key: crypto.randomUUID(), expected_version: account.version, reason: reason.trim(), increments };
@@ -153,11 +222,12 @@ function AuthorizationDialog({ account, onClose, onChanged }: { account: Account
     <DialogHeader><DialogTitle>申请资源增量</DialogTitle><DialogDescription>只向所选{LEVELS[account.level]}账户追加明确数额。其他层限制仍须同时满足；提交不会创建执行批次或自动继续。现金授权本身不代表现金硬控已启用。</DialogDescription></DialogHeader>
     <p className="break-words text-xs text-muted-foreground">{periodText(account.period_start, account.period_end, account.cycle === "lifetime")} · 账户版本 {account.version}</p>
     {pending && <p role="status" className="text-sm">原提交的请求身份与完整内容已保留。结果未核对前，仅可重放原提交。</p>}
-    <div className="grid gap-3 sm:grid-cols-2">{DIMENSIONS.map(({ key, label }) => <label htmlFor={`${prefix}-${key}`} key={key} className="space-y-1 text-sm"><span>{label}{key === "cash_micros" && account.currency ? ` · ${account.currency}` : ""}</span><Input id={`${prefix}-${key}`} inputMode="numeric" value={pending ? pending.increments[key] == null ? "" : String(key === "active_microseconds" ? pending.increments[key] / 1_000_000 : pending.increments[key]) : inputs[key] ?? ""} disabled={busy || Boolean(pending)} onChange={(event) => { setInputs((old) => ({ ...old, [key]: event.target.value })); setConfirmed(false); }} placeholder="不声明该维可留空，0 为显式零值" /></label>)}</div>
+    <div className="grid gap-3 sm:grid-cols-2">{DIMENSIONS.map(({ key, label }) => <label htmlFor={`${prefix}-${key}`} key={key} className="space-y-1 text-sm"><span>{key === "active_microseconds" ? `${label}（秒）` : key === "cash_micros" ? `${label}${account.currency ? `（${account.currency}）` : ""}` : label}</span><Input id={`${prefix}-${key}`} inputMode={key === "active_microseconds" || key === "cash_micros" ? "decimal" : "numeric"} value={pending ? pending.increments[key] == null ? "" : inputValue(key, pending.increments[key]) : inputs[key] ?? ""} disabled={busy || Boolean(pending)} onChange={(event) => { setInputs((old) => ({ ...old, [key]: event.target.value })); setConfirmed(false); }} placeholder={key === "cash_micros" ? "按币种填写，最多 6 位小数" : "不声明该维可留空，0 为显式零值"} /></label>)}</div>
+    <p className="text-xs text-muted-foreground">运行时间按秒填写。费用按所选账户币种填写，例如 CNY 账户可填 12.50；最多支持 6 位小数。</p>
     <label htmlFor={`${prefix}-reason`} className="space-y-1 text-sm"><span>追加理由</span><Textarea id={`${prefix}-reason`} value={pending?.reason ?? reason} maxLength={4000} disabled={busy || Boolean(pending)} onChange={(event) => { setReason(event.target.value); setConfirmed(false); }} /></label>
     {!pending && <label className="flex min-h-11 items-start gap-3 text-sm leading-6"><input className="mt-1 size-5 accent-primary" type="checkbox" checked={confirmed} onChange={(event) => setConfirmed(event.target.checked)} /><span>我明确授权本账户以上资源增量，保留本计量世代用量与未知占用。</span></label>}
     {notice && <p role="status" className="text-sm text-primary">{notice}</p>}{error && <p role="alert" className="text-sm text-destructive">{error}</p>}<CostDecisionPanel decision={decision} />
-    {conflict && pending && <Button type="button" variant="outline" disabled={busy} onClick={() => { setInputs(Object.fromEntries(Object.entries(pending.increments).map(([key, value]) => [key, String(key === "active_microseconds" ? value / 1_000_000 : value)]))); setReason(pending.reason); pendingSave(storageKey, null); setPending(null); setConflict(false); setConfirmed(false); onChanged(); }}>保留输入，按最新账户重新准备</Button>}
+    {conflict && pending && <Button type="button" variant="outline" disabled={busy} onClick={() => { setInputs(Object.fromEntries(Object.entries(pending.increments).map(([key, value]) => [key, inputValue(key as Dimension, value)]))); setReason(pending.reason); pendingSave(storageKey, null); setPending(null); setConflict(false); setConfirmed(false); onChanged(); }}>保留输入，按最新账户重新准备</Button>}
     <DialogFooter><Button type="button" variant="outline" disabled={busy} onClick={onClose}>关闭</Button><Button type="button" disabled={busy || (!pending && (!confirmed || !reason.trim()))} onClick={() => void submit()}>{busy ? "正在提交…" : pending ? "核对并重放原提交" : "确认追加所填增量"}</Button></DialogFooter>
   </DialogContent></Dialog>;
 }
@@ -319,7 +389,9 @@ function ScopeSetup({ scopeKey, view, onChanged }: { scopeKey: string; view: Sco
 }
 
 export function CostStatusPanel() {
-  const [open, setOpen] = useState(false);
+  const location = useLocation();
+  const panelRef = useRef<HTMLDetailsElement>(null);
+  const [open, setOpen] = useState(() => location.pathname === "/studio" && location.hash === "#studio-cost-status");
   const [history, setHistory] = useState(false);
   const [view, setView] = useState<Status | null>(null);
   const [selectedAccount, setSelectedAccount] = useState<string | null>(null);
@@ -332,12 +404,23 @@ export function CostStatusPanel() {
     finally { if (!signal?.aborted) setLoading(false); }
   }, [history]);
   useEffect(() => { if (!open) return; const controller = new AbortController(); void load(controller.signal); return () => controller.abort(); }, [open, load]);
+  useEffect(() => {
+    if (location.pathname !== "/studio" || location.hash !== "#studio-cost-status") return;
+    const frame = requestAnimationFrame(() => {
+      const panel = panelRef.current;
+      if (!panel) return;
+      panel.open = true;
+      panel.scrollIntoView({ block: "start", behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth" });
+      panel.querySelector("summary")?.focus({ preventScroll: true });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [location.hash, location.key, location.pathname]);
   const account = view?.accounts.find((item) => item.account_id === selectedAccount);
-  return <details className="min-w-0 rounded-xl border border-border bg-card px-4" open={open} onToggle={(event) => setOpen(event.currentTarget.open)}><summary className="min-h-11 cursor-pointer content-center text-sm font-medium">资源账户与成本控制</summary><div className="space-y-3 pb-4">
-    <p className="text-sm text-muted-foreground">部署、用户与任务或会话限制同时生效。以下账户独立约束同一消费，余额不能相加。</p>
+  return <details id="studio-cost-status" ref={panelRef} className="scroll-mt-4 min-w-0 rounded-xl border border-border bg-card px-4" open={open} onToggle={(event) => setOpen(event.currentTarget.open)}><summary className="min-h-11 cursor-pointer py-3 text-sm"><span className="flex items-center gap-2 font-medium"><WalletCards size={18} aria-hidden="true" />AI 可用资源</span><span className="mt-1 block pl-[26px] text-muted-foreground">查看各层账户的额度、已用和待核对用量</span></summary><div className="space-y-3 border-t border-border pb-4 pt-3">
+    <p className="text-sm text-muted-foreground">整套服务、你的账户和本次课程或对话可能各有上限；每一层都要满足，额度不能合在一起计算。</p>
     <div className="flex flex-wrap items-center gap-3"><label className="flex min-h-11 items-center gap-2 text-sm"><input type="checkbox" className="size-5 accent-primary" checked={history} onChange={(event) => setHistory(event.target.checked)} />包含历史周期</label><Button type="button" variant="ghost" disabled={loading} onClick={() => void load()}>{loading ? "正在读取…" : "刷新账户"}</Button></div>
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
-    {view && <><MeteringBoundary value={view.metering} /><p className="text-sm">{view.cash_status}</p><p className="text-xs text-muted-foreground">{view.coverage} · 已启用 {view.enabled_scopes} 个任务或会话范围</p><AccountList accounts={view.accounts} onAuthorize={setSelectedAccount} /><p className="text-xs text-muted-foreground">{view.evidence_adapters?.length ? `可核查外部证据通道：${view.evidence_adapters.join("、")}。核账仅接受服务端已验证的同请求证据。` : "当前没有可用的外部证据核查通道；仅可引用服务端已有的已验证证据，填写说明不会降低未知占用。"}</p><MonitoringPanel view={view.monitoring} /></>}
+    {view && <><MeteringBoundary value={view.metering} /><p className="text-sm">{view.cash_status}</p><p className="text-xs text-muted-foreground">已有 {view.enabled_scopes} 个任务或对话启用资源管理</p><details className="text-xs text-muted-foreground"><summary className="min-h-11 cursor-pointer content-center">技术详情：资源管理范围</summary><p>{view.coverage}</p></details><AccountList accounts={view.accounts} onAuthorize={setSelectedAccount} /><p className="text-xs text-muted-foreground">{view.evidence_adapters?.length ? `可核查外部证据通道：${view.evidence_adapters.join("、")}。核账仅接受服务端已验证的同请求证据。` : "当前没有可用的外部证据核查通道；仅可引用服务端已有的已验证证据，填写说明不会降低未知占用。"}</p><MonitoringPanel view={view.monitoring} /></>}
     {!view && loading && <p role="status" className="text-sm text-muted-foreground">正在读取已配置账户…</p>}
   </div>{account && <AuthorizationDialog key={account.account_id} account={account} onClose={() => setSelectedAccount(null)} onChanged={() => void load()} />}</details>;
 }

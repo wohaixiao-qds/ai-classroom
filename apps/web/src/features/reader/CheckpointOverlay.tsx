@@ -133,13 +133,21 @@ export function CheckpointOverlay({
         onPointerDownOutside={(event) => { if (busy) event.preventDefault(); }}
       >
         <DialogHeader className="mb-5 text-left">
-          <DialogTitle className="reader-checkpoint-dialog-heading"><MessageSquareText size={22} aria-hidden="true" />复述检查点</DialogTitle>
-          <DialogDescription className="font-sans text-[13px] leading-[1.9]">用自己的话说明要点。你的回答草稿会自动保存。</DialogDescription>
+          <DialogTitle className="reader-checkpoint-dialog-heading"><MessageSquareText size={22} aria-hidden="true" />说说你学到了什么</DialogTitle>
+          <DialogDescription className="font-sans text-sm leading-[1.9]">用自己的话回想一遍，能帮你发现还没掌握的地方。草稿会自动保存，可以随时回来继续。</DialogDescription>
         </DialogHeader>
         <h3 className="reader-checkpoint-dialog-question">{question}</h3>
-        {hint && <p className="mb-6 text-sm text-muted-foreground">提示: {hint}</p>}
+        {hint && <p className="mb-6 text-sm text-muted-foreground">可以这样想：{hint}</p>}
 
-        {error && <p role="alert" className="mb-3 text-sm text-destructive">{error}；本轮未生成批改结果，不计成绩。</p>}
+        {error && (
+          <div role="alert" className="mb-3 space-y-2 text-sm text-destructive">
+            <p>这次没有收到批改结果，暂时还不能判断掌握情况。请稍后重试；本次不会计入结果。</p>
+            <details className="text-muted-foreground">
+              <summary className="min-h-11 cursor-pointer py-2">查看处理详情</summary>
+              <p className="break-words">{error}</p>
+            </details>
+          </div>
+        )}
         <CostDecisionPanel decision={decision} />
         <CostScopePanel scopeKey={scopeKey} />
         {!result ? (
@@ -156,31 +164,31 @@ export function CheckpointOverlay({
                 }
               }}
               rows={4}
-              placeholder="用你自己的话写下来——说清才算学会"
+              placeholder="如果要讲给朋友听，你会怎么解释？"
               className="mb-4 min-h-36 text-base leading-[1.9]"
             />
             {onAskTutor && (
               <div className="mb-3 flex justify-end">
                 <Button variant="secondary" size="sm" disabled={busy || Boolean(pending)} onClick={() => askTutor("未提交")}>
-                  没懂,问 AI 老师
+                  还不太懂，问 AI 老师
                 </Button>
               </div>
             )}
-            {pending && <div className="mb-3 space-y-2 text-sm text-muted-foreground"><p>原回答、请求身份与提交条件已保存；结果未核对前，只重放原请求。</p>{isTerminalCostDecision(decision) && <Button variant="outline" disabled={busy} onClick={() => { finishCostPending(pendingKey); setPending(null); setDecision(null); setError(""); }}>结束原请求，准备再次作答</Button>}</div>}
+            {pending && <div className="mb-3 space-y-2 text-sm text-muted-foreground"><p>上次提交还没有确认结果。先核对它是否已完成，避免重复记录。</p>{isTerminalCostDecision(decision) && <Button variant="outline" disabled={busy} onClick={() => { finishCostPending(pendingKey); setPending(null); setDecision(null); setError(""); }}>停止确认，重新作答</Button>}</div>}
             <div className="flex flex-wrap justify-end gap-2">
               {onClose && (
                 <Button variant="ghost" disabled={busy} onClick={onClose}>
-                  先不复述
+                  稍后再回答
                 </Button>
               )}
               <Button onClick={() => void submit()} disabled={busy || (!pending && !answer.trim())}>
                 {busy ? (
                   <>
                     <LoaderCircle size={14} className="animate-spin" />
-                    批改中 · {waited}s
+                    AI 老师正在看你的回答 · {waited}s
                   </>
                 ) : (
-                  pending ? "核对并重放原批改" : "提交批改"
+                  pending ? "查看上次批改结果" : "检查我的回答"
                 )}
               </Button>
             </div>
@@ -226,19 +234,19 @@ export function CheckpointOverlay({
                     size={13}
                     className={cn("transition-transform", compareOpen && "rotate-180")}
                   />
-                  复述对照{compareOpen ? "" : "（已折叠）"}
+                  对照我的回答和参考说法{compareOpen ? "" : "（已收起）"}
                 </button>
                 <Collapse open={compareOpen} className="mt-2">
                   <div className="grid gap-2 sm:grid-cols-2">
                     <div className="rounded-[10px] border border-border bg-background p-3">
-                      <p className="mb-2 text-[13px] font-medium text-muted-foreground">你的复述</p>
+                      <p className="mb-2 text-[13px] font-medium text-muted-foreground">我的回答</p>
                       <p className="text-base leading-[1.9] whitespace-pre-wrap break-words">
                         {answer}
                       </p>
                     </div>
                     <div className="rounded-[10px] border border-[color:color-mix(in_srgb,var(--accent)_30%,transparent)] bg-[color:var(--accent-soft)] p-3">
                       <p className="mb-2 flex items-center gap-1 text-[13px] font-medium text-primary">
-                        <CheckCircle2 size={14} aria-hidden="true" /> 参考表述
+                        <CheckCircle2 size={14} aria-hidden="true" /> 一种参考说法
                       </p>
                       <span className="chat-md block text-base leading-[1.9]">
                         {/* grader 偶尔把「🎯精准版:」标签抄进字段,UI 已有标签,剥掉防重复 */}
@@ -254,7 +262,7 @@ export function CheckpointOverlay({
             <div className="flex flex-wrap justify-end gap-2">
               {!passed && onAskTutor && (
                 <Button variant="secondary" size="sm" onClick={() => askTutor(result.verdict, result.gaps)}>
-                  没懂,问 AI 老师
+                  还不太懂，问 AI 老师
                 </Button>
               )}
               {!passed && (
@@ -264,7 +272,7 @@ export function CheckpointOverlay({
                     setResult(null);
                   }}
                 >
-                  <RotateCw size={15} aria-hidden="true" />重新复述
+                  <RotateCw size={15} aria-hidden="true" />再试一次
                 </Button>
               )}
               <Button
@@ -284,12 +292,12 @@ export function CheckpointOverlay({
                 }}
                 disabled={!passed}
               >
-                通过后继续 <ArrowRight size={15} aria-hidden="true" />
+                继续学习 <ArrowRight size={15} aria-hidden="true" />
               </Button>
             </div>
             {!passed && (
               <p className="mt-4 text-[13px] leading-[1.9] text-muted-foreground">
-                70 分及格;没懂就问 AI 老师——学过一轮后再复述,核心说清即过。
+                达到 70 分，这次回答就算通过。重点是用自己的话讲清要点；没听懂的话，可以先问老师，再试一次。
               </p>
             )}
           </>

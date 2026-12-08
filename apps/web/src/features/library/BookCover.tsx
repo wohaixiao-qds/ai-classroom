@@ -12,7 +12,7 @@ export function BookCover({ title, domain, parts, lessons, compact = false }: {
   for (let i = 0; i < title.length; i++) hash = (hash * 31 + title.charCodeAt(i)) >>> 0;
   return (
     <div className={cn("library-cover", `library-cover--${hash % 3}`, compact && "library-cover--compact")} aria-hidden="true">
-      <span className="library-cover__domain">{domain || "课程文册"}</span>
+      <span className="library-cover__domain">{domain || "学习主题"}</span>
       <strong>{title}</strong>
       <span className="library-cover__motif"><i /><i /><i /><i /><b /></span>
       <span className="library-cover__count">{parts} 篇 · {lessons} 课</span>

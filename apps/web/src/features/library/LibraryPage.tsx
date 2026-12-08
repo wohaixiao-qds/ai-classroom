@@ -64,20 +64,20 @@ function DueReviewPanel({ due }: { due: ReviewDue }) {
   const focused = active?.id === "reviews";
 
   return (
-    <FocusRegion id="reviews" label="到期复习" summary={`共 ${due.items.length} 项到期`}>
+    <FocusRegion id="reviews" label="今日复习" summary={`${due.items.length} 项内容等你复习`}>
       <article className="library-surface library-review">
-        <div className="library-review__heading"><h2><RotateCcw size={17} aria-hidden="true" />到期复习</h2><Badge variant="warning">{due.items.length} 项到期</Badge></div>
-        <p>先试着回忆，再对照答案。复习记录将继续进入间隔排期。</p>
+        <div className="library-review__heading"><h2><RotateCcw size={17} aria-hidden="true" />今日复习</h2><Badge variant="warning">{due.items.length} 项待复习</Badge></div>
+        <p>先试着回想，再对照答案。记不牢的内容之后还会再出现。</p>
         <div className="library-actions">
           <Button variant="outline" asChild><Link to={`/read/${due.items[0].course_id}?section=${due.items[0].page_no}`} viewTransition>开始复习<ArrowRight size={16} aria-hidden="true" /></Link></Button>
-          <Button variant="ghost" hidden={focused} onClick={(event) => enter("reviews", "到期复习", event.currentTarget)}>查看全部 {due.items.length} 项<ArrowUpRight size={15} aria-hidden="true" /></Button>
+          <Button variant="ghost" hidden={focused} onClick={(event) => enter("reviews", "今日复习", event.currentTarget)}>查看全部<ArrowUpRight size={15} aria-hidden="true" /></Button>
         </div>
         <div className="library-review__items" hidden={!focused}>
           <ul>
             {due.items.map((r) => (
               <li key={`${r.course_id}/${r.page_id}`}>
                 <Link to={`/read/${r.course_id}?section=${r.page_no}`} viewTransition>
-                  <span><strong>{r.page_title}</strong><small>{r.course_title}{r.overdue_days > 0 && ` · 逾期 ${r.overdue_days} 天`}</small></span>
+                  <span><strong>{r.page_title}</strong><small>{r.course_title}{r.overdue_days > 0 && ` · 晚了 ${r.overdue_days} 天`}</small></span>
                   <Badge variant={r.mastery >= 0.9 ? "success" : "warning"}>{Math.round(r.mastery * 100)}%</Badge>
                 </Link>
                 {r.gaps.length > 0 && <p>上次漏了：{r.gaps.join("；")}</p>}
@@ -179,7 +179,7 @@ export function LibraryPage() {
       <header className="workspace-header library-page-header">
         <div className="workspace-heading">
           <h1 className="workspace-title">学习</h1>
-          <p className="workspace-description">回到正在读的内容，也给到期的知识留一点时间。</p>
+          <p className="workspace-description">接着上次的进度学，也花点时间复习快要忘记的内容。</p>
         </div>
         <Button asChild><Link to="/studio"><Plus size={17} aria-hidden="true" />创建学习计划</Link></Button>
       </header>
@@ -193,9 +193,9 @@ export function LibraryPage() {
               <FocusRegion id="resume" label="继续阅读" summary={`${c.title} · 第 ${(c.prog!.sec ?? 0) + 1} 节`}>
               <article className="library-surface library-resume">
                 <div className="library-resume__copy">
-                  <div className="library-section-label"><Bookmark size={16} aria-hidden="true" /><h2>继续阅读</h2>{continuing.length > 1 && <span className="text-muted-foreground">· {continuing.length} 门进行中</span>}</div>
+                  <div className="library-section-label"><Bookmark size={16} aria-hidden="true" /><h2>继续阅读</h2>{continuing.length > 1 && <span className="text-muted-foreground">· {continuing.length} 门正在学习</span>}</div>
                   <h3>{c.title}</h3>
-                  <p>上次读到第 {(c.prog!.sec ?? 0) + 1} 节。阅读位置已保存，可以接着读，也可以回看课程目录。</p>
+                  <p>从上次读到的第 {(c.prog!.sec ?? 0) + 1} 节接着学，也可以回到课程目录换一门课。</p>
                   <div className="library-actions">
                     <Button asChild><Link to={`/read/${c.id}?section=${(c.prog!.sec ?? 0) + 1}`} viewTransition>继续阅读<ArrowRight size={16} aria-hidden="true" /></Link></Button>
                     <Button variant="ghost" asChild><Link to={`/courses/${c.id}`}>课程详情</Link></Button>
@@ -204,8 +204,8 @@ export function LibraryPage() {
                 <div className="library-resume__position">
                   <span className="library-reading-mark"><BookOpen size={25} aria-hidden="true" /></span>
                   <strong>第 {(c.prog!.sec ?? 0) + 1} 节</strong>
-                  <span>上次阅读位置</span>
-                  <span className="library-position-note">断点自动保存</span>
+                  <span>上次读到这里</span>
+                  <span className="library-position-note">已为你记住进度</span>
                 </div>
               </article>
               </FocusRegion>
@@ -217,12 +217,12 @@ export function LibraryPage() {
 
       <FocusRegion id="bookshelf" label="我的书架" summary={`${books.length} 本书`}>
       <section aria-labelledby="bookshelf-title">
-        <div className="library-section-heading"><div><h2 id="bookshelf-title">我的书架 <span>{books.length} 本</span></h2><p>课程按书组织；课件生成与学习完成分别记录。</p></div></div>
+        <div className="library-section-heading"><div><h2 id="bookshelf-title">我的书架 <span>{books.length} 本</span></h2><p>选一本接着学，或打开目录挑一节开始。</p></div></div>
         {books.length === 0 ? (
           <div className="library-empty">
             <BookOpen size={28} aria-hidden="true" />
-            <h3>书架还没有课程</h3><p>在生成中心聊清学习目标，形成第一份课程计划后，就可以在这里查看。</p>
-            <Button asChild><Link to="/studio">去生成中心<ArrowRight size={16} aria-hidden="true" /></Link></Button>
+            <h3>你的书架还空着</h3><p>告诉我们你想学什么，我们会为你整理成一份学习计划。</p>
+            <Button asChild><Link to="/studio">创建学习计划<ArrowRight size={16} aria-hidden="true" /></Link></Button>
           </div>
         ) : (
           <div className="library-books">
@@ -254,22 +254,25 @@ export function LibraryPage() {
                     <div className="library-book__intro">
                       <Badge variant={busy ? "warning" : allDone || done > 0 ? "success" : "secondary"}>
                         {busy && <LoaderCircle size={12} className="animate-spin" aria-hidden="true" />}
-                        {busy ? "备课中" : allDone ? "已学完" : done > 0 ? "学习中" : "待开始"}
+                        {busy ? "正在准备课程" : allDone ? "已学完" : done > 0 ? "学习中" : "待开始"}
                       </Badge>
                       <h3><Link to={`/books/${encodeURIComponent(b.topic)}`} viewTransition>{b.topic}<ArrowUpRight size={17} aria-hidden="true" /></Link></h3>
-                      <p className="library-book__description">{b.domain || "系统课程"} · {partList.length} 篇内容，按学习顺序逐课展开。</p>
+                      <p className="library-book__description">{b.domain ? `${b.domain} · ` : "围绕这个主题，"}{partList.length} 篇内容，共 {b.courses.length} 节课。</p>
                     </div>
                   </div>
                   <div className="library-book__body">
-                    <dl className="library-book__numbers"><div><dt>目录</dt><dd>{partList.length} 篇 {b.courses.length} 课</dd></div><div><dt>已出</dt><dd>{fileCount} <small>/ {b.courses.length}</small></dd></div><div><dt>已学</dt><dd>{done} <small>/ {b.courses.length}</small></dd></div></dl>
+                    <dl className="library-book__numbers"><div><dt>课程</dt><dd>{b.courses.length} 节</dd></div><div><dt>已准备</dt><dd>{fileCount} <small>/ {b.courses.length} 节</small></dd></div><div><dt>已完成</dt><dd>{done} <small>/ {b.courses.length} 节</small></dd></div></dl>
                     <div className="library-part-progress" aria-label={`已学 ${done} / ${b.courses.length} 课`}>
                       {partList.map((seg, index) => <span key={`${seg.name}-${index}`} title={`${seg.name} · 已学 ${seg.done}/${seg.total}`}><i style={{ width: `${seg.total ? Math.round((100 * seg.done) / seg.total) : 0}%` }} /></span>)}
                     </div>
-                    <div className="library-book__progress-label"><span>分篇学习进度</span><span>{done > 0 && b.courses.length ? `${Math.round((100 * done) / b.courses.length)}%` : "尚未开始"}</span></div>
+                    <div className="library-book__progress-label"><span>学习进度</span><span>{done > 0 && b.courses.length ? `${Math.round((100 * done) / b.courses.length)}%` : "还没开始"}</span></div>
                   </div>
                   <footer className="library-book__footer">
-                    <p>{allDone ? <><CircleCheck size={14} aria-hidden="true" />全书已学完</> : cursor ? <>下一课 · {cursor.title}</> : fileCount === 0 ? "目录已规划 · 尚未生成课件" : "打开目录查看课件"}</p>
-                    <Button variant="ghost" asChild><Link to={cursorFile ? `/read/${cursorFile}` : `/books/${encodeURIComponent(b.topic)}`} viewTransition>{cursorFile ? "继续读" : "查看目录"}<ArrowRight size={15} aria-hidden="true" /></Link></Button>
+                    <p>{allDone ? <><CircleCheck size={14} aria-hidden="true" />这本书已经学完</> : cursor ? <><span>接下来学</span><strong>{cursor.title}</strong></> : fileCount === 0 ? "先打开目录，挑一节准备学习。" : "打开目录，看看还有哪些课程。"}</p>
+                    <div className="library-book__actions">
+                      <Button asChild><Link to={cursorFile ? `/read/${cursorFile}` : `/books/${encodeURIComponent(b.topic)}`} viewTransition>{cursorFile ? "继续学习" : allDone ? "回顾课程" : "打开课程目录"}<ArrowRight size={15} aria-hidden="true" /></Link></Button>
+                      {cursorFile && <Button variant="ghost" asChild><Link to={`/books/${encodeURIComponent(b.topic)}`} viewTransition>课程目录</Link></Button>}
+                    </div>
                   </footer>
                 </article>
               );
@@ -277,7 +280,7 @@ export function LibraryPage() {
           </div>
         )}
       </section>
-      {books.length > 0 && <p className="library-footnote"><CircleCheck size={17} aria-hidden="true" />阅读位置会自动保存。课程完成以学习记录和检查点结果为准，打开课件不会自动标记为学会。</p>}
+      {books.length > 0 && <p className="library-footnote"><CircleCheck size={17} aria-hidden="true" />读到哪里会自动记住；完成课程后，进度会在这里更新。</p>}
       </FocusRegion>
       </FocusWorkspace>
     </div>
@@ -517,7 +520,7 @@ function CourseDetail({ courseId }: { courseId: string }) {
     ? `学完解锁(还差:${[
         !prog?.done ? "播放到最后一页" : "",
         prog && prog.checkpoints_passed < prog.checkpoints_total
-          ? `检查点 ${prog.checkpoints_passed}/${prog.checkpoints_total}`
+          ? `复述练习 ${prog.checkpoints_passed}/${prog.checkpoints_total}`
           : "",
       ]
         .filter(Boolean)
@@ -558,7 +561,7 @@ function CourseDetail({ courseId }: { courseId: string }) {
         <span aria-current="page">课程详情</span>
       </nav>
       <header className="workspace-header library-page-header">
-        <div className="workspace-heading"><h1 className="workspace-title">{course.title}</h1><p className="workspace-description">{course.scenario} · {isV2(course) ? `${units.length} 节内容` : `${units.length} 页 · ${sumSentences(course)} 句`} · {cps.length} 个检查点{neighbors && ` · 书内第 ${stepIdx + 1} / ${neighbors.total} 课`}</p></div>
+        <div className="workspace-heading"><h1 className="workspace-title">{course.title}</h1><p className="workspace-description">{course.scenario} · {isV2(course) ? `${units.length} 节内容` : `${units.length} 页 · ${sumSentences(course)} 句`} · {cps.length} 个复述练习{neighbors && ` · 书内第 ${stepIdx + 1} / ${neighbors.total} 课`}</p></div>
         <div className="library-actions">
           <Button variant="outline" onClick={openDraft} disabled={!prog?.ready || draftBusy} title={sinkTip}><SquarePen size={16} aria-hidden="true" />生成笔记草稿</Button>
           <Button asChild><Link to={`/read/${course.id}`} viewTransition><BookOpen size={17} aria-hidden="true" />阅读课程</Link></Button>
@@ -566,8 +569,8 @@ function CourseDetail({ courseId }: { courseId: string }) {
       </header>
 
       {prog && <section className="library-surface course-completion" aria-label="本课学习进度">
-        <div className="course-completion__status">{prog.ready ? <CircleCheck size={25} aria-hidden="true" /> : <BookOpen size={25} aria-hidden="true" />}<div><h2>{prog.ready ? "本课学习已完成" : "继续完成本课学习"}</h2><p>{prog.ready ? "阅读已打卡，检查点已通过，可以生成笔记草稿。" : `${prog.done ? "阅读已打卡" : "阅读尚未打卡"}；${prog.checkpoints_total > 0 ? `检查点已通过 ${prog.checkpoints_passed} / ${prog.checkpoints_total} 个` : "本课没有复述检查点"}。`}</p></div></div>
-        <div className="course-completion__numbers"><span><strong>{units.length}</strong>{isV2(course) ? "节内容" : "页内容"}</span><span><strong>{prog.checkpoints_passed} / {prog.checkpoints_total}</strong>检查点</span>{neighbors && neighbors.fileCount > 1 && <span><strong>{neighbors.fileCount}</strong>片关联课件</span>}</div>
+        <div className="course-completion__status">{prog.ready ? <CircleCheck size={25} aria-hidden="true" /> : <BookOpen size={25} aria-hidden="true" />}<div><h2>{prog.ready ? "本课学习已完成" : "继续完成本课学习"}</h2><p>{prog.ready ? "阅读已打卡，复述练习已完成，可以生成笔记草稿。" : `${prog.done ? "阅读已打卡" : "阅读尚未打卡"}；${prog.checkpoints_total > 0 ? `已完成 ${prog.checkpoints_passed} / ${prog.checkpoints_total} 个复述练习` : "本课没有复述练习"}。`}</p></div></div>
+        <div className="course-completion__numbers"><span><strong>{units.length}</strong>{isV2(course) ? "节内容" : "页内容"}</span><span><strong>{prog.checkpoints_passed} / {prog.checkpoints_total}</strong>复述练习</span>{neighbors && neighbors.fileCount > 1 && <span><strong>{neighbors.fileCount}</strong>片关联课件</span>}</div>
       </section>}
 
       <FocusWorkspace key={course.id} className="course-focus" overviewLabel="返回课程概览">
@@ -575,7 +578,7 @@ function CourseDetail({ courseId }: { courseId: string }) {
         <div className="course-main">
           {neighbors?.goal && <CourseFocusSection id="goals" title="学习目标" summary={neighbors.fileCount > 1 ? `${neighbors.fileCount} 片课件共同覆盖` : "本课学习要求"} preview={neighbors.goal}><div className="course-learning-goal"><Check size={18} aria-hidden="true" /><p>{neighbors.goal}</p></div>{neighbors.why && <p className="course-goal-reason">学习动机：{neighbors.why}</p>}{neighbors.fileCount > 1 && <p className="course-goal-reason">这是所在大纲课的整体目标，由 {neighbors.fileCount} 片互补课件共同覆盖。</p>}</CourseFocusSection>}
 
-          <CourseFocusSection id="outline" title="本课目录" summary={`${units.length} ${isV2(course) ? "节" : "页"} · ${cps.length} 个检查点`} preview={units.slice(0, 3).map((unit) => unit.title).join("、") + (units.length > 3 ? "等" : "")}>
+          <CourseFocusSection id="outline" title="本课目录" summary={`${units.length} ${isV2(course) ? "节" : "页"} · ${cps.length} 个复述练习`} preview={units.slice(0, 3).map((unit) => unit.title).join("、") + (units.length > 3 ? "等" : "")}>
             <ol className="library-surface course-units">{units.map((u, i) => <li key={u.id}>
               <span className="course-unit-number">{String(i + 1).padStart(2, "0")}</span><span className="course-unit-kind" aria-hidden="true">{u.kind ? <KindIcon kind={u.kind} /> : <BookOpen size={17} />}</span>
               <div className="course-unit-name"><h3>{u.title}</h3>{u.sentences > 0 && <span>{u.sentences} 句</span>}</div>
@@ -584,7 +587,7 @@ function CourseDetail({ courseId }: { courseId: string }) {
             </li>)}</ol>
           </CourseFocusSection>
 
-          {(course.meta.depends_on?.length ?? 0) > 0 && <CourseFocusSection id="prerequisites" title="建议先学" summary={`${course.meta.depends_on!.length} 门先修课程`} preview={course.meta.depends_on!.slice(0, 3).map((dependency) => depTitles[dependency.id] ?? dependency.id).join("、") + (course.meta.depends_on!.length > 3 ? "等" : "")}><ul className="course-prerequisites">{course.meta.depends_on!.map((d) => <li key={d.id}><span className="course-prerequisite-icon"><Route size={20} aria-hidden="true" /></span><div><h3><Link to={`/courses/${d.id}`}>{depTitles[d.id] ?? d.id}</Link></h3>{d.reason && <p>{d.reason}</p>}</div><Link to={`/courses/${d.id}`} aria-label={`查看先修课程 ${depTitles[d.id] ?? d.id}`}><ArrowUpRight size={17} aria-hidden="true" /></Link></li>)}</ul></CourseFocusSection>}
+          {(course.meta.depends_on?.length ?? 0) > 0 && <CourseFocusSection id="prerequisites" title="建议先学" summary={`建议先学 ${course.meta.depends_on!.length} 门课`} preview={course.meta.depends_on!.slice(0, 3).map((dependency) => depTitles[dependency.id] ?? dependency.id).join("、") + (course.meta.depends_on!.length > 3 ? "等" : "")}><p className="library-detail-note">这些课程是推荐的基础内容；系统还没有核对你是否熟悉。想补基础时，可以打开下面的课程先学。</p><ul className="course-prerequisites">{course.meta.depends_on!.map((d) => <li key={d.id}><span className="course-prerequisite-icon"><Route size={20} aria-hidden="true" /></span><div><h3><Link to={`/courses/${d.id}`}>{depTitles[d.id] ?? d.id}</Link></h3>{d.reason && <details><summary className="min-h-11 cursor-pointer">为什么推荐这门课</summary><p>{d.reason}</p></details>}</div><Link to={`/courses/${d.id}`} aria-label={`查看先修课程 ${depTitles[d.id] ?? d.id}`}><ArrowUpRight size={17} aria-hidden="true" /></Link></li>)}</ul></CourseFocusSection>}
 
           {(course.meta.sources?.length || course.meta.source_notes.length) ? <CourseFocusSection id="sources" title="来源与关联材料" summary={`${course.meta.sources?.length ?? 0} 条公开来源 · ${course.meta.source_notes.length} 篇关联材料`} preview="查看课程依据、原文链接与关联材料。来源记录用于核查，不代表每条断言都已完成人工确认。"><div className="library-surface course-sources">
             {course.meta.sources?.length ? <section><h3><ExternalLink size={17} aria-hidden="true" />公开来源 <small>{course.meta.sources.length} 条</small></h3><ol>{course.meta.sources.map((source, index) => <li key={`${source.url}-${index}`}><span className="course-source-number">{String(index + 1).padStart(2, "0")}</span><a href={source.url} target="_blank" rel="noreferrer"><strong>{source.title || source.url}</strong><span>{source.url}</span></a><ExternalLink size={15} aria-hidden="true" /></li>)}</ol></section> : null}
@@ -593,10 +596,10 @@ function CourseDetail({ courseId }: { courseId: string }) {
         </div>
 
         <aside className="course-aside">
-          <FocusRegion id="notes" label="笔记草稿" summary={prog?.ready ? "可以生成草稿，确认后写回" : "完成阅读与检查点后开放"}>
-          <section className="library-surface course-note"><span className="course-note__icon"><NotebookPen size={24} aria-hidden="true" /></span><h2>沉淀为自己的笔记</h2><p>将课件、复述纠偏和答疑整理为草稿。先检查内容与目标位置，再确认是否写回。</p><ol><li><span>1</span>生成并预览草稿</li><li><span>2</span>补充修改意见，可重新生成</li><li><span>3</span>你确认后才写回</li></ol>
+          <FocusRegion id="notes" label="笔记草稿" summary={prog?.ready ? "可以生成草稿，确认后写回" : "完成阅读与复述练习后开放"}>
+          <section className="library-surface course-note"><span className="course-note__icon"><NotebookPen size={24} aria-hidden="true" /></span><h2>整理成自己的学习笔记</h2><p>课程内容、练习反馈和答疑会整理成一份草稿。你可以先检查内容和保存位置，再决定是否写入。</p><ol><li><span>1</span>生成并预览草稿</li><li><span>2</span>补充修改意见，可重新生成</li><li><span>3</span>你确认后才写入</li></ol>
             <Button onClick={openDraft} disabled={!prog?.ready || draftBusy} title={sinkTip}><SquarePen size={16} aria-hidden="true" />{draftBusy ? "草稿生成中…" : draft ? "查看笔记草稿" : "生成笔记草稿"}</Button>
-            <p className="course-note__caption">{prog?.ready ? "预览草稿不会写入知识库" : "完成阅读与全部检查点后开放"}</p>
+            <p className="course-note__caption">{prog?.ready ? "预览草稿不会写入知识库" : "完成阅读与全部复述练习后开放"}</p>
           </section>
           </FocusRegion>
           {neighbors && <FocusRegion id="neighbors" label="在这本书中" summary={`${neighbors.book} · 第 ${stepIdx + 1} / ${neighbors.total} 课`}><section className="course-neighbors"><h2>在这本书中</h2><p>{neighbors.book} · 第 {stepIdx + 1} / {neighbors.total} 课</p>{prevCourse && <Link className="course-neighbor" to={`/read/${prevCourse.file}`}><span><ArrowLeft size={15} aria-hidden="true" />上一课</span><strong>{prevCourse.title}</strong></Link>}{nextCourse && <Link className="course-neighbor" to={`/read/${nextCourse.file}`}><span>下一课<ArrowRight size={15} aria-hidden="true" /></span><strong>{nextCourse.title}</strong></Link>}<Button variant="ghost" asChild><Link to={`/books/${encodeURIComponent(neighbors.book)}`}><ListTree size={16} aria-hidden="true" />返回整本目录</Link></Button></section></FocusRegion>}
@@ -606,16 +609,16 @@ function CourseDetail({ courseId }: { courseId: string }) {
 
       <Dialog open={draftDialogOpen} onOpenChange={(o) => !o && (written ? finishWritten() : closeDraftDialog())}>
         <DialogContent className="course-draft-dialog">
-          {written ? <div className="course-draft-success"><CircleCheck size={38} aria-hidden="true" /><DialogHeader><DialogTitle>已写回知识库</DialogTitle><DialogDescription>{written}</DialogDescription></DialogHeader><p>巩固区已留空，可以去 Obsidian 亲手补完。</p><Button onClick={finishWritten}>完成</Button></div> : <>
-            <DialogHeader className="course-draft-header"><DialogTitle>笔记草稿预览</DialogTitle><DialogDescription>{draft ? <>{draft.mode === "append" ? "追加到" : "新建"}：<span className="course-draft-path">{draft.note_path}</span></> : "课件、批改纠偏与答疑将整理为一份草稿，确认前不会写入。"}</DialogDescription>{draftErr && <p role="alert" className="course-draft-error">{draftErr}</p>}</DialogHeader>
+          {written ? <div className="course-draft-success"><CircleCheck size={38} aria-hidden="true" /><DialogHeader><DialogTitle>已写回知识库</DialogTitle><DialogDescription>{written}</DialogDescription></DialogHeader><p>笔记里的练习部分会留空，方便你之后自己完成。</p><Button onClick={finishWritten}>完成</Button></div> : <>
+            <DialogHeader className="course-draft-header"><DialogTitle>笔记草稿预览</DialogTitle><DialogDescription>{draft ? <>{draft.mode === "append" ? "追加到" : "新建"}：<span className="course-draft-path">{draft.note_path}</span></> : "课程内容、练习反馈和答疑会整理成一份草稿；确认前不会写入。"}</DialogDescription>{draftErr && <p role="alert" className="course-draft-error">{draftErr}</p>}</DialogHeader>
             <CostDecisionPanel decision={draftDecision} />
             <CostScopePanel scopeKey={draftScope ?? draft?.cost_scope_key} />
             {draftPending && !draftBusy && <div className="space-y-2 text-sm"><p>原草稿请求已保存；核对结果前不会创建另一份生成请求。</p><div className="flex flex-wrap gap-2"><Button variant="outline" onClick={() => startDraftSSE(undefined, true)}>核对并重放原草稿请求</Button>{isTerminalCostDecision(draftDecision) && <Button variant="ghost" onClick={() => { finishCostPending(draftPendingKey); setDraftPending(null); setDraftDecision(null); setDraftErr("原请求已结束。可关闭后重新生成草稿；历史费用与未知占用保留。"); }}>结束原请求，准备重新生成</Button>}</div></div>}
             {draftBusy && <div className="course-draft-loading" role="status"><LoaderCircle size={25} className="animate-spin" aria-hidden="true" />{(() => {
               const pct = draftStage === "collect" ? 5 : Math.min(95, Math.round((distillChars / 3200) * 100));
-              return <><div className="library-progress"><span style={{ width: `${pct}%` }} /></div><strong>{draftStage === "collect" ? "正在汇总课件、批改纠偏与答疑…" : `正在整理笔记 · 已产出 ${distillChars} 字`}</strong><p>已等待 {draftElapsed} 秒 · 进度约 {pct}%</p><Button variant="ghost" onClick={cancelDraftGen}>取消生成</Button></>;
+              return <><div className="library-progress"><span style={{ width: `${pct}%` }} /></div><strong>{draftStage === "collect" ? "正在整理课程内容和答疑记录…" : `正在整理笔记 · 已写出 ${distillChars} 字`}</strong><p>已等待 {draftElapsed} 秒 · 进度约 {pct}%</p><Button variant="ghost" onClick={cancelDraftGen}>取消生成</Button></>;
             })()}</div>}
-            {draft && <div className="course-draft-body"><p className="course-draft-awaiting"><NotebookPen size={16} aria-hidden="true" />等待你确认，尚未写入知识库</p>{draft.todo_edit && <div className="course-draft-diff"><h3>同步更新待探勾选</h3><p className="course-draft-path">{draft.todo_edit.file}</p><del>{draft.todo_edit.old_line.trim()}</del><ins>{draft.todo_edit.new_line.trim()}</ins></div>}<pre className="course-draft-content">{draft.content}</pre></div>}
+            {draft && <div className="course-draft-body"><p className="course-draft-awaiting"><NotebookPen size={16} aria-hidden="true" />等待你确认，尚未写入知识库</p>{draft.todo_edit && <div className="course-draft-diff"><h3>同步更新学习清单</h3><p className="course-draft-path">{draft.todo_edit.file}</p><del>{draft.todo_edit.old_line.trim()}</del><ins>{draft.todo_edit.new_line.trim()}</ins></div>}<pre className="course-draft-content">{draft.content}</pre></div>}
             {draft && <DialogFooter className="course-draft-footer"><label htmlFor="note-refine">修改意见（可选）</label><Input id="note-refine" value={refine} onChange={(e) => setRefine(e.target.value)} placeholder="例如：更精简，或补充一个代码示例" disabled={applying} /><div className="library-actions"><Button variant="ghost" disabled={applying} onClick={() => setDraft(null)}>取消</Button><Button variant="outline" disabled={applying} onClick={regenerateDraft}><RotateCcw size={15} aria-hidden="true" />重新生成{refine.trim() ? "（带要求）" : ""}</Button><Button onClick={confirmWrite} disabled={applying}>{applying ? "写入中…" : "确认写回"}<ArrowRight size={15} aria-hidden="true" /></Button></div></DialogFooter>}
           </>}
         </DialogContent>

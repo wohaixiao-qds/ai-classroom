@@ -1,4 +1,4 @@
-/** 生成中心：新建主题 → 生成任务 → 领域大纲 → 折叠待学清单。 */
+/** 学习计划工作台：说明需求、查看进度、审阅课程安排。 */
 import { Sprout, SquarePen } from "lucide-react";
 import { useCallback, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
@@ -36,18 +36,18 @@ export function StudioPage() {
   if (!cat) return <PageLoading />;
 
   return (
-    <FocusWorkspace className="workspace-page studio-page space-y-6" overviewLabel="返回生成概览">
+    <FocusWorkspace className="workspace-page studio-page space-y-6" overviewLabel="返回学习计划">
       <header className="workspace-header">
         <div className="workspace-heading">
-          <h1 className="workspace-title">生成中心</h1>
-          <p className="workspace-description">聊清学习目标，跟随真实阶段进展，阅读为你规划的系统学习目录。</p>
+          <h1 className="workspace-title">学习计划</h1>
+          <p className="workspace-description">先说想学什么，再查看学习计划和准备进度。课程安排准备好后，由你审阅决定。</p>
         </div>
       </header>
 
       <CostStatusPanel />
 
-      <HarnessTasks focusTaskId={outlineTaskId} intentPanel={<FocusRegion id="intent" label="学习需求对话" summary="定位、完整对话与草稿"><section className="studio-intent-panel">
-          <SectionHeader icon={Sprout} title="学习需求对话" hint="聊清目标和范围，逐步整理学习定位。" />
+      <HarnessTasks focusTaskId={outlineTaskId} intentPanel={<FocusRegion id="intent" label="学习需求对话" summary="学习目标、完整对话与草稿"><section className="studio-intent-panel">
+          <SectionHeader icon={Sprout} title="学习需求" hint="说说你想学什么、已有基础和希望解决的问题。发送消息只会整理需求，不会立刻开始生成。" />
           <OutlineIntentChat onTask={setOutlineTaskId} />
           {err && <p role="alert" className="mt-3 text-sm text-destructive">{err}</p>}
           <div className="studio-note-entry"><Button ref={noteTrigger} variant="ghost" className="min-h-11 text-muted-foreground" onClick={() => setNotePickerOpen(true)}><SquarePen size={16} aria-hidden="true" />从已有笔记生成</Button></div>
