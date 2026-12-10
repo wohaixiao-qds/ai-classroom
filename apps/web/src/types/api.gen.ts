@@ -2071,6 +2071,45 @@ export interface components {
             /** Reason */
             reason: string;
         };
+        /** CostActivityTailDiagnostic */
+        CostActivityTailDiagnostic: {
+            /** Request Id */
+            request_id: string;
+            /** Scope Key */
+            scope_key: string;
+            /** Request Version */
+            request_version: number;
+            /** Source Task Id */
+            source_task_id?: string | null;
+            /** Source Revision Id */
+            source_revision_id?: string | null;
+            /** Source Budget Run Id */
+            source_budget_run_id?: string | null;
+            /** Source Attempt Id */
+            source_attempt_id?: string | null;
+            /** Source Task Status */
+            source_task_status?: string | null;
+            /** Source Run Status */
+            source_run_status?: string | null;
+            /** Missing Complete Final */
+            missing_complete_final: boolean;
+            /** Request Path */
+            request_path: string;
+            /** Source Task Path */
+            source_task_path?: string | null;
+            /** Reconciliation Path */
+            reconciliation_path?: string | null;
+            /** Confirmed Evidence Event Key */
+            confirmed_evidence_event_key?: string | null;
+            /** Risk Snapshot Path */
+            risk_snapshot_path?: string | null;
+            /** Risk Request Ids */
+            risk_request_ids?: string[];
+            /** Risk Unavailable Reason */
+            risk_unavailable_reason?: string | null;
+            /** Resolution */
+            resolution: string;
+        };
         /** CostActivityTailRiskReceipt */
         CostActivityTailRiskReceipt: {
             /** Event Key */
@@ -2289,6 +2328,7 @@ export interface components {
             shortfall?: number | null;
             /** Resolution */
             resolution: string;
+            activity_tail?: components["schemas"]["CostActivityTailDiagnostic"] | null;
         };
         /** CostCashVerification */
         CostCashVerification: {
@@ -3589,6 +3629,7 @@ export interface components {
             budget_run_id?: string | null;
             /** Work Item Id */
             work_item_id?: string | null;
+            activity_tail?: components["schemas"]["CostActivityTailDiagnostic"] | null;
             /** Operation Id */
             operation_id?: string | null;
             /** Operation Version */

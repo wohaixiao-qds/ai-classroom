@@ -29,6 +29,7 @@ const DIMENSIONS: { key: Dimension; label: string }[] = [
   { key: "input_tokens", label: "输入 token 数" }, { key: "output_tokens", label: "输出 token 数" },
   { key: "cache_read_tokens", label: "缓存读取 token 数" }, { key: "cache_write_tokens", label: "缓存写入 token 数" },
 ];
+const REQUIRED_DIMENSIONS: Dimension[] = ["model_requests", "active_microseconds"];
 const labelFor = (dimension: string) => DIMENSIONS.find((item) => item.key === dimension)?.label ?? dimension;
 const time = (value: string | null | undefined) => value ? new Date(value).toLocaleString("zh-CN", { hour12: false, timeZone: "Asia/Shanghai" }) : "未记录";
 const errorText = (error: unknown) => error instanceof Error ? error.message : "请求未完成，请保留输入并重试。";
@@ -135,6 +136,20 @@ export function CostDecisionPanel({ decision }: { decision: CostDecision | null 
     {(decision.blockers ?? []).length > 0 && <ul className="space-y-3">{decision.blockers?.map((blocker, index) => <li key={`${blocker.account_id}-${blocker.dimension}-${index}`} className="min-w-0 space-y-1 border-t border-warning/20 pt-2">
       <p className="font-medium">{blocker.dimension ? `${labelFor(blocker.dimension)} · ` : ""}{REASON_LABELS[blocker.reason_code] ?? "当前条件需要处理"}</p>
       <p className="[overflow-wrap:anywhere]">{blocker.resolution}</p>
+      {blocker.activity_tail && <div className="space-y-2 rounded-lg bg-background/70 p-3 [overflow-wrap:anywhere]">
+        <p className="font-medium">历史运行记录需要受控核对</p>
+        <p>{blocker.activity_tail.missing_complete_final ? "这条请求缺少完整可信的结束计量，需要运维核查原始记录。普通估算或增加额度不能解除阻塞。" : "已找到同请求的完整计量证据，需要按服务端提供的证据核账。"}</p>
+        <p className="text-xs text-muted-foreground">请求 {blocker.activity_tail.request_id} · 原任务 {blocker.activity_tail.source_task_id ?? "未记录"} · 状态 {blocker.activity_tail.source_task_status ?? "未记录"}</p>
+        <div className="flex flex-wrap gap-x-4 gap-y-1">
+          <a className="inline-flex min-h-11 items-center text-primary underline underline-offset-4" href={blocker.activity_tail.request_path} target="_blank" rel="noreferrer">查看原请求与证据</a>
+          {blocker.activity_tail.source_task_path && <a className="inline-flex min-h-11 items-center text-primary underline underline-offset-4" href={blocker.activity_tail.source_task_path}>查看来源任务</a>}
+          {blocker.activity_tail.risk_snapshot_path && <a className="inline-flex min-h-11 items-center text-primary underline underline-offset-4" href={blocker.activity_tail.risk_snapshot_path} target="_blank" rel="noreferrer">查看受控核账快照</a>}
+        </div>
+        {blocker.activity_tail.risk_unavailable_reason && <p className="text-xs text-muted-foreground">{blocker.activity_tail.risk_unavailable_reason}</p>}
+        <p>{blocker.activity_tail.resolution}</p>
+        <p className="text-xs text-muted-foreground">以上入口只读取记录。尾片风险决定需要核对精确任务、版本、执行批次和证据后，由获授权的运维人员处理。</p>
+      </div>}
+      {blocker.reason_code === "activity_tail_unproven" && !blocker.activity_tail && <p className="text-xs text-muted-foreground">请由运维人员核查完整结束计量及受控处置条件。{blocker.source_key ? `原记录：${blocker.source_key}` : ""}</p>}
       {blocker.dimension && [blocker.required, blocker.available, blocker.shortfall].some((value) => value != null) && <p className="tabular-nums">所需 {amount(blocker.dimension, blocker.required)} · 可用 {amount(blocker.dimension, blocker.available)} · 缺口 {amount(blocker.dimension, blocker.shortfall)}</p>}
       {(blocker.period_start || blocker.period_end) && <p className="text-xs text-muted-foreground">资源所属周期：{time(blocker.period_start)} 至 {time(blocker.period_end)}</p>}
       <details className="text-xs text-muted-foreground"><summary className="min-h-11 cursor-pointer content-center">技术详情：原因编号</summary><code>{blocker.reason_code}</code></details>
@@ -354,6 +369,11 @@ function ScopeSetup({ scopeKey, view, onChanged }: { scopeKey: string; view: Sco
   const [decision, setDecision] = useState<CostDecision | null>(null);
   const colon = scopeKey.indexOf(":");
   const path = `${BASE}/scopes/${scopeKey.slice(0, colon)}/${encodeURIComponent(scopeKey.slice(colon + 1))}`;
+  const needsConfiguration = !view || new Set(view.accounts.map((account) => account.level)).size < 3;
+  const missingAuthority = (view?.accounts ?? []).flatMap((account) => {
+    const dimensions = REQUIRED_DIMENSIONS.filter((dimension) => !account.balances.some((balance) => balance.dimension === dimension && balance.allowance !== null));
+    return dimensions.length ? [{ account, dimensions }] : [];
+  });
   async function configure() {
     if (busy || !cycle) return;
     setBusy(true); setError(""); setNotice(""); setDecision(null);
@@ -366,7 +386,7 @@ function ScopeSetup({ scopeKey, view, onChanged }: { scopeKey: string; view: Sco
     finally { setBusy(false); }
   }
   async function enable() {
-    if (busy || (!pending && (!view || !confirmed || !reason.trim()))) return;
+    if (busy || (!pending && (!view || !confirmed || !reason.trim() || needsConfiguration || missingAuthority.length > 0))) return;
     setBusy(true); setError(""); setNotice(""); setDecision(null); setConflict(false);
     try {
       const body = pending ?? { expected_work_version: view!.work_version, idempotency_key: crypto.randomUUID(), reason: reason.trim() };
@@ -378,11 +398,11 @@ function ScopeSetup({ scopeKey, view, onChanged }: { scopeKey: string; view: Sco
     } catch (cause) { setError(errorText(cause)); if (cause instanceof CostRequestError) { setDecision(cause.costDecision); setConflict(cause.status === 409 || cause.status === 422); } }
     finally { setBusy(false); }
   }
-  const needsConfiguration = !view || new Set(view.accounts.map((account) => account.level)).size < 3;
   return <details className="min-w-0 rounded-lg border border-border px-3"><summary className="min-h-11 cursor-pointer content-center text-sm font-medium">配置与启用统一账户</summary><div className="space-y-3 pb-3 text-sm">
     <p className="text-muted-foreground">配置只建立零授权账户。部署、用户和本范围都需明确授权模型次数与活动时间；启用不会增加资源或自动执行。旧费用是否承接以固定接管收据为准，冻结政策兼容由任务入口核对。</p>
     {needsConfiguration && <><div className="grid gap-3 sm:grid-cols-2"><label htmlFor={`${prefix}-cycle`} className="space-y-1"><span>部署与用户账户周期</span><select id={`${prefix}-cycle`} className="min-h-11 w-full rounded-md border border-input bg-card px-3" value={cycle} disabled={busy || Boolean(pending)} onChange={(event) => { const value = event.target.value; if (value === "" || value === "day" || value === "month") setCycle(value); }}><option value="">请选择周期</option><option value="day">每日（北京时间）</option><option value="month">每月（北京时间）</option></select></label><label htmlFor={`${prefix}-currency`} className="space-y-1"><span>币种（尚无现金授权可留空）</span><Input id={`${prefix}-currency`} value={currency} maxLength={12} disabled={busy || Boolean(pending)} placeholder="例如 CNY" onChange={(event) => setCurrency(event.target.value)} /></label></div><Button type="button" variant="outline" disabled={busy || !cycle || Boolean(pending)} onClick={() => void configure()}>{busy ? "正在处理…" : "按所选周期配置零授权账户"}</Button></>}
-    {(pending || !view?.enabled) && <><label htmlFor={`${prefix}-reason`} className="space-y-1"><span>启用理由</span><Textarea id={`${prefix}-reason`} value={pending?.reason ?? reason} maxLength={4000} disabled={busy || Boolean(pending)} onChange={(event) => { setReason(event.target.value); setConfirmed(false); }} /></label>{!pending && <label className="flex min-h-11 items-start gap-3 leading-6"><input className="mt-1 size-5 accent-primary" type="checkbox" checked={confirmed} disabled={busy} onChange={(event) => setConfirmed(event.target.checked)} /><span>按已配置账户启用统一控制，保留本计量世代用量与未知占用。</span></label>}{pending && <p role="status">原启用请求已保留；结果未核对前只重放原提交。若工作版本已变化，请刷新并核对原回执后再准备新请求。</p>}<Button type="button" disabled={busy || (!pending && (!view || !confirmed || !reason.trim() || needsConfiguration))} onClick={() => void enable()}>{busy ? "正在处理…" : pending ? "核对并重放原启用" : "确认启用，不派发工作"}</Button></>}
+    {missingAuthority.length > 0 && <div role="status" className="space-y-2 rounded-lg border border-warning/40 bg-warning/5 p-3"><p className="font-medium">启用前还需声明以下可用资源</p><ul className="space-y-1">{missingAuthority.map(({ account, dimensions }) => <li key={account.account_id}>{LEVELS[account.level]}：{dimensions.map(labelFor).join("、")}</li>)}</ul><p>请在下方对应账户点击“增加可用资源”。填写 0 可明确声明零额度；留空表示尚未授权。</p></div>}
+    {(pending || !view?.enabled) && <><label htmlFor={`${prefix}-reason`} className="space-y-1"><span>启用理由</span><Textarea id={`${prefix}-reason`} value={pending?.reason ?? reason} maxLength={4000} disabled={busy || Boolean(pending)} onChange={(event) => { setReason(event.target.value); setConfirmed(false); }} /></label>{!pending && <label className="flex min-h-11 items-start gap-3 leading-6"><input className="mt-1 size-5 accent-primary" type="checkbox" checked={confirmed} disabled={busy} onChange={(event) => setConfirmed(event.target.checked)} /><span>按已配置账户启用统一控制，保留本计量世代用量与未知占用。</span></label>}{pending && <p role="status">原启用请求已保留；结果未核对前只重放原提交。若工作版本已变化，请刷新并核对原回执后再准备新请求。</p>}<Button type="button" disabled={busy || (!pending && (!view || !confirmed || !reason.trim() || needsConfiguration || missingAuthority.length > 0))} onClick={() => void enable()}>{busy ? "正在处理…" : pending ? "核对并重放原启用" : "确认启用，不派发工作"}</Button></>}
     {conflict && pending && <Button type="button" variant="outline" disabled={busy} onClick={() => { setReason(pending.reason); pendingSave(storageKey, null); setPending(null); setConflict(false); setConfirmed(false); onChanged(); }}>保留理由，按最新版本重新准备</Button>}
     {notice && <p role="status" className="text-primary">{notice}</p>}{error && <p role="alert" className="text-destructive">{error}</p>}<CostDecisionPanel decision={decision} />
   </div></details>;
@@ -425,8 +445,8 @@ export function CostStatusPanel() {
   </div>{account && <AuthorizationDialog key={account.account_id} account={account} onClose={() => setSelectedAccount(null)} onChanged={() => void load()} />}</details>;
 }
 
-export function CostScopePanel({ scopeKey, view: suppliedView, runId, onChanged }: { scopeKey: string | null | undefined; view?: Scope | null; runId?: string | null; onChanged?: () => void }) {
-  const [open, setOpen] = useState(false);
+export function CostScopePanel({ scopeKey, view: suppliedView, runId, onChanged, id, initiallyOpen = false }: { scopeKey: string | null | undefined; view?: Scope | null; runId?: string | null; onChanged?: () => void; id?: string; initiallyOpen?: boolean }) {
+  const [open, setOpen] = useState(initiallyOpen);
   const [history, setHistory] = useState(false);
   const [loaded, setLoaded] = useState<Scope | null>(null);
   const [current, setCurrent] = useState<Scope | null>(null);
@@ -493,7 +513,7 @@ export function CostScopePanel({ scopeKey, view: suppliedView, runId, onChanged 
     } finally { setRefreshingProtection(false); }
   }
   if (!scopeKey) return null;
-  return <details className="min-w-0 rounded-xl border border-border bg-card px-3" open={open} onToggle={(event) => setOpen(event.currentTarget.open)}><summary className="min-h-11 cursor-pointer content-center text-sm font-medium">本任务或会话的资源账{view ? ` · ${view.enabled ? "已启用统一控制" : "尚未切换政策"}` : ""}</summary><div className="space-y-3 pb-3">
+  return <details id={id} className="min-w-0 rounded-xl border border-border bg-card px-3" open={open} onToggle={(event) => setOpen(event.currentTarget.open)}><summary className="min-h-11 cursor-pointer content-center text-sm font-medium">本任务或会话的资源账{view ? ` · ${view.enabled ? "已启用统一控制" : "尚未切换政策"}` : ""}</summary><div className="space-y-3 pb-3">
     <p className="text-sm text-muted-foreground">同一范围累计用量与必要收尾保护；执行批次仅记录归属。增量授权与核账成功后，由你决定下一步。</p>
     <div className="flex flex-wrap items-center gap-3"><label className="flex min-h-11 items-center gap-2 text-sm"><input type="checkbox" className="size-5 accent-primary" checked={history} onChange={(event) => setHistory(event.target.checked)} />包含历史周期</label><Button type="button" variant="ghost" disabled={loading || refreshingProtection} onClick={() => { void load(); onChanged?.(); }}>{loading ? "正在读取…" : "刷新资源账"}</Button>{setupView?.enabled && <Button type="button" variant="outline" disabled={loading || refreshingProtection} onClick={() => void refreshProtection()}>{refreshingProtection ? "正在重算…" : "重算收尾保护，不派发"}</Button>}</div>
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}

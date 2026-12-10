@@ -897,7 +897,7 @@ def _activity_tail_blockers(
     exclude = "AND r.request_id NOT IN (" + ",".join("?" for _ in accepted) + ") " \
         if accepted else ""
     rows = db.execute(
-        "SELECT e.event_key,r.request_id,d.confirmed,d.unknown FROM cost_events e "
+        "SELECT e.event_key,r.*,d.confirmed,d.unknown FROM cost_events e "
         "JOIN cost_requests r ON r.request_id=e.target "
         "JOIN cost_request_dimensions d ON d.request_id=r.request_id "
         "AND d.dimension='active_microseconds' "
@@ -908,14 +908,18 @@ def _activity_tail_blockers(
         "OR (a.level='scope' AND a.subject=?))) " + exclude + "ORDER BY e.event_key LIMIT 20",
         (scope["deployment"], scope["actor"], scope["scope_key"], *accepted),
     ).fetchall()
-    return [{
-        "reason_code": "activity_tail_unproven", "source_key": row["event_key"],
-        "dimension": "active_microseconds", "confirmed": row["confirmed"],
-        "unknown": row["unknown"],
-        "resolution": "活动尾片缺完整计量；数值仅为已预占残余，不是实际用量上界。"
-        "需完整可信final或明确的尾片核账政策决定；普通估算/超界确认不能解除："
-        + row["request_id"],
-    } for row in rows]
+    blockers = []
+    for row in rows:
+        diagnostic = cost_tail_policy.diagnostic(db, row, scope=scope, binding=binding)
+        blockers.append({
+            "reason_code": "activity_tail_unproven", "source_key": row["event_key"],
+            "dimension": "active_microseconds", "confirmed": row["confirmed"],
+            "unknown": row["unknown"], "activity_tail": diagnostic,
+            "resolution": ("原请求 " + row["request_id"] + "（来源Task "
+                           + str(diagnostic["source_task_id"] or "未记录") + "）："
+                           + diagnostic["resolution"]),
+        })
+    return blockers
 
 
 def _decision(
@@ -3758,6 +3762,17 @@ def _public_request(db: sqlite3.Connection, row: sqlite3.Row) -> cost_schema.Cos
         )
     ]
     source["evidence"] = _public_evidence(db, row["request_id"])
+    if row["kind"] == "activity" and db.execute(
+        "SELECT 1 FROM cost_events e JOIN cost_request_dimensions d "
+        "ON d.request_id=e.target AND d.dimension='active_microseconds' "
+        "WHERE e.target=? AND e.operation='activity_tail_unproven' "
+        "AND d.status!='confirmed' LIMIT 1", (row["request_id"],),
+    ).fetchone():
+        from app.core import cost_tail_policy
+
+        scope = _scope(db, row["scope_key"])
+        if row["request_id"] not in cost_tail_policy.accepted_tails(db, scope, None):
+            source["activity_tail"] = cost_tail_policy.diagnostic(db, row, scope=scope)
     return cost_schema.CostRequestView.model_validate(source)
 
 

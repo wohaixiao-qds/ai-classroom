@@ -10,6 +10,7 @@ import json
 import sqlite3
 from datetime import UTC, datetime
 from typing import Any
+from urllib.parse import urlencode
 
 from app.core import cost_epoch, cost_store
 from app.core import harness_store as store
@@ -57,6 +58,8 @@ def _identity(db: sqlite3.Connection, task_id: str, revision_id: str,
             or run["scope_key"] != scope["scope_key"] or not scope["enabled"]):
         raise store.HarnessConflict(
             "activity risk needs the exact current Revision/unique active Run")
+    if task["status"] == "cancelled":
+        raise store.HarnessConflict("cancelled source Task cannot authorize activity tail risk")
     manifest = json.loads(revision["manifest_json"])
     if digest(manifest) != revision["manifest_hash"]:
         raise store.HarnessConflict("activity risk manifest changed")
@@ -154,9 +157,9 @@ def _snapshot(db: sqlite3.Connection, task_id: str, revision_id: str, run_id: st
     handoff = child["manifest"].get("outline_course_handoff")
     parent: dict[str, Any] | None = None
     if handoff is None:
-        if child["manifest"].get("artifact_type") != "system_outline":
+        if child["manifest"].get("artifact_type", "course") not in {"system_outline", "course"}:
             raise store.HarnessConflict(
-                "only a root system-outline task may omit the course handoff")
+                "activity risk requires a root course/system-outline or a confirmed child handoff")
     else:
         parent_binding = handoff.get("binding", {})
         parent_id, parent_revision = (parent_binding.get("task_id"),
@@ -221,6 +224,124 @@ def _snapshot(db: sqlite3.Connection, task_id: str, revision_id: str, run_id: st
                 "accounts": accounts, "tails": tails, "amount_mutations": {}}
     return {"task_id": task_id, "revision_id": revision_id, "budget_run_id": run_id,
             "request_ids": request_ids, "snapshot_hash": digest(evidence), "evidence": evidence}
+
+
+def diagnostic(
+    db: sqlite3.Connection, row: sqlite3.Row, *, scope: sqlite3.Row,
+    binding: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Locate the original request and exact existing remedy without accepting risk."""
+    request_id = str(row["request_id"])
+    source = json.loads(row["binding_json"])
+    task_id = source.get("task_id")
+    task = db.execute("SELECT * FROM harness_tasks WHERE task_id=?", (task_id,)).fetchone()
+    run = db.execute("SELECT status FROM harness_budget_runs WHERE budget_run_id=?",
+                     (source.get("budget_run_id"),)).fetchone()
+    dimension = db.execute("SELECT confirmed FROM cost_request_dimensions WHERE request_id=? "
+                           "AND dimension='active_microseconds'", (request_id,)).fetchone()
+    proof_key = None
+    for event in db.execute(
+        "SELECT event_key,payload_json,payload_hash FROM cost_events WHERE target=? "
+        "AND operation='settle' ORDER BY created_at DESC,event_key LIMIT 50", (request_id,),
+    ):
+        payload = json.loads(event["payload_json"])
+        observed = payload.get("evidence", {})
+        total = payload.get("values", {}).get("active_microseconds")
+        if (event["payload_hash"] == digest(payload)
+                and observed.get("monotonic_measurement") is True
+                and "active_microseconds" in observed.get("dimension_totals", [])
+                and "active_microseconds" not in payload.get("unknown", [])
+                and "active_microseconds" not in payload.get("estimated", [])
+                and type(total) is int and dimension is not None
+                and total >= dimension["confirmed"]):
+            proof_key = str(event["event_key"])
+            break
+    request_path = "/api/v1/cost/requests/" + request_id
+    risk_path = None
+    risk_ids: list[str] = []
+    unavailable = None
+    try:
+        if scope["kind"] != "task":
+            raise store.HarnessConflict("当前范围不是Task；只能核对原请求的完整可信final")
+        if row["scope_key"] != scope["scope_key"]:
+            revision = db.execute(
+                "SELECT r.manifest_json FROM harness_revisions r JOIN harness_tasks t "
+                "ON r.revision_id=t.current_revision_id WHERE t.task_id=?",
+                (scope["scope_id"],),
+            ).fetchone()
+            handoff = json.loads(revision[0]).get("outline_course_handoff", {}) if revision else {}
+            if handoff.get("binding", {}).get("task_id") != task_id:
+                raise store.HarnessConflict(
+                    "共享账户尾片来自另一原Task；当前Task授权不覆盖它，请核对原请求；"
+                    "新Task不能接受不相关旧尾片风险")
+        current = db.execute("SELECT current_revision_id FROM harness_tasks WHERE task_id=?",
+                              (scope["scope_id"],)).fetchone()
+        runs = db.execute("SELECT budget_run_id FROM harness_budget_runs WHERE task_id=? "
+                          "AND status='active'", (scope["scope_id"],)).fetchall()
+        if current is None or len(runs) != 1:
+            raise store.HarnessConflict(
+                "原任务没有唯一active Run；现有精确风险入口不可用，不能从新Task代为授权")
+        revision_id, run_id = current[0], runs[0][0]
+        if binding is not None and (binding.get("revision_id") != revision_id
+                                   or binding.get("budget_run_id") != run_id):
+            raise store.HarnessConflict("当前Task/Revision/Run已变化；刷新后重新核对")
+        if db.execute("SELECT 1 FROM cost_events WHERE target=? "
+                      "AND operation='activity_tail_risk_decision' LIMIT 1",
+                      (scope["scope_key"],)).fetchone():
+            raise store.HarnessConflict(
+                "此Task已有精确风险决定，未覆盖本尾片；现有入口不允许扩大旧决定")
+        original = _snapshot(db, str(scope["scope_id"]), revision_id, run_id, [request_id])
+        identities = [original["evidence"]["child"]]
+        if original["evidence"]["parent"] is not None:
+            identities.append(original["evidence"]["parent"])
+        scope_keys = [identity["scope"]["scope_key"] for identity in identities]
+        # A Task gets one decision: include every pending tail in its existing
+        # identity boundary, or withhold the link if that bundle cannot pass.
+        pending = [str(item[0]) for item in db.execute(
+            "SELECT DISTINCT r.request_id FROM cost_requests r "
+            "JOIN cost_events e ON e.target=r.request_id "
+            "JOIN cost_request_dimensions d ON d.request_id=r.request_id "
+            "AND d.dimension='active_microseconds' "
+            "WHERE e.operation='activity_tail_unproven' AND d.status!='confirmed' "
+            "AND r.scope_key IN (" + ",".join("?" for _ in scope_keys) + ") "
+            "ORDER BY r.request_id LIMIT 65", scope_keys)]
+        if request_id not in pending:
+            raise store.HarnessConflict("原请求不在当前身份边界的完整pending尾片集合中")
+        _snapshot(db, str(scope["scope_id"]), revision_id, run_id, pending)
+        risk_ids = pending
+        risk_path = ("/api/v1/cost/scopes/task/" + str(scope["scope_id"])
+                     + "/activity-tail-risk?" + urlencode({
+                         "revision_id": revision_id, "budget_run_id": run_id,
+                         "request_ids": risk_ids}, doseq=True))
+    except (store.HarnessConflict, store.HarnessNotFound, store.HarnessValidationError) as error:
+        unavailable = str(error)
+    if proof_key:
+        resolution = ("已找到同请求的完整可信final；在原请求核账入口引用证据 " + proof_key
+                      + "，按当前request version确认原周期总额，随后刷新必要收尾保护。")
+    elif risk_path:
+        resolution = ("账本未找到可用于核账的完整可信final；可读取精确风险快照供获授权者审核。"
+                      "快照包含该原身份边界的全部pending尾片，须按完整request集合显式决定；"
+                      "未知占用和原额度继续保留。")
+    else:
+        resolution = ("账本未找到原请求可用于核账的完整可信final，当前精确风险路径不可用："
+                      + str(unavailable)
+                      + "。需补齐原请求的完整可信结束计量，或先取得覆盖该原身份的高权限"
+                      "政策决定；普通估算、加额或新建Task不能解除。")
+    return {
+        "request_id": request_id, "scope_key": row["scope_key"],
+        "request_version": row["version"], "source_task_id": task_id,
+        "source_revision_id": source.get("revision_id"),
+        "source_budget_run_id": source.get("budget_run_id"),
+        "source_attempt_id": source.get("worker_attempt_id"),
+        "source_task_status": task["status"] if task else None,
+        "source_run_status": run["status"] if run else None,
+        "missing_complete_final": proof_key is None, "request_path": request_path,
+        "source_task_path": "/studio?task=" + task_id + "#harness-tasks" if task_id else None,
+        "reconciliation_path": request_path + "/reconciliations" if proof_key else None,
+        "confirmed_evidence_event_key": proof_key,
+        "risk_snapshot_path": risk_path, "risk_request_ids": risk_ids,
+        "risk_unavailable_reason": unavailable, "resolution": resolution,
+    }
 
 
 def snapshot(task_id: str, revision_id: str, run_id: str,

@@ -20,6 +20,27 @@ ScopeKind = Literal["task", "conversation", "job"]
 ResourcePolicyVersion = Literal["legacy-default", "hy4-autonomy-v1", "cost-control-v1"]
 
 
+class CostActivityTailDiagnostic(BaseModel):
+    request_id: str
+    scope_key: str
+    request_version: int
+    source_task_id: str | None = None
+    source_revision_id: str | None = None
+    source_budget_run_id: str | None = None
+    source_attempt_id: str | None = None
+    source_task_status: str | None = None
+    source_run_status: str | None = None
+    missing_complete_final: bool
+    request_path: str
+    source_task_path: str | None = None
+    reconciliation_path: str | None = None
+    confirmed_evidence_event_key: str | None = None
+    risk_snapshot_path: str | None = None
+    risk_request_ids: list[str] = Field(default_factory=list)
+    risk_unavailable_reason: str | None = None
+    resolution: str
+
+
 class CostBlocker(BaseModel):
     reason_code: str
     source_key: str | None = None
@@ -38,6 +59,7 @@ class CostBlocker(BaseModel):
     available: int | None = None
     shortfall: int | None = None
     resolution: str
+    activity_tail: CostActivityTailDiagnostic | None = None
 
 
 class CostActivityTailCorrection(BaseModel):
@@ -204,6 +226,7 @@ class CostRequestView(BaseModel):
     attempt_id: str | None = None
     budget_run_id: str | None = None
     work_item_id: str | None = None
+    activity_tail: CostActivityTailDiagnostic | None = None
     operation_id: str | None = None
     operation_version: int | None = None
     route: CostRequestRouteView
