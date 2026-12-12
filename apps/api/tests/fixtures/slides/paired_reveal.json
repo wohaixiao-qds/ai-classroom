@@ -1,0 +1,10 @@
+[
+  {
+    "segments": [
+      {"markdown": "# 清单", "reveal": false},
+      {"markdown": "- 第一步\n- 第二步", "reveal": true},
+      {"markdown": "完成", "reveal": false}
+    ],
+    "notes": ""
+  }
+]
