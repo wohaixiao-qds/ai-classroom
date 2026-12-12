@@ -1,0 +1,13 @@
+{
+  "name": "ai-classroom",
+  "private": true,
+  "packageManager": "pnpm@11.1.1",
+  "scripts": {
+    "dev": "pnpm --dir apps/web dev",
+    "lint": "pnpm --dir apps/web lint",
+    "typecheck": "pnpm --dir apps/web typecheck",
+    "test": "pnpm --dir apps/web test",
+    "build": "pnpm --dir apps/web build",
+    "types": "pnpm --dir apps/web types"
+  }
+}
