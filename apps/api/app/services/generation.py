@@ -38,6 +38,10 @@ _RESEARCH_STOPWORDS = frozenset(
 ) | {"代码实践", "坑点经验", "坑", "经验", "踩坑"}
 
 
+class _SemanticReviewError(RuntimeError):
+    pass
+
+
 def _research_terms(node: dict[str, Any]) -> list[str]:
     terms: list[str] = []
     for raw in node.get("keywords") or []:
@@ -443,6 +447,8 @@ class GenerationService:
                                 filter_feedback,
                                 notify_progress,
                             )
+                        except _SemanticReviewError:
+                            raise
                         except Exception as supplement_exc:
                             supplement_errors.append(round_number)
                             if round_number == 2:
@@ -862,7 +868,9 @@ class GenerationService:
                 validate=validate,
             )
         except Exception as exc:
-            raise RuntimeError(f"语义复核未完成，不能保存知识点或课件：{str(exc)[:240]}") from exc
+            raise _SemanticReviewError(
+                f"语义复核未完成，不能保存知识点或课件：{str(exc)[:240]}"
+            ) from exc
         review = {
             **common,
             "status": "ok",
