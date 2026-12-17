@@ -8,6 +8,7 @@ from app.db import course_detail
 from app.schemas import Course, CourseSummary, IntentResult, Message, RouteResult, TextInput
 from app.services.intent import IntentConflictError
 from app.services.route import ConflictError
+from app.source_policy import source_capacity_full
 
 router = APIRouter(prefix="/api/courses")
 
@@ -36,7 +37,23 @@ async def list_courses(request: Request) -> list[CourseSummary]:
 @router.get("/{course_id}", response_model=Course)
 async def get_course(course_id: int, request: Request) -> Course:
     db, _, _ = services(request)
-    return Course.model_validate(course_detail(db, course_id))
+    detail = course_detail(db, course_id)
+    source_rows = db.all(
+        "SELECT s.* FROM sources s JOIN nodes n ON n.id=s.node_id WHERE n.course_id=?",
+        (course_id,),
+    )
+    sources_by_node: dict[int, list[dict[str, Any]]] = {}
+    for source in source_rows:
+        sources_by_node.setdefault(source["node_id"], []).append(dict(source))
+    for node in detail["nodes"]:
+        node["generation_progress"] = (
+            request.app.state.generation.progress(node["id"], node["key"])
+            if node["status"] == "working" else None
+        )
+        node["source_capacity_full"] = source_capacity_full(
+            sources_by_node.get(node["id"], [])
+        )
+    return Course.model_validate(detail)
 
 
 @router.get("/{course_id}/messages", response_model=list[Message])

@@ -1,11 +1,13 @@
 import asyncio
 import json
+import re
 from collections import defaultdict, deque
 from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass, field
 from typing import Any, cast
 
 from app.backend import T, TextDelta, ToolCall
+from app.depth import DEFAULT_DEPTH, RULES, effective_depth
 from app.schemas import FetchedPage, SearchHit
 
 QUOTE = "先在小范围验证结果，再逐步扩大使用范围，能让问题更早暴露。"
@@ -111,11 +113,16 @@ class FakeBackend:
             draft = data["draft"]
             text = data["text"]
             if not draft["topic"]["value"]:
-                draft["topic"] = {"value": text[:24], "origin": "user"}
+                draft["topic"] = {"value": text[:24], "origin": "user", "quote": text}
             draft["goal"] = {"value": "理解原理并做出可运行的小项目", "origin": "assistant"}
-            draft["depth"] = {"value": "能上手", "origin": "assistant"}
+            if not draft["depth"]["value"]:
+                draft["depth"] = {"value": "能上手", "origin": "assistant"}
+            for depth in sorted(RULES, key=len, reverse=True):
+                if depth in text:
+                    draft["depth"] = {"value": depth, "origin": "user", "quote": text}
+                    break
             if len(data["history"]) > 1:
-                draft["basis"] = {"value": text, "origin": "user"}
+                draft["basis"] = {"value": text, "origin": "user", "quote": text}
             return {
                 "reply": "建议先打好概念基础，再做一个最小项目。你现在有哪些相关基础？"
                 if len(data["history"]) < 2
@@ -133,6 +140,7 @@ class FakeBackend:
                     "kind": node_kind,
                     "why": "为后续实践建立可靠基础",
                     "keywords": [title, "官方文档"],
+                    "basis": ["principle:depth_nodes", "principle:concept_first"],
                 }
                 for title, goal, node_kind in [
                     ("建立全局认识", "说清核心概念和适用边界", "概念"),
@@ -142,55 +150,131 @@ class FakeBackend:
                     ("验证与复盘", "发现边界问题并写出改进方案", "实操"),
                 ]
             ]
+            depth = data.get("depth") or effective_depth(data.get("draft", {}))
+            while kind == "route" and len(nodes) < RULES[depth].route_nodes[0]:
+                nodes.append(
+                    {
+                        "title": f"进阶验证{len(nodes) + 1}",
+                        "goal": "验证适用边界",
+                        "kind": "实操",
+                        "why": "按深度规则安排",
+                        "keywords": [],
+                        "basis": ["principle:depth_nodes"],
+                    }
+                )
+            if kind == "route":
+                for value in data.get("draft", {}).get("scope_in", {}).get("value", []):
+                    nodes[0]["keywords"].append(value)
             if kind == "revise":
                 nodes = [
                     {
                         field: node[field]
-                        for field in ("key", "title", "goal", "kind", "why", "keywords")
+                        for field in ("key", "title", "goal", "kind", "why", "keywords", "basis")
                         if field in node
                     }
                     for node in nodes
                 ]
                 nodes[-1]["why"] = "根据调整要求加强复盘：" + data["text"][:40]
             return {"nodes": nodes, "assumptions": ["按每节约40分钟安排", "演示资料仅用于验证流程"]}
+        if kind == "evidence_review":
+            return {
+                "items": [
+                    {"id": item["id"], "verdict": "supported", "reason": "离线演示复核通过"}
+                    for item in json.loads(user)["items"]
+                ]
+            }
+        if kind == "knowledge_supplement":
+            data = json.loads(user)
+            deficits = data["deficits"]
+            evidence = [{"source_ids": ["S1"], "quote": QUOTE}]
+            retained = data["retained_knowledge"]
+            return {
+                "concepts": [
+                    {
+                        "title": f"补充概念{len(retained['concepts']) + i + 1}",
+                        "body": "先在小范围验证结果，再逐步扩大使用范围。",
+                        "prerequisites": "先在小范围验证",
+                        "boundaries": "逐步扩大范围",
+                        "tradeoffs": "能让问题更早暴露",
+                        "internals": "先验证，再扩大使用范围",
+                        "evidence": evidence,
+                    }
+                    for i in range(deficits["concepts"])
+                ],
+                "practices": [
+                    {
+                        "title": f"补充实践{len(retained['practices']) + i + 1}",
+                        "body": "先在小范围验证结果。",
+                        "code": 'print("小范围验证")' if i < deficits["codes"] else "",
+                        "verify": "验证结果，记录暴露的问题",
+                        "prerequisites": "先准备最小输入",
+                        "boundaries": "先在小范围验证",
+                        "tradeoffs": "问题能更早暴露",
+                        "internals": "先验证，再扩大范围",
+                        "evidence": evidence,
+                    }
+                    for i in range(
+                        deficits["practices"] + data.get("replace_practices_without_code", 0)
+                    )
+                ],
+                "pitfalls": [
+                    {
+                        "title": f"补充坑点{len(retained['pitfalls']) + i + 1}",
+                        "symptom": "问题较晚暴露",
+                        "cause": "未先验证结果",
+                        "fix": "先在小范围验证",
+                        "evidence": evidence,
+                    }
+                    for i in range(deficits["insights"])
+                ],
+                "experiences": [],
+            }
+        match = re.search(r"^深度: (.+)$", user, re.M)
+        depth = match.group(1) if match else DEFAULT_DEPTH
+        rule = RULES[depth]
+        evidence = [{"source_ids": ["S1"], "quote": QUOTE}]
         return {
             "concepts": [
                 {
-                    "title": "先理解边界",
-                    "body": "概念的价值在于说明适用条件，先建立输入与输出的对应关系。",
+                    "title": f"先理解边界{i + 1}",
+                    "body": "先在小范围验证结果，再逐步扩大使用范围。",
+                    "prerequisites": "先在小范围验证",
+                    "boundaries": "逐步扩大范围",
+                    "tradeoffs": "能让问题更早暴露",
+                    "internals": "先验证，再扩大使用范围",
+                    "evidence": evidence,
                 }
+                for i in range(rule.concepts[0])
             ],
             "practices": [
                 {
-                    "title": "做最小验证",
-                    "body": "1. 准备输入\n2. 运行示例\n3. 对照输出",
-                    "code": (
-                        "def learn(topic):\n"
-                        "    return f'开始学习 {topic}'\n\n"
-                        "print(learn('核心概念'))"
-                    ),
+                    "title": f"做最小验证{i + 1}",
+                    "body": "先在小范围验证结果。",
+                    "code": 'print("小范围验证")',
+                    "verify": "验证结果，记录暴露的问题",
+                    "evidence": evidence,
                 }
+                for i in range(rule.practices[0])
             ],
             "pitfalls": [
                 {
-                    "title": "直接扩大使用范围",
-                    "symptom": "问题出现时难以定位",
-                    "cause": "没有先验证最小流程",
-                    "fix": "先做小范围验证",
-                    "talk": "这里是演示性条目，注意先用最小输入观察。",
-                    "source_ids": ["S1"],
-                    "quote": QUOTE,
+                    "title": "跳过小范围验证",
+                    "symptom": "问题较晚暴露",
+                    "cause": "未先验证结果",
+                    "fix": "先在小范围验证",
+                    "talk": "演示讲稿不进入学习材料",
+                    "evidence": evidence,
                 }
             ],
             "experiences": [
                 {
-                    "title": "保留验证记录",
-                    "advice": "逐步扩大范围并记录结果",
-                    "applies_when": "接触新工具或新概念时",
-                    "talk": "验证记录帮助复盘。",
-                    "source_ids": ["S1"],
-                    "quote": QUOTE,
+                    "title": f"逐步扩大范围{i + 1}",
+                    "advice": "先验证，再逐步扩大使用范围",
+                    "applies_when": "使用范围扩大时",
+                    "talk": "演示讲稿",
+                    "evidence": evidence,
                 }
+                for i in range(max(1, rule.insights[0] - 1))
             ],
         }
 
@@ -204,29 +288,6 @@ class FakeBackend:
         max_tokens: int = 8192,
     ) -> AsyncIterator[TextDelta | ToolCall]:
         def default() -> list[TextDelta | ToolCall]:
-            if kind == "slides":
-                pages = [
-                    "# 从理解到实践\n\n本节的学习目标",
-                    "## 本节目标\n\n用最小示例验证理解",
-                    "## 建立概念\n\n明确输入、输出和适用条件",
-                    "## 拆解步骤\n\n<v-clicks>\n- 准备输入\n- 运行示例\n- 对照结果\n</v-clicks>",
-                    "## 动手实践\n\n```python\nprint('Hello, classroom')\n```",
-                    "<!-- 坑与经验 -->",
-                    "## 小结\n\n解释原理，完成验证，再逐步扩大范围。",
-                ]
-                return [
-                    TextDelta(
-                        "\n\n---\n\n".join(
-                            page
-                            + (
-                                "\n\n<!-- 先观察，再解释为什么。 -->"
-                                if not page.startswith("<!--")
-                                else ""
-                            )
-                            for page in pages
-                        )
-                    )
-                ]
             if tools is not None:
                 if not any(message.get("role") == "tool" for message in messages):
                     return [
@@ -234,10 +295,17 @@ class FakeBackend:
                         ToolCall("fake-search", "web_search", '{"query":"官方文档 学习实践"}'),
                     ]
                 return [TextDelta("NO_SEARCH")]
-            return [
-                TextDelta(char)
-                for char in "先用最小示例确认输入与输出，再逐步扩大范围。[1] 参考资料中的验证建议。"
-            ]
+            if any(
+                "无正文依据" in str(message.get("content", ""))
+                for message in messages
+                if message.get("role") == "user"
+            ):
+                return [
+                    TextDelta("这次没有在课件或搜索结果里找到可引用的依据，我先不回答，避免误导。")
+                ]
+            content = "\n".join(str(message.get("content", "")) for message in messages)
+            citation = "[K1]" if "[K1]" in content else "[1]"
+            return [TextDelta(char) for char in "先在小范围验证结果，再逐步扩大范围。" + citation]
 
         events = await self.resolve(
             kind, default, system=system, messages=messages, tools=tools, max_tokens=max_tokens
@@ -259,7 +327,7 @@ class FakeBackend:
                 lambda: [
                     SearchHit(
                         title=f"演示资料 {i} · 学习与验证",
-                        url=f"https://example.com/learning/{i}",
+                        url=f"https://docs.python.org/3/learning/{i}",
                         snippet="离线演示样例，不是真实联网结果。",
                         published_at=None,
                     )
@@ -270,11 +338,14 @@ class FakeBackend:
             ),
         )
 
-    async def fetch_page(self, url: str) -> FetchedPage:
+    async def fetch_page(self, url: str, *, follow_redirects: bool = True) -> FetchedPage:
         return cast(
             FetchedPage,
             await self.resolve(
-                "fetch", lambda: FetchedPage(status="ok", text=FAKE_TEXT), url=url
+                "fetch",
+                lambda: FetchedPage(status="ok", text=FAKE_TEXT),
+                url=url,
+                follow_redirects=follow_redirects,
             ),
         )
 

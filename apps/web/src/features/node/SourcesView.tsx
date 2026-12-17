@@ -33,9 +33,10 @@ export function SourcesView({ node, selectedSourceId }: { node: Node; selectedSo
       <p>{adopted.length} 份正文被采用 · {node.sources.length} 个搜索结果</p></div>
     {node.sources.map(source => <article id={source.label ? `source-${source.label}` : undefined} className={`source-card source-${source.status}`} key={source.id}>
       <div className="source-card-main"><div className="source-label">{source.label ?? '—'}<span>{source.label ? '已采用' : '未采用'}</span></div>
-        <div className="source-copy"><span className="eyebrow">{source.site || 'WEB SOURCE'}{source.published_at ? ` · ${source.published_at}` : ' · 时间未知'}</span>
+        <div className="source-copy"><span className="eyebrow">{({ A: 'A 官方文档', B: 'B 工程社区', C: 'C 其他' } as Record<string, string>)[source.tier || 'C']} · {source.site || 'WEB SOURCE'}{source.published_at ? ` · ${source.published_at}` : ' · 发布日期未知'}</span>
           <h3><a href={source.url} target="_blank" rel="noopener noreferrer">{source.title} <span>↗</span></a></h3>
           <p>{source.snippet || source.detail || '没有摘要。'}</p>
+          {!source.label && <p>未采用原因：{source.detail || (source.status === 'ok' ? '已达到本节资料数量上限' : source.status)}</p>}
           <div className="source-meta"><span className={`source-status ${source.status === 'ok' ? 'source-ok' : ''}`}><i />{source.status === 'ok' ? `${source.chars.toLocaleString()} 字 · 正文已获取` : source.status}</span>
             <button onClick={() => void toggle(source)} disabled={loading === source.id}>{loading === source.id ? '读取中…' : expanded[source.id] ? '收起正文 ↑' : '查看正文 ↓'}</button></div>
         </div>

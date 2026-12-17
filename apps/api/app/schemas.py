@@ -10,6 +10,7 @@ class StrictModel(BaseModel):
 class DraftItem(StrictModel):
     value: str | list[str] = ""
     origin: Literal["user", "assistant", "unknown"] = "unknown"
+    quote: str = ""
 
 
 class Draft(StrictModel):
@@ -64,6 +65,7 @@ class RouteNode(StrictModel):
     kind: Literal["概念", "实操"]
     why: str = Field(min_length=1)
     keywords: list[str]
+    basis: list[str] = Field(default_factory=list, max_length=4)
 
     @field_validator("title", "goal", "why")
     @classmethod
@@ -78,9 +80,35 @@ class RouteOutput(StrictModel):
     assumptions: list[str] = Field(default_factory=list, max_length=3)
 
 
-class Concept(StrictModel):
+class EvidenceInput(StrictModel):
+    source_ids: list[str]
+    quote: str
+
+
+class InvalidEvidence(BaseModel):
+    evidence_id: str
+    reason: str
+
+
+class EvidenceEntry(StrictModel):
+    evidence: list[EvidenceInput] = Field(default_factory=list, max_length=3)
+    evidence_ids: list[str] = Field(default_factory=list)
+    source_ids: list[str] = Field(default_factory=list)
+    quote: str = ""
+    id: str = ""
+    review_verdict: str = ""
+    review_reason: str = ""
+    valid: bool | None = None
+    invalid_evidence: list[InvalidEvidence] = Field(default_factory=list)
+
+
+class Concept(EvidenceEntry):
     title: str
     body: str
+    prerequisites: str = ""
+    boundaries: str = ""
+    tradeoffs: str = ""
+    internals: str = ""
 
     @field_validator("title", "body")
     @classmethod
@@ -92,27 +120,22 @@ class Concept(StrictModel):
 
 class Practice(Concept):
     code: str = ""
+    verify: str = ""
 
 
-class Pitfall(StrictModel):
+class Pitfall(EvidenceEntry):
     title: str = ""
     symptom: str = ""
     cause: str = ""
     fix: str = ""
     talk: str = ""
-    source_ids: list[str] = Field(default_factory=list)
-    quote: str = ""
-    id: str = ""
 
 
-class Experience(StrictModel):
+class Experience(EvidenceEntry):
     title: str = ""
     advice: str = ""
     applies_when: str = ""
     talk: str = ""
-    source_ids: list[str] = Field(default_factory=list)
-    quote: str = ""
-    id: str = ""
 
 
 class Knowledge(StrictModel):
@@ -120,6 +143,46 @@ class Knowledge(StrictModel):
     practices: list[Practice] = Field(min_length=1, max_length=6)
     pitfalls: list[Pitfall] = Field(default_factory=list, max_length=6)
     experiences: list[Experience] = Field(default_factory=list, max_length=6)
+
+
+class KnowledgeSupplement(Knowledge):
+    concepts: list[Concept] = Field(default_factory=list, max_length=6)
+    practices: list[Practice] = Field(default_factory=list, max_length=6)
+
+
+class EvidenceRecord(BaseModel):
+    source_id: int
+    source_label: str
+    quote: str
+    quote_start: int
+    quote_end: int
+    source_hash: str
+    site: str
+    tier: str
+    published_at: str | None
+    valid: bool | None = None
+    reason: str = ""
+
+
+class ReviewItem(StrictModel):
+    id: str
+    verdict: Literal["supported", "partial", "unsupported", "uncertain"]
+    reason: str = Field(min_length=1)
+
+
+class ReviewOutput(StrictModel):
+    items: list[ReviewItem]
+
+
+class ReviewRecord(BaseModel):
+    status: str
+    reviewer: str = "model"
+    reviewed_at: str = ""
+    counts: dict[str, int] = Field(default_factory=dict)
+    items: list[ReviewItem] = Field(default_factory=list)
+    reason: str = ""
+    input_hash: str = ""
+    fields_version: str = ""
 
 
 class SearchHit(BaseModel):
@@ -173,10 +236,16 @@ class Source(BaseModel):
     detail: str
     chars: int
     fetched_at: str
+    tier: str = "C"
 
 
 class SourceDetail(Source):
     text: str
+
+
+class GenerationProgress(BaseModel):
+    phase: Literal["sources", "writing", "review", "supplement", "supplement_review", "slides"]
+    round: int | None = None
 
 
 class NodeSummary(RouteNode):
@@ -188,6 +257,8 @@ class NodeSummary(RouteNode):
     stage: str
     error: str | None
     content_stale: bool
+    generation_progress: GenerationProgress | None = None
+    source_capacity_full: bool = False
 
 
 class NodeDetail(NodeSummary):
@@ -195,6 +266,12 @@ class NodeDetail(NodeSummary):
     dropped: dict[str, int] | None
     slides: list[Slide] | None
     sources: list[Source]
+    evidence: dict[str, EvidenceRecord] | None = None
+    review: ReviewRecord | None = None
+    depth: str | None = None
+    current_depth: str = "能上手"
+    legacy: bool = False
+    legacy_reason: str = ""
 
 
 class Course(BaseModel):
@@ -238,6 +315,10 @@ class RouteResult(BaseModel):
 
 class StatusResult(BaseModel):
     status: str
+
+
+class GenerateRequest(StrictModel):
+    source_url: str | None = None
 
 
 class QueuedResult(BaseModel):

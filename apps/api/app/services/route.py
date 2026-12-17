@@ -1,11 +1,15 @@
 import json
+import re
 import uuid
 from typing import Any
 
 from app.backend import Backend
 from app.db import Database, course_detail, dumps, node_fields
+from app.depth import RULES, depth_instruction, effective_depth
 from app.prompts import ROUTE
 from app.schemas import RouteOutput
+from app.search import canonical_url
+from app.services.evidence import normalize
 
 
 def validate_route(route: RouteOutput) -> None:
@@ -14,6 +18,75 @@ def validate_route(route: RouteOutput) -> None:
     keys = [node.key for node in route.nodes if node.key]
     if len(keys) != len(set(keys)):
         raise ValueError("路线 key 不能重复")
+
+
+PRINCIPLES = {"scope_cover", "depth_nodes", "scope_out", "concept_first"}
+
+
+def validate_route_basis(
+    route: RouteOutput, draft: dict[str, Any], research: list[Any], depth: str
+) -> None:
+    validate_route(route)
+    low, high = RULES[depth].route_nodes
+    if not low <= len(route.nodes) <= high:
+        raise ValueError(f"{depth}路线节点数必须为 {low} 到 {high}")
+    for node in route.nodes:
+        if not 1 <= len(node.basis) <= 4:
+            raise ValueError(f"节点 {node.title} basis 必须为1到4项")
+        for token in node.basis:
+            category, _, reference = token.partition(":")
+            if category == "draft" and reference in draft and draft[reference].get("value"):
+                continue
+            if (
+                category == "research"
+                and re.fullmatch(r"R[1-9]\d*", reference)
+                and int(reference[1:]) <= len(research)
+            ):
+                continue
+            if category == "principle" and reference in PRINCIPLES:
+                continue
+            raise ValueError(f"无效路线依据：{token}")
+    covered = [normalize(" ".join([node.title, node.goal, *node.keywords])) for node in route.nodes]
+    missing = [
+        value
+        for value in draft.get("scope_in", {}).get("value", [])
+        if normalize(value) and not any(normalize(value) in text for text in covered)
+    ]
+    if missing:
+        raise ValueError("包含范围缺项：" + "、".join(missing))
+    excluded = {
+        normalize(value)
+        for value in draft.get("scope_out", {}).get("value", [])
+        if normalize(value)
+    }
+    if any(
+        normalize(value) in excluded
+        for node in route.nodes
+        for value in [node.title, *node.keywords]
+    ):
+        raise ValueError("路线标题或关键词命中排除范围")
+    if any("principle:concept_first" in node.basis for node in route.nodes):
+        first_practice = next(
+            (i for i, node in enumerate(route.nodes) if node.kind == "实操"), None
+        )
+        if first_practice is not None and not any(
+            node.kind == "概念" for node in route.nodes[:first_practice]
+        ):
+            raise ValueError("concept_first 要求第一个实操之前有概念节点")
+
+
+def route_payload(draft: dict[str, Any], research: list[Any]) -> dict[str, Any]:
+    depth = effective_depth(draft)
+    return {
+        "draft": draft,
+        "depth": depth,
+        "depth_rule": depth_instruction(depth),
+        "basis_rule": (
+            "每节点1到4项：非空 draft:字段、存在 research:R#、"
+            "principle:scope_cover|depth_nodes|scope_out|concept_first。R是线索不是事实证据。"
+        ),
+        "research": [{"id": f"R{i}", **hit} for i, hit in enumerate(research, 1)],
+    }
 
 
 class RouteService:
@@ -40,11 +113,17 @@ class RouteService:
                 notice = "联网搜索不可用，这条路线没有参考网上的资料"
                 research = []
                 break
-        user = json.dumps(
-            {"draft": draft, "research": [hit.model_dump() for hit in research]}, ensure_ascii=False
-        )
+        unique = {canonical_url(hit.url): hit.model_dump() for hit in research}
+        research_data = list(unique.values())[:18]
+        user = json.dumps(route_payload(draft, research_data), ensure_ascii=False)
         route = await self.backend.complete_json(
-            kind="route", system=ROUTE, user=user, schema=RouteOutput, validate=validate_route
+            kind="route",
+            system=ROUTE,
+            user=user,
+            schema=RouteOutput,
+            validate=lambda result: validate_route_basis(
+                result, draft, research_data, effective_depth(draft)
+            ),
         )
         try:
             with self.db.transaction() as con:
@@ -55,8 +134,8 @@ class RouteService:
                 for position, node in enumerate(route.nodes):
                     con.execute(
                         "INSERT INTO nodes(course_id,key,position,title,goal,kind,why,"
-                        "keywords_json) "
-                        "VALUES (?,?,?,?,?,?,?,?)",
+                        "keywords_json,basis_json) "
+                        "VALUES (?,?,?,?,?,?,?,?,?)",
                         (
                             course_id,
                             uuid.uuid4().hex[:12],
@@ -66,6 +145,7 @@ class RouteService:
                             node.kind,
                             node.why,
                             dumps(node.keywords),
+                            dumps(node.basis),
                         ),
                     )
                 con.execute(
@@ -74,7 +154,7 @@ class RouteService:
                     "WHERE id=?",
                     (
                         notice,
-                        dumps([hit.model_dump() for hit in research]),
+                        dumps(research_data),
                         dumps(route.assumptions),
                         course_id,
                     ),
@@ -99,13 +179,14 @@ class RouteService:
             ]
             version = int(course["route_version"])
             draft = json.loads(course["draft_json"])
+            research = json.loads(course["route_research_json"])
         if not original:
             raise ConflictError("还没有路线，请先出路线")
-        route_fields = ("key", "title", "goal", "kind", "why", "keywords")
+        route_fields = ("key", "title", "goal", "kind", "why", "keywords", "basis")
         payload = json.dumps(
             {
+                **route_payload(draft, research),
                 "text": text,
-                "draft": draft,
                 "route_version": version,
                 "nodes": [{field: node[field] for field in route_fields} for node in original],
             },
@@ -115,7 +196,7 @@ class RouteService:
         allowed_keys = {row["key"] for row in original}
 
         def validate_revised(route: RouteOutput) -> None:
-            validate_route(route)
+            validate_route_basis(route, draft, research, effective_depth(draft))
             unknown = [
                 node.key for node in route.nodes if node.key and node.key not in allowed_keys
             ]
@@ -137,9 +218,7 @@ class RouteService:
                     (course_id, version),
                 ).rowcount
                 if changed != 1:
-                    raise ConflictError(
-                        "路线已经变了，这次调整没有应用。请看最新路线后重新说一遍"
-                    )
+                    raise ConflictError("路线已经变了，这次调整没有应用。请看最新路线后重新说一遍")
                 old_by_key = {row["key"]: row for row in original}
                 kept_keys = {node.key for node in route.nodes if node.key}
                 # Delete first: SQLite may reuse a removed row id for a new node. Its key changes.
@@ -172,7 +251,7 @@ class RouteService:
                         )
                         con.execute(
                             "UPDATE nodes SET position=?,title=?,goal=?,kind=?,why=?,"
-                            "keywords_json=?,content_stale=CASE WHEN ? THEN 1 "
+                            "keywords_json=?,basis_json=?,content_stale=CASE WHEN ? THEN 1 "
                             "ELSE content_stale END,"
                             "updated_at=CURRENT_TIMESTAMP "
                             "WHERE course_id=? AND key=?",
@@ -183,6 +262,7 @@ class RouteService:
                                 node.kind,
                                 node.why,
                                 dumps(node.keywords),
+                                dumps(node.basis),
                                 int(stale),
                                 course_id,
                                 node.key,
@@ -191,8 +271,8 @@ class RouteService:
                     else:
                         con.execute(
                             "INSERT INTO nodes(course_id,key,position,title,goal,kind,why,"
-                            "keywords_json) "
-                            "VALUES (?,?,?,?,?,?,?,?)",
+                            "keywords_json,basis_json) "
+                            "VALUES (?,?,?,?,?,?,?,?,?)",
                             (
                                 course_id,
                                 uuid.uuid4().hex[:12],
@@ -202,6 +282,7 @@ class RouteService:
                                 node.kind,
                                 node.why,
                                 dumps(node.keywords),
+                                dumps(node.basis),
                             ),
                         )
                 con.execute(

@@ -1,7 +1,10 @@
 import re
 from dataclasses import dataclass
+from typing import Any
 
-from app.schemas import Experience, Pitfall, Segment, Slide
+from app.depth import RULES, expected_pages
+from app.knowledge_fields import FACTUAL_FIELDS
+from app.schemas import Experience, Knowledge, Pitfall, Segment, Slide
 
 
 @dataclass
@@ -86,7 +89,7 @@ def _raw_deck(text: str) -> RawDeck:
             current.append(line)
             i += 1
             continue
-        if "<!--" in line and "-->" not in line:
+        if fence is None and "<!--" in line and "-->" not in line:
             comment = True
             current.append(line)
             i += 1
@@ -212,102 +215,116 @@ def _is_insertion_point(page: str) -> bool:
     ) is not None
 
 
-def _one_line(text: str) -> str:
-    text = re.sub(r"\[S\d+\]", "", text)
-    text = text.replace("<!--", "").replace("-->", "")
-    text = re.sub(r"<[^>]*>", "", text)
-    return re.sub(r"\s+", " ", text).strip()
+def escape_fact_text(text: str) -> str:
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    for old, new in (
+        ("<!--", "&lt;!--"),
+        ("-->", "--&gt;"),
+        ("<v-clicks>", "&lt;v-clicks&gt;"),
+        ("</v-clicks>", "&lt;/v-clicks&gt;"),
+    ):
+        text = text.replace(old, new)
+    # Citation-looking literals must not forge a source line's provenance.
+    text = re.sub(r"\[S(\d+)\]", r"&#91;S\1&#93;", text)
+    return "\n".join(
+        re.sub(r"^(\s*)-", r"\1\\-", line) if line.lstrip().startswith("---") else line
+        for line in text.split("\n")
+    )
 
 
 def _entry_slide(entry: Pitfall | Experience) -> str:
     if isinstance(entry, Pitfall):
-        rows = [("症状", entry.symptom), ("原因", entry.cause), ("怎么避免", entry.fix)]
+        kind = "pitfall"
+        labels = {"symptom": "症状", "cause": "原因", "fix": "怎么避免"}
     else:
-        rows = [("建议", entry.advice), ("适用条件", entry.applies_when)]
-    title = _one_line(entry.title)
-    items = [f"- **{label}**：{_one_line(value)}" for label, value in rows]
-    body = "## " + title + "\n\n" + "\n".join(items)
-    ids = " ".join(f"[{source}]" for source in entry.source_ids if re.fullmatch(r"S\d+", source))
-    if ids:
-        body += f"\n\n来源 {ids}"
-    talk = _one_line(entry.talk)
-    if talk:
-        body += "\n\n<!-- " + talk.replace("--", "-") + " -->"
+        kind = "experience"
+        labels = {"advice": "建议", "applies_when": "适用条件"}
+    body = "## " + escape_fact_text(entry.title)
+    for field in FACTUAL_FIELDS[kind]:
+        if field != "title":
+            body += f"\n\n**{labels[field]}**：" + escape_fact_text(getattr(entry, field))
     return body
 
 
-def _clean_model_deck(
-    model_text: str, pitfalls: list[Pitfall], experiences: list[Experience]
-) -> tuple[RawDeck, int | None]:
-    raw_deck = _raw_deck(model_text)
-    titles = {_one_line(item.title) for item in pitfalls}
-    titles.update(_one_line(item.title) for item in experiences)
-    cleaned_pages: list[str] = []
-    insertion_position: int | None = None
-    for page in raw_deck.pages:
-        if _is_insertion_point(page):
-            if insertion_position is None:
-                insertion_position = len(cleaned_pages)
-            continue
-        body, raw_notes = _split_notes(page)
-        notes = _one_line(raw_notes) if raw_notes.strip() != "坑与经验" else ""
-        clean = _clean(body)
-        first_heading = next(
-            (line.lstrip("# ").strip() for line in clean.splitlines() if line.strip()), ""
+def _code_block(code: str) -> str:
+    length = max([2, *(len(match.group()) for match in re.finditer(r"`+", code))]) + 1
+    fence = "`" * length
+    return f"{fence}python\n{code}\n{fence}"
+
+
+def compose_from_knowledge(
+    knowledge: Knowledge,
+    node_title: str,
+    node_goal: str,
+    depth: str,
+    evidence_map: dict[str, Any],
+) -> str:
+    rule = RULES[depth]
+    pages = [
+        f"# {escape_fact_text(node_title)}\n\n目标：{escape_fact_text(node_goal)}\n\n深度：{depth}",
+        f"## 本节目标\n\n{escape_fact_text(node_goal)}",
+    ]
+    expectations: list[tuple[int, str, set[str]]] = []
+
+    def append_fact(entry: Any, body: str) -> None:
+        if any(eid not in evidence_map for eid in entry.evidence_ids):
+            raise ValueError(f"知识点 {entry.id} 缺少证据来源")
+        labels = {
+            evidence_map[eid]["source_label"] for eid in entry.evidence_ids if eid in evidence_map
+        }
+        if not labels or any(not re.fullmatch(r"S[1-9]\d*", label) for label in labels):
+            raise ValueError(f"知识点 {entry.id} 缺少证据来源")
+        source_line = "来源 " + " ".join(
+            f"[{label}]" for label in sorted(labels, key=lambda s: int(s[1:]))
         )
-        if first_heading in titles:
-            continue
-        if clean.strip():
-            if notes:
-                clean += "\n\n<!-- " + notes.replace("--", "-") + " -->"
-            cleaned_pages.append(clean.strip())
-    return RawDeck(pages=cleaned_pages, frontmatter=raw_deck.frontmatter), insertion_position
+        pages.append(body + "\n\n" + source_line)
+        expectations.append((len(pages) - 1, source_line, labels))
 
-
-def validate_model_slides(
-    model_text: str, pitfalls: list[Pitfall], experiences: list[Experience]
-) -> None:
-    deck, _ = _clean_model_deck(model_text, pitfalls, experiences)
-    budget = 25 - len(pitfalls) - len(experiences)
-    if not 6 <= len(deck.pages) <= budget:
-        raise ValueError(f"清理后课件页数应在 6 到 {budget} 页")
-    for page in deck.pages:
-        _validate_fences(page)
-
-
-def compose_slides(model_text: str, pitfalls: list[Pitfall], experiences: list[Experience]) -> str:
-    raw_deck, insertion_position = _clean_model_deck(model_text, pitfalls, experiences)
-    cleaned_pages = raw_deck.pages
-    generated = [_entry_slide(entry) for entry in pitfalls]
-    generated += [_entry_slide(entry) for entry in experiences]
-    if generated:
-        position = insertion_position if insertion_position is not None else len(cleaned_pages)
-        cleaned_pages[position:position] = generated
-    result = (raw_deck.frontmatter + "\n" if raw_deck.frontmatter else "") + "\n\n---\n\n".join(
-        cleaned_pages
+    for entry in knowledge.concepts:
+        body = f"## {escape_fact_text(entry.title)}\n\n{escape_fact_text(entry.body)}"
+        if depth != "了解":
+            body += (
+                f"\n\n前置：{escape_fact_text(entry.prerequisites)}"
+                f"\n\n边界：{escape_fact_text(entry.boundaries)}"
+            )
+        append_fact(entry, body)
+        if rule.pages_per_entry == 2:
+            append_fact(
+                entry,
+                f"## {escape_fact_text(entry.title)}：取舍与内部"
+                f"\n\n取舍：{escape_fact_text(entry.tradeoffs)}"
+                f"\n\n内部：{escape_fact_text(entry.internals)}",
+            )
+    for practice in knowledge.practices:
+        body = f"## {escape_fact_text(practice.title)}\n\n{escape_fact_text(practice.body)}"
+        if practice.code:
+            body += "\n\n" + _code_block(practice.code)
+        if rule.pages_per_entry == 1 and depth != "了解":
+            body += "\n\n验证：" + escape_fact_text(practice.verify)
+        append_fact(practice, body)
+        if rule.pages_per_entry == 2:
+            append_fact(
+                practice,
+                f"## {escape_fact_text(practice.title)}：验证"
+                f"\n\n{escape_fact_text(practice.verify)}",
+            )
+    insights: list[Pitfall | Experience] = [*knowledge.pitfalls, *knowledge.experiences]
+    for insight in insights:
+        append_fact(insight, _entry_slide(insight))
+    pages.append(
+        "## 本节要点\n\n"
+        + "\n".join(
+            "- " + escape_fact_text(entry.title)
+            for entry in [*knowledge.concepts, *knowledge.practices]
+        )
     )
-    final_slides = validate_slide_markdown(result, min_pages=6, max_pages=25)
-    markdown_pages = [
-        "\n".join(segment.markdown for segment in slide.segments) for slide in final_slides
-    ]
-    source_page_indexes = [
-        index
-        for index, page in enumerate(markdown_pages)
-        if re.search(r"\n来源 (?:\[S\d+\] ?)+$", page)
-    ]
-    valid_labels = {source for entry in pitfalls for source in entry.source_ids}
-    valid_labels.update(source for entry in experiences for source in entry.source_ids)
-    all_refs = re.findall(r"\[S\d+\]", "\n".join(markdown_pages))
-    ref_page_indexes = [
-        index for index, page in enumerate(markdown_pages) if re.search(r"\[S\d+\]", page)
-    ]
-    if (
-        len(source_page_indexes) != len(generated)
-        or ref_page_indexes != source_page_indexes
-        or any(ref[1:-1] not in valid_labels for ref in all_refs)
-    ):
-        raise ValueError("最终课件中的坑与经验页数量不正确")
-    for generated_page in generated:
-        if cleaned_pages.count(generated_page) != 1:
-            raise ValueError("最终课件中的每条坑与经验应恰好一页")
+    result = "\n\n---\n\n".join(pages)
+    slides = validate_slide_markdown(result, min_pages=rule.pages[0], max_pages=rule.pages[1])
+    expected = expected_pages(knowledge, depth)
+    if len(slides) != expected or len(pages) != expected:
+        raise ValueError("程序拼装页数与知识点不一致")
+    raw_pages = _raw_deck(result).pages
+    for index, line, labels in expectations:
+        if not raw_pages[index].endswith(line) or set(re.findall(r"\[(S\d+)\]", line)) != labels:
+            raise ValueError("程序拼装事实页来源与知识点不一致")
     return result

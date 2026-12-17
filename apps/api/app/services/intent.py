@@ -1,10 +1,45 @@
 import json
+import logging
+import re
 import threading
+from typing import Any
 
 from app.backend import Backend
 from app.db import Database, course_detail
+from app.depth import effective_depth
 from app.prompts import INTENT
-from app.schemas import Draft, IntentOutput, IntentResult
+from app.schemas import Draft, DraftItem, IntentOutput, IntentResult
+from app.services.evidence import normalize
+
+log = logging.getLogger(__name__)
+DEPTH_TEMPLATE = re.compile(
+    r"^把学习深度改为「(了解|能上手|能独立做项目|精通)」，其他定位保持不变。$"
+)
+
+
+def validate_draft_provenance(
+    draft: Draft, history: list[dict[str, Any]], text: str
+) -> tuple[Draft, int]:
+    user_texts = [normalize(message["content"]) for message in history if message["role"] == "user"]
+    user_texts.append(normalize(text))
+    cleaned = draft.model_copy(deep=True)
+    downgraded = 0
+    for name in Draft.model_fields:
+        item = getattr(cleaned, name)
+        quote = normalize(item.quote)
+        exists = bool(quote) and any(quote in source for source in user_texts)
+        values = item.value if isinstance(item.value, list) else [item.value]
+        if item.origin == "user" and (
+            not exists
+            or not values
+            or any(not normalize(value) or normalize(value) not in quote for value in values)
+        ):
+            item.origin = "assistant" if item.value else "unknown"
+            item.quote = ""
+            downgraded += 1
+        elif not exists:
+            item.quote = ""
+    return cleaned, downgraded
 
 
 class IntentConflictError(ValueError):
@@ -44,7 +79,16 @@ class IntentService:
             )
             asked = output.asked or output.reply.rstrip().endswith(("?", "？"))
             ask_count = min(5, course["ask_count"] + (1 if asked else 0))
-            merged = self._merge(draft, output.draft)
+            cleaned, downgraded = validate_draft_provenance(output.draft, history, text)
+            log.info("定位原话降级字段数=%s", downgraded)
+            merged = self._merge(draft, cleaned)
+            template = DEPTH_TEMPLATE.fullmatch(text.strip())
+            if template:
+                merged = draft.model_copy(deep=True)
+                merged.depth = DraftItem(value=template.group(1), origin="user", quote=text)
+            depth_changed = effective_depth(draft.model_dump()) != effective_depth(
+                merged.model_dump()
+            )
             topic = str(merged.topic.value).strip()
             ready = bool(topic) and (output.ready or ask_count >= 5)
             reply = output.reply
@@ -53,6 +97,12 @@ class IntentService:
                     "能问的我都问过了，先按现在的定位来。哪里不对直接告诉我，或者确认开始出路线。"
                 )
             with self.db.transaction() as con:
+                if depth_changed:
+                    con.execute(
+                        "UPDATE nodes SET content_stale=1 WHERE course_id=? "
+                        "AND (status='working' OR stage!='sources')",
+                        (course_id,),
+                    )
                 con.execute(
                     "INSERT INTO messages(course_id,role,content) VALUES (?, 'user', ?)",
                     (course_id, text),

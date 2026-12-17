@@ -93,7 +93,7 @@ class SearchService:
                 log.warning("搜索 %s 失败: %s", name, reason)
         raise SearchError("搜索不可用：" + "；".join(errors))
 
-    async def fetch_page(self, url: str) -> FetchedPage:
+    async def fetch_page(self, url: str, *, follow_redirects: bool = True) -> FetchedPage:
         try:
             async with asyncio.timeout(15):
                 current = url
@@ -113,6 +113,10 @@ class SearchService:
                         },
                     ) as response:
                         if response.is_redirect:
+                            if not follow_redirects:
+                                return FetchedPage(
+                                    status="unreachable", detail="定向来源不接受重定向"
+                                )
                             if hop == 3 or not response.headers.get("location"):
                                 return FetchedPage(status="unreachable", detail="重定向超过 3 跳")
                             current = urljoin(current, response.headers["location"])

@@ -22,6 +22,7 @@ CREATE TABLE nodes (
  id INTEGER PRIMARY KEY, course_id INTEGER NOT NULL REFERENCES courses(id) ON DELETE CASCADE,
  key TEXT NOT NULL UNIQUE, position INTEGER NOT NULL, title TEXT NOT NULL, goal TEXT NOT NULL,
  kind TEXT NOT NULL, why TEXT NOT NULL, keywords_json TEXT NOT NULL,
+ basis_json TEXT NOT NULL DEFAULT '[]',
  status TEXT NOT NULL DEFAULT 'empty', stage TEXT NOT NULL DEFAULT 'sources', error TEXT,
  knowledge_json TEXT, slides_md TEXT, content_stale INTEGER NOT NULL DEFAULT 0,
  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -31,7 +32,8 @@ CREATE TABLE sources (
  id INTEGER PRIMARY KEY, node_id INTEGER NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
  label TEXT, url TEXT NOT NULL, title TEXT NOT NULL, site TEXT NOT NULL, published_at TEXT,
  snippet TEXT NOT NULL, status TEXT NOT NULL, detail TEXT NOT NULL, text TEXT NOT NULL,
- chars INTEGER NOT NULL, fetched_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+ chars INTEGER NOT NULL, fetched_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+ content_hash TEXT NOT NULL DEFAULT '', tier TEXT NOT NULL DEFAULT 'C'
 );
 CREATE TABLE messages (
  id INTEGER PRIMARY KEY, course_id INTEGER NOT NULL REFERENCES courses(id) ON DELETE CASCADE,
@@ -42,7 +44,7 @@ CREATE TABLE messages (
 CREATE INDEX nodes_course ON nodes(course_id, position);
 CREATE INDEX sources_node ON sources(node_id);
 CREATE INDEX messages_conversation ON messages(course_id, node_id, id);
-PRAGMA user_version=1;
+PRAGMA user_version=2;
 """
 OPENING = "想学什么？说说你的目标，我们一起把它变成一条能走下去的学习路线。"
 
@@ -66,11 +68,18 @@ class Database:
         with self.connect() as con:
             version = con.execute("PRAGMA user_version").fetchone()[0]
             tables = con.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
-            if version not in (0, 1) or (version == 0 and tables):
-                raise RuntimeError("数据库版本不匹配，请删除 apps/api/data/classroom.db 后重启")
+            if version not in (0, 1, 2) or (version == 0 and tables):
+                raise RuntimeError("数据库版本不匹配，未修改数据；请核对应用版本与数据库备份")
             con.execute("PRAGMA journal_mode=WAL")
             if version == 0:
                 con.executescript(DDL)
+            elif version == 1:
+                # SQLite DDL is transactional when BEGIN is explicit (no executescript here).
+                con.execute("BEGIN IMMEDIATE")
+                con.execute("ALTER TABLE sources ADD COLUMN content_hash TEXT NOT NULL DEFAULT ''")
+                con.execute("ALTER TABLE sources ADD COLUMN tier TEXT NOT NULL DEFAULT 'C'")
+                con.execute("ALTER TABLE nodes ADD COLUMN basis_json TEXT NOT NULL DEFAULT '[]'")
+                con.execute("PRAGMA user_version=2")
 
     @contextmanager
     def transaction(self) -> Iterator[sqlite3.Connection]:
@@ -161,6 +170,7 @@ def node_fields(row: dict[str, Any]) -> dict[str, Any]:
         "stage": row["stage"],
         "error": row["error"],
         "keywords": json.loads(row["keywords_json"]),
+        "basis": json.loads(row.get("basis_json", "[]")),
         "content_stale": bool(row["content_stale"]),
     }
 

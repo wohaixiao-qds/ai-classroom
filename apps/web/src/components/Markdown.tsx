@@ -17,6 +17,15 @@ for (const [name, language] of Object.entries({ bash, css, go, javascript, json,
   hljs.registerLanguage(name, language)
 }
 
+function isJsonContainer(source: string): boolean {
+  try {
+    const value: unknown = JSON.parse(source)
+    return value !== null && typeof value === 'object'
+  } catch {
+    return false
+  }
+}
+
 export function Markdown({ children, className = '', onSourceClick }: {
   children: string; className?: string; onSourceClick?: (label: string) => void
 }) {
@@ -32,7 +41,10 @@ export function Markdown({ children, className = '', onSourceClick }: {
       code: ({ className: languageClass, children: code, ...props }) => {
         const match = /language-(\w+)/.exec(languageClass ?? '')
         if (match) {
-          const language = hljs.getLanguage(match[1]) ? match[1] : 'plaintext'
+          const declaredLanguage = match[1]
+          const language = languageClass === 'language-python' && isJsonContainer(String(code))
+            ? 'json'
+            : hljs.getLanguage(declaredLanguage) ? declaredLanguage : 'plaintext'
           const html = language === 'plaintext'
             ? String(code).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
             : hljs.highlight(String(code), { language }).value

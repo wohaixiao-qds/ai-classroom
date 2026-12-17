@@ -27,8 +27,32 @@ BUDGET = {
     "route": (16384, 300),
     "revise": (16384, 300),
     "knowledge": (16384, 300),
-    "slides": (16384, 300),
+    "knowledge_supplement": (16384, 300),
+    "evidence_review": (16384, 300),
 }
+
+
+def _json_output_issue(exc: ValueError) -> str:
+    if isinstance(exc, ValidationError):
+        error_types = {
+            error.get("type")
+            for error in exc.errors(
+                include_input=False, include_context=False, include_url=False
+            )
+        }
+        issues: list[str] = []
+        if "missing" in error_types:
+            issues.append("缺少必填字段")
+        if "extra_forbidden" in error_types:
+            issues.append("包含未定义字段")
+        if "literal_error" in error_types or "enum" in error_types:
+            issues.append("字段取值不合法")
+        if not issues:
+            issues.append("字段类型、内容或长度不符合要求")
+        return "JSON 实例校验失败：" + "、".join(issues[:3])
+    if isinstance(exc, json.JSONDecodeError):
+        return "JSON 语法无效，请检查引号、逗号和括号。"
+    return "未找到 JSON 对象，请输出完整 JSON 实例。"
 
 
 class RealBackend:
@@ -150,15 +174,20 @@ class RealBackend:
     ) -> T:
         tokens, seconds = BUDGET[kind]
         problem = ""
+        last_issue = ""
         try:
             async with asyncio.timeout(seconds):
                 for attempt in range(2):
                     text = ""
+                    validating_result = False
                     try:
                         async for event in self.stream_text(
                             kind=kind,
                             system=system
-                            + "\n只输出一个JSON对象。结构："
+                            + "\n以下 JSON Schema 是输出实例的格式约束。"
+                            + "只输出符合约束的 JSON 对象实例，"
+                            + "不要输出、复述或回显 Schema 定义（包括 $defs、properties 等）。"
+                            + "Schema："
                             + json.dumps(schema.model_json_schema(), ensure_ascii=False),
                             messages=[{"role": "user", "content": user + problem}],
                             max_tokens=tokens,
@@ -170,6 +199,7 @@ class RealBackend:
                             raise ValueError("没有 JSON 对象")
                         result = schema.model_validate(json.loads(text[start : end + 1]))
                         if validate:
+                            validating_result = True
                             validate(result)
                         return result
                     except LLMTruncatedError:
@@ -177,8 +207,19 @@ class RealBackend:
                             raise
                         tokens = min(tokens * 2, 32768)
                     except (ValueError, ValidationError) as exc:
-                        problem = "\n上一次输出不合格，请修复以下问题后重写：" + str(exc)
-                raise LLMOutputError("模型输出不合格：" + problem[:500])
+                        if validating_result and not isinstance(exc, ValidationError):
+                            last_issue = "结果未通过业务规则校验。"
+                            feedback = str(exc)[:350]
+                            if kind == "evidence_review":
+                                last_issue = (
+                                    "复核结果须覆盖全部输入 ID，且每个 ID 恰好一次；理由不能为空。"
+                                )
+                                feedback = last_issue
+                        else:
+                            last_issue = _json_output_issue(exc)
+                            feedback = last_issue
+                        problem = "\n上一次输出不合格：" + feedback + "请重写完整实例。"
+                raise LLMOutputError(f"{kind} 输出不合格：{last_issue or '请检查 JSON 实例格式。'}")
         except TimeoutError as exc:
             raise LLMError(f"{kind}：超过 {seconds} 秒时长上限") from exc
 
@@ -225,10 +266,10 @@ class RealBackend:
             self.search_service = SearchService(self.settings)
         return await self.search_service.search(query, count=count)
 
-    async def fetch_page(self, url: str) -> FetchedPage:
+    async def fetch_page(self, url: str, *, follow_redirects: bool = True) -> FetchedPage:
         if self.search_service is None:
             self.search_service = SearchService(self.settings)
-        return await self.search_service.fetch_page(url)
+        return await self.search_service.fetch_page(url, follow_redirects=follow_redirects)
 
     async def close(self) -> None:
         if self.client:

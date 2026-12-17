@@ -232,10 +232,60 @@ export interface components {
     schemas: {
         /** Concept */
         Concept: {
+            /** Evidence */
+            evidence?: components["schemas"]["EvidenceInput"][];
+            /** Evidence Ids */
+            evidence_ids?: string[];
+            /** Source Ids */
+            source_ids?: string[];
+            /**
+             * Quote
+             * @default
+             */
+            quote: string;
+            /**
+             * Id
+             * @default
+             */
+            id: string;
+            /**
+             * Review Verdict
+             * @default
+             */
+            review_verdict: string;
+            /**
+             * Review Reason
+             * @default
+             */
+            review_reason: string;
+            /** Valid */
+            valid?: boolean | null;
+            /** Invalid Evidence */
+            invalid_evidence?: components["schemas"]["InvalidEvidence"][];
             /** Title */
             title: string;
             /** Body */
             body: string;
+            /**
+             * Prerequisites
+             * @default
+             */
+            prerequisites: string;
+            /**
+             * Boundaries
+             * @default
+             */
+            boundaries: string;
+            /**
+             * Tradeoffs
+             * @default
+             */
+            tradeoffs: string;
+            /**
+             * Internals
+             * @default
+             */
+            internals: string;
         };
         /** Course */
         Course: {
@@ -296,9 +346,79 @@ export interface components {
              * @enum {string}
              */
             origin: "user" | "assistant" | "unknown";
+            /**
+             * Quote
+             * @default
+             */
+            quote: string;
+        };
+        /** EvidenceInput */
+        EvidenceInput: {
+            /** Source Ids */
+            source_ids: string[];
+            /** Quote */
+            quote: string;
+        };
+        /** EvidenceRecord */
+        EvidenceRecord: {
+            /** Source Id */
+            source_id: number;
+            /** Source Label */
+            source_label: string;
+            /** Quote */
+            quote: string;
+            /** Quote Start */
+            quote_start: number;
+            /** Quote End */
+            quote_end: number;
+            /** Source Hash */
+            source_hash: string;
+            /** Site */
+            site: string;
+            /** Tier */
+            tier: string;
+            /** Published At */
+            published_at: string | null;
+            /** Valid */
+            valid?: boolean | null;
+            /**
+             * Reason
+             * @default
+             */
+            reason: string;
         };
         /** Experience */
         Experience: {
+            /** Evidence */
+            evidence?: components["schemas"]["EvidenceInput"][];
+            /** Evidence Ids */
+            evidence_ids?: string[];
+            /** Source Ids */
+            source_ids?: string[];
+            /**
+             * Quote
+             * @default
+             */
+            quote: string;
+            /**
+             * Id
+             * @default
+             */
+            id: string;
+            /**
+             * Review Verdict
+             * @default
+             */
+            review_verdict: string;
+            /**
+             * Review Reason
+             * @default
+             */
+            review_reason: string;
+            /** Valid */
+            valid?: boolean | null;
+            /** Invalid Evidence */
+            invalid_evidence?: components["schemas"]["InvalidEvidence"][];
             /**
              * Title
              * @default
@@ -319,18 +439,6 @@ export interface components {
              * @default
              */
             talk: string;
-            /** Source Ids */
-            source_ids?: string[];
-            /**
-             * Quote
-             * @default
-             */
-            quote: string;
-            /**
-             * Id
-             * @default
-             */
-            id: string;
         };
         /** HTTPValidationError */
         HTTPValidationError: {
@@ -357,6 +465,13 @@ export interface components {
             draft: components["schemas"]["Draft"];
             /** Ask Count */
             ask_count: number;
+        };
+        /** InvalidEvidence */
+        InvalidEvidence: {
+            /** Evidence Id */
+            evidence_id: string;
+            /** Reason */
+            reason: string;
         };
         /** Knowledge */
         Knowledge: {
@@ -393,6 +508,15 @@ export interface components {
             /** Created At */
             created_at: string;
         };
+        /** GenerationProgress */
+        GenerationProgress: {
+            phase: "sources" | "writing" | "review" | "supplement" | "supplement_review" | "slides";
+            round?: number | null;
+        };
+        /** GenerateRequest */
+        GenerateRequest: {
+            source_url?: string | null;
+        };
         /** NodeDetail */
         NodeDetail: {
             /** Key */
@@ -410,6 +534,8 @@ export interface components {
             why: string;
             /** Keywords */
             keywords: string[];
+            /** Basis */
+            basis?: string[];
             /** Id */
             id: number;
             /** Course Id */
@@ -424,6 +550,8 @@ export interface components {
             error: string | null;
             /** Content Stale */
             content_stale: boolean;
+            generation_progress?: components["schemas"]["GenerationProgress"] | null;
+            source_capacity_full?: boolean;
             knowledge: components["schemas"]["Knowledge"] | null;
             /** Dropped */
             dropped: {
@@ -433,6 +561,28 @@ export interface components {
             slides: components["schemas"]["Slide"][] | null;
             /** Sources */
             sources: components["schemas"]["Source"][];
+            /** Evidence */
+            evidence?: {
+                [key: string]: components["schemas"]["EvidenceRecord"];
+            } | null;
+            review?: components["schemas"]["ReviewRecord"] | null;
+            /** Depth */
+            depth?: string | null;
+            /**
+             * Current Depth
+             * @default 能上手
+             */
+            current_depth: string;
+            /**
+             * Legacy
+             * @default false
+             */
+            legacy: boolean;
+            /**
+             * Legacy Reason
+             * @default
+             */
+            legacy_reason: string;
         };
         /** NodeSummary */
         NodeSummary: {
@@ -451,6 +601,8 @@ export interface components {
             why: string;
             /** Keywords */
             keywords: string[];
+            /** Basis */
+            basis?: string[];
             /** Id */
             id: number;
             /** Course Id */
@@ -465,9 +617,41 @@ export interface components {
             error: string | null;
             /** Content Stale */
             content_stale: boolean;
+            generation_progress?: components["schemas"]["GenerationProgress"] | null;
+            source_capacity_full?: boolean;
         };
         /** Pitfall */
         Pitfall: {
+            /** Evidence */
+            evidence?: components["schemas"]["EvidenceInput"][];
+            /** Evidence Ids */
+            evidence_ids?: string[];
+            /** Source Ids */
+            source_ids?: string[];
+            /**
+             * Quote
+             * @default
+             */
+            quote: string;
+            /**
+             * Id
+             * @default
+             */
+            id: string;
+            /**
+             * Review Verdict
+             * @default
+             */
+            review_verdict: string;
+            /**
+             * Review Reason
+             * @default
+             */
+            review_reason: string;
+            /** Valid */
+            valid?: boolean | null;
+            /** Invalid Evidence */
+            invalid_evidence?: components["schemas"]["InvalidEvidence"][];
             /**
              * Title
              * @default
@@ -493,6 +677,13 @@ export interface components {
              * @default
              */
             talk: string;
+        };
+        /** Practice */
+        Practice: {
+            /** Evidence */
+            evidence?: components["schemas"]["EvidenceInput"][];
+            /** Evidence Ids */
+            evidence_ids?: string[];
             /** Source Ids */
             source_ids?: string[];
             /**
@@ -505,18 +696,102 @@ export interface components {
              * @default
              */
             id: string;
-        };
-        /** Practice */
-        Practice: {
+            /**
+             * Review Verdict
+             * @default
+             */
+            review_verdict: string;
+            /**
+             * Review Reason
+             * @default
+             */
+            review_reason: string;
+            /** Valid */
+            valid?: boolean | null;
+            /** Invalid Evidence */
+            invalid_evidence?: components["schemas"]["InvalidEvidence"][];
             /** Title */
             title: string;
             /** Body */
             body: string;
             /**
+             * Prerequisites
+             * @default
+             */
+            prerequisites: string;
+            /**
+             * Boundaries
+             * @default
+             */
+            boundaries: string;
+            /**
+             * Tradeoffs
+             * @default
+             */
+            tradeoffs: string;
+            /**
+             * Internals
+             * @default
+             */
+            internals: string;
+            /**
              * Code
              * @default
              */
             code: string;
+            /**
+             * Verify
+             * @default
+             */
+            verify: string;
+        };
+        /** ReviewItem */
+        ReviewItem: {
+            /** Id */
+            id: string;
+            /**
+             * Verdict
+             * @enum {string}
+             */
+            verdict: "supported" | "partial" | "unsupported" | "uncertain";
+            /** Reason */
+            reason: string;
+        };
+        /** ReviewRecord */
+        ReviewRecord: {
+            /** Status */
+            status: string;
+            /**
+             * Reviewer
+             * @default model
+             */
+            reviewer: string;
+            /**
+             * Reviewed At
+             * @default
+             */
+            reviewed_at: string;
+            /** Counts */
+            counts?: {
+                [key: string]: number;
+            };
+            /** Items */
+            items?: components["schemas"]["ReviewItem"][];
+            /**
+             * Reason
+             * @default
+             */
+            reason: string;
+            /**
+             * Input Hash
+             * @default
+             */
+            input_hash: string;
+            /**
+             * Fields Version
+             * @default
+             */
+            fields_version: string;
         };
         /** RouteResult */
         RouteResult: {
@@ -581,6 +856,11 @@ export interface components {
             chars: number;
             /** Fetched At */
             fetched_at: string;
+            /**
+             * Tier
+             * @default C
+             */
+            tier: string;
         };
         /** SourceDetail */
         SourceDetail: {
@@ -608,6 +888,11 @@ export interface components {
             chars: number;
             /** Fetched At */
             fetched_at: string;
+            /**
+             * Tier
+             * @default C
+             */
+            tier: string;
             /** Text */
             text: string;
         };
@@ -934,6 +1219,7 @@ export interface operations {
         parameters: {
             query?: {
                 fresh?: number;
+                refresh_sources?: number;
             };
             header?: never;
             path: {
@@ -941,7 +1227,11 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["GenerateRequest"];
+            };
+        };
         responses: {
             /** @description Successful Response */
             202: {
